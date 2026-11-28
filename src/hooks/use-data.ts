@@ -4,6 +4,8 @@ import type {
   Client,
   CrewMember,
   CrewDocument,
+  DispatchTask,
+  DispatchTaskCrew,
   DocumentRow,
   EquipmentAssignment,
   EquipmentItem,
@@ -28,6 +30,14 @@ import type {
   CompanySettings,
   PaperlessDocument,
 } from "@/lib/types";
+
+const DISPATCH_ROLE_FALLBACK: Record<string, string> = {
+  setup: "הקמה",
+  operation: "הפעלה",
+  sub_zone: "תת-זירה",
+  teardown: "פירוק",
+  rollover: "גלגול ציוד",
+};
 
 function rows<T>(data: T[] | null, error: { message: string } | null): T[] {
   if (error) throw new Error(error.message);
@@ -111,8 +121,6 @@ export function useClients(enabled = true) {
     queryKey: ["clients"],
     enabled,
     queryFn: async () => {
-      // The Data API caps a single response (often 1000 rows). Fetch every page
-      // so the manager can always reach the full client base, then sort by name.
       const pageSize = 1000;
       const all: Client[] = [];
       for (let offset = 0; offset < 200_000; offset += pageSize) {
@@ -195,11 +203,57 @@ export function useShifts(enabled = true) {
     queryKey: ["shifts"],
     enabled,
     queryFn: async () => {
-      const { data, error } = await db
-        .from<Shift[]>("shifts")
-        .select("*")
-        .order("starts_at", { ascending: true });
-      return rows(data, error);
+      const [legacyRes, tasksRes, taskCrewRes] = await Promise.all([
+        db.from<Shift[]>("shifts").select("*").order("starts_at", { ascending: true }),
+        db.from<DispatchTask[]>("dispatch_tasks").select("*"),
+        db.from<DispatchTaskCrew[]>("dispatch_task_crew").select("*"),
+      ]);
+      const legacy = rows(legacyRes.data, legacyRes.error);
+      if (tasksRes.error || taskCrewRes.error) {
+        return legacy;
+      }
+      const taskMap = new Map((tasksRes.data ?? []).map((t) => [t.id, t]));
+      const fromDispatch: Shift[] = [];
+      for (const dtc of taskCrewRes.data ?? []) {
+        const task = taskMap.get(dtc.task_id);
+        if (!task) continue;
+        const startHm = (task.warehouse_time || task.start_time || "08:00").slice(0, 5);
+        const endHm = task.end_time ? task.end_time.slice(0, 5) : null;
+        const startsAt = `${task.task_date}T${startHm}:00`;
+        const endsAt = endHm ? `${task.task_date}T${endHm}:00` : null;
+        const roleTitle = dtc.task_roles?.length
+          ? dtc.task_roles.join(" · ")
+          : (DISPATCH_ROLE_FALLBACK[task.task_type] ?? "צוות");
+        const notes = dtc.personal_note ?? task.ops_notes ?? null;
+
+        if (task.event_id) {
+          fromDispatch.push({
+            id: `dispatch:${dtc.id}`,
+            event_id: task.event_id,
+            crew_member_id: dtc.crew_member_id,
+            role_title: roleTitle,
+            starts_at: startsAt,
+            ends_at: endsAt,
+            status: "משובץ",
+            notes,
+          });
+        }
+        if (task.rollover_to_event_id && task.rollover_to_event_id !== task.event_id) {
+          fromDispatch.push({
+            id: `dispatch-rollover:${dtc.id}`,
+            event_id: task.rollover_to_event_id,
+            crew_member_id: dtc.crew_member_id,
+            role_title: roleTitle,
+            starts_at: startsAt,
+            ends_at: endsAt,
+            status: "משובץ",
+            notes,
+          });
+        }
+      }
+      return [...legacy, ...fromDispatch].sort((a, b) =>
+        String(a.starts_at ?? "").localeCompare(String(b.starts_at ?? "")),
+      );
     },
   });
 }
@@ -439,7 +493,13 @@ export function useCompanySettings(enabled = true) {
     queryKey: ["company_settings"],
     enabled,
     queryFn: async () => {
-      const { data, error } = await db.from<CompanySettings[]>("company_settings").select("id, company_name, logo_url, tax_id, address, phone, email, default_vat_rate, default_terms, default_terms_text, default_notes, quote_number_prefix, paperless_environment, paperless_base_url, paperless_auth_style, paperless_document_path, backup_drive_enabled, backup_drive_url, backup_drive_folder, updated_at").eq("id", 1).limit(1);
+      const { data, error } = await db
+        .from<CompanySettings[]>("company_settings")
+        .select(
+          "id, company_name, logo_url, tax_id, address, phone, email, default_vat_rate, default_terms, default_terms_text, default_notes, quote_number_prefix, paperless_environment, paperless_base_url, paperless_auth_style, paperless_document_path, backup_drive_enabled, backup_drive_url, backup_drive_folder, updated_at",
+        )
+        .eq("id", 1)
+        .limit(1);
       if (error) throw new Error(error.message);
       return data?.[0] ?? null;
     },
@@ -516,7 +576,6 @@ export function useEventDayCrewNames(eventId: string | undefined, enabled = true
       const { data, error } = await db.rpc<Record<string, EventDayCrewName[]>>("event_day_crew_names", {
         p_event: eventId,
       });
-      // A permission denial must not break the event page — show no names.
       if (error) return {};
       return data ?? {};
     },
@@ -548,3 +607,4 @@ export function usePasswordResets(enabled = true) {
     },
   });
 }
+// END OF FILE - src/hooks/use-data.ts
