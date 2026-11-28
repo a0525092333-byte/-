@@ -144,6 +144,19 @@ function CalendarPage() {
     [clientsQ.data],
   );
 
+  const myCrewIds = useMemo(() => {
+    const emailNorm = profile?.email?.trim().toLowerCase() ?? "";
+    return new Set(
+      (crewQ.data ?? [])
+        .filter(
+          (m) =>
+            m.user_id === user?.id ||
+            (Boolean(emailNorm) && Boolean(m.email) && m.email!.trim().toLowerCase() === emailNorm),
+        )
+        .map((m) => m.id),
+    );
+  }, [crewQ.data, user?.id, profile?.email]);
+
   const assignedEventIds = useMemo(
     () =>
       assignedEventIdsFor(
@@ -155,6 +168,42 @@ function CalendarPage() {
       ),
     [user?.id, crewQ.data, shiftsQ.data, eventDaysQ.data, eventDayCrewQ.data],
   );
+
+  // מיפוי ימי העבודה האישיים בפועל של העובד בכל אירוע (הקמה / הפעלה / פירוק וכו׳)
+  const myAssignedDatesByEvent = useMemo(() => {
+    const map = new Map<string, Map<string, { roles: string[]; time: string | null }>>();
+    if (scope !== "assigned" || myCrewIds.size === 0) return map;
+
+    const addEntry = (eventId: string, dKey: string, role: string | null, timeVal: string | null) => {
+      if (!eventId || !dKey) return;
+      let byDay = map.get(eventId);
+      if (!byDay) {
+        byDay = new Map();
+        map.set(eventId, byDay);
+      }
+      const cur = byDay.get(dKey) ?? { roles: [], time: null };
+      if (role && !cur.roles.includes(role)) cur.roles.push(role);
+      if (timeVal && (!cur.time || timeVal < cur.time)) cur.time = timeVal;
+      byDay.set(dKey, cur);
+    };
+
+    for (const s of shiftsQ.data ?? []) {
+      if (!myCrewIds.has(s.crew_member_id)) continue;
+      const dKey = String(s.starts_at ?? "").slice(0, 10);
+      const hm = String(s.starts_at ?? "").slice(11, 16);
+      addEntry(s.event_id, dKey, s.role_title || null, /^\d{2}:\d{2}$/.test(hm) ? hm : null);
+    }
+
+    const dayById = new Map((eventDaysQ.data ?? []).map((d) => [d.id, d]));
+    for (const dc of eventDayCrewQ.data ?? []) {
+      if (!myCrewIds.has(dc.crew_member_id)) continue;
+      const day = dayById.get(dc.event_day_id);
+      if (!day) continue;
+      addEntry(day.event_id, day.day_date, dc.role_text || null, day.warehouse_time || day.start_time || null);
+    }
+
+    return map;
+  }, [scope, myCrewIds, shiftsQ.data, eventDaysQ.data, eventDayCrewQ.data]);
 
   const daySpanByEvent = useMemo(() => {
     const map = new Map<string, { min: string; max: string }>();
@@ -169,7 +218,7 @@ function CalendarPage() {
     return map;
   }, [eventDaysQ.data]);
 
-  const loading = eventsQ.isLoading || meetingsQ.isLoading;
+  const loading = eventsQ.isLoading || meetingsQ.isLoading || (needsAssignments && (crewQ.isLoading || shiftsQ.isLoading));
   const error = eventsQ.error || meetingsQ.error;
 
   const items = useMemo<CalItem[]>(() => {
@@ -182,12 +231,38 @@ function CalendarPage() {
       return true;
     });
     const eventItems: CalItem[] = events.flatMap((e) => {
+      const clientName = e.client_id ? clientById.get(e.client_id) ?? null : null;
+
+      // עבור עובד שטח: הצג ביומן אך ורק את המשבצות והתאריכים שבהם העובד עצמו משובץ בפועל
+      if (scope === "assigned") {
+        const personalDays = myAssignedDatesByEvent.get(e.id);
+        if (personalDays && personalDays.size > 0) {
+          const baseName = clientName ?? e.title;
+          return Array.from(personalDays.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([date, info]) => {
+              const rolePrefix = info.roles.length ? `${info.roles.join(" · ")} · ` : "";
+              return {
+                id: `${e.id}:${date}`,
+                kind: "event" as const,
+                title: `${rolePrefix}${baseName}`,
+                date,
+                time: info.time ?? e.start_time,
+                status: e.status,
+                eventId: e.id,
+                location: e.venue,
+                clientName: null,
+              };
+            });
+        }
+        if (e.sales_rep_id !== user?.id) return [];
+      }
+
       const span = daySpanByEvent.get(e.id);
       const start = e.start_date ?? span?.min ?? e.event_date;
       const end = e.end_date && e.end_date >= start ? e.end_date : span ? span.max : start;
-      const clientName = e.client_id ? clientById.get(e.client_id) ?? null : null;
       return enumerateRange(start, end).map((date) => ({
-        id: e.id,
+        id: `${e.id}:${date}`,
         kind: "event" as const,
         title: e.title,
         date,
@@ -215,7 +290,7 @@ function CalendarPage() {
       })),
     ];
     return list.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
-  }, [eventsQ.data, meetingsQ.data, repFilter, clientById, daySpanByEvent, scope, user?.id, assignedEventIds, accountingAccess.canView, accountingQ.data, accountingQ.isSuccess, accountingQ.isError]);
+  }, [eventsQ.data, meetingsQ.data, repFilter, clientById, daySpanByEvent, myAssignedDatesByEvent, scope, user?.id, assignedEventIds, accountingAccess.canView, accountingQ.data, accountingQ.isSuccess, accountingQ.isError]);
 
   const byDate = useMemo(() => {
     const map = new Map<string, CalItem[]>();
@@ -724,3 +799,4 @@ function MeetingDialog({
     </Dialog>
   );
 }
+// END OF FILE - src/routes/_app.calendar.tsx
