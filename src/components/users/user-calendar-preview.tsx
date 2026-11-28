@@ -5,11 +5,6 @@ import { assignedEventIdsFor, calendarScopeForRole, eventMatchesCalendarScope } 
 import { dateShort } from "@/lib/format";
 import type { Profile } from "@/lib/types";
 
-/**
- * Read-only preview of the calendar a given user would see, using the same
- * scope helper as the calendar page. Rendered inside the admin's user-settings
- * dialog so the admin never sees their own calendar there.
- */
 export function UserCalendarPreview({ profile }: { profile: Profile }) {
   const eventsQ = useEvents(true);
   const crewQ = useCrewMembers(true);
@@ -18,6 +13,20 @@ export function UserCalendarPreview({ profile }: { profile: Profile }) {
   const eventDayCrewQ = useEventDayCrew(true);
 
   const scope = calendarScopeForRole(profile.role);
+
+  const myCrewIds = useMemo(() => {
+    const emailNorm = profile.email?.trim().toLowerCase() ?? "";
+    return new Set(
+      (crewQ.data ?? [])
+        .filter(
+          (m) =>
+            m.user_id === profile.id ||
+            (Boolean(emailNorm) && Boolean(m.email) && m.email!.trim().toLowerCase() === emailNorm),
+        )
+        .map((m) => m.id),
+    );
+  }, [crewQ.data, profile.id, profile.email]);
+
   const assignedEventIds = useMemo(
     () =>
       assignedEventIdsFor(
@@ -30,14 +39,34 @@ export function UserCalendarPreview({ profile }: { profile: Profile }) {
     [profile.id, crewQ.data, shiftsQ.data, eventDaysQ.data, eventDayCrewQ.data],
   );
 
-  const events = useMemo(
-    () =>
-      (eventsQ.data ?? [])
-        .filter((event) => eventMatchesCalendarScope(event, scope, profile.id, assignedEventIds))
-        .sort((a, b) => (a.event_date ?? "").localeCompare(b.event_date ?? ""))
-        .slice(0, 8),
-    [eventsQ.data, scope, profile.id, assignedEventIds],
-  );
+  const previewRows = useMemo(() => {
+    const evMap = new Map((eventsQ.data ?? []).map((e) => [e.id, e]));
+    if (scope === "assigned") {
+      const rows: { key: string; label: string; date: string }[] = [];
+      for (const s of shiftsQ.data ?? []) {
+        if (!myCrewIds.has(s.crew_member_id)) continue;
+        const ev = evMap.get(s.event_id);
+        if (!ev) continue;
+        const dKey = String(s.starts_at ?? "").slice(0, 10) || ev.event_date;
+        rows.push({
+          key: `${s.id}-${dKey}`,
+          label: `${s.role_title ? `${s.role_title} · ` : ""}${ev.title}`,
+          date: dKey,
+        });
+      }
+      return rows.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10);
+    }
+
+    return (eventsQ.data ?? [])
+      .filter((event) => eventMatchesCalendarScope(event, scope, profile.id, assignedEventIds))
+      .sort((a, b) => (a.event_date ?? "").localeCompare(b.event_date ?? ""))
+      .slice(0, 8)
+      .map((event) => ({
+        key: event.id,
+        label: event.title,
+        date: event.event_date,
+      }));
+  }, [eventsQ.data, shiftsQ.data, myCrewIds, scope, profile.id, assignedEventIds]);
 
   const loading =
     eventsQ.isLoading ||
@@ -54,16 +83,16 @@ export function UserCalendarPreview({ profile }: { profile: Profile }) {
       </div>
       {loading ? (
         <p className="mt-2 text-xs text-muted-foreground">טוען יומן…</p>
-      ) : events.length === 0 ? (
+      ) : previewRows.length === 0 ? (
         <p className="mt-2 text-xs text-muted-foreground">
-          {scope === "assigned" ? "לא שובצו למשתמש אירועים." : "אין אירועים להצגה."}
+          {scope === "assigned" ? "לא שובצו למשתמש משימות." : "אין אירועים להצגה."}
         </p>
       ) : (
         <ul className="mt-2 space-y-1.5">
-          {events.map((event) => (
-            <li key={event.id} className="flex items-center justify-between gap-2 text-xs">
-              <span className="truncate text-foreground">{event.title}</span>
-              <span className="shrink-0 text-muted-foreground">{dateShort(event.event_date)}</span>
+          {previewRows.map((row) => (
+            <li key={row.key} className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate text-foreground">{row.label}</span>
+              <span className="shrink-0 text-muted-foreground">{dateShort(row.date)}</span>
             </li>
           ))}
         </ul>
@@ -71,3 +100,4 @@ export function UserCalendarPreview({ profile }: { profile: Profile }) {
     </div>
   );
 }
+// END OF FILE - src/components/users/user-calendar-preview.tsx
