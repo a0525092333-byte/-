@@ -623,4 +623,403 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
               <div className="space-y-1">
                 <SearchPicker
                   id="quote-contact-picker"
-                  options={contacts.map((c) => ({ id: c.id, label: c.full_name, sub: [c.role, c.phone].filter(Boolean).join(" · ") || null, search: c.email ?? ""
+                  options={contacts.map((c) => ({ id: c.id, label: c.full_name, sub: [c.role, c.phone].filter(Boolean).join(" · ") || null, search: c.email ?? "" }))}
+                  value={form.event_contact_id}
+                  onChange={(cid) => {
+                    const c = contacts.find((x) => x.id === cid);
+                    if (!c) updateForm({ event_contact_id: "" });
+                    else updateForm({ event_contact_id: c.id, event_contact_name: c.full_name, event_contact_phone: c.phone ?? "" });
+                  }}
+                  placeholder={form.event_contact_name || "בחר או הקלד איש קשר"}
+                  emptyText="אין אנשי קשר תואמים"
+                  ariaLabel="בחירת איש קשר מרשימת הלקוח"
+                  displayValue={form.event_contact_id ? form.event_contact_name : ""}
+                />
+                {!form.event_contact_id ? (
+                  <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="או הקלד שם ידנית" className="h-8 text-xs" />
+                ) : null}
+              </div>
+            ) : (
+              <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="שם איש קשר" className="h-9 text-sm" />
+            )}
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quote-contact-phone" className="mb-1 block text-[11px] font-medium text-muted-foreground">טלפון איש קשר</label>
+            <Input id="quote-contact-phone" type="tel" dir="ltr" inputMode="tel" value={form.event_contact_phone} onChange={(e) => updateForm({ event_contact_phone: e.target.value })} placeholder="050-0000000" className="h-9 text-start text-sm" />
+          </div>
+        </div>
+
+        <details className="mt-2 border-t border-border/50 pt-2">
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (כתובת לקוח / נושא הצעה)</summary>
+          <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
+            <div>
+              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת הלקוח</label>
+              <Input id="quote-client-address" value={form.client_address} onChange={(e) => updateForm({ client_address: e.target.value })} className="h-9 text-sm" />
+            </div>
+            <div>
+              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">נושא ההצעה (אופציונלי)</label>
+              <Input id="quote-subject" value={form.subject} onChange={(e) => updateForm({ subject: e.target.value })} className="h-9 text-sm" />
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div className="rounded-xl border border-border bg-card shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-bold text-foreground">פריטים בהצעה</h2>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">{items.length} שורות</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => { setCatalogSearch(""); setCatalogOpen(true); }}>
+              <BookOpen className="size-3.5" /> בחר מהמחירון
+            </Button>
+            <Button type="button" variant={copyBarOpen ? "secondary" : "outline"} size="sm" className="h-8 text-xs" onClick={() => setCopyBarOpen((v) => !v)}>
+              <Copy className="size-3.5" /> העתקה מהצעה קיימת
+            </Button>
+            <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setItems((cur) => [...cur, { id: crypto.randomUUID(), section_id: defaultSectionId, name: "", description: "", qty: "1", unit: "", unit_price: "0", is_optional: false }])}>
+              <Plus className="size-3.5" /> שורה ריקה
+            </Button>
+          </div>
+        </div>
+
+        {copyBarOpen ? (
+          <div className="border-b border-border bg-muted/30 px-3 py-2.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="min-w-0 flex-1">
+                <SearchPicker
+                  id="quote-copy-source"
+                  options={copyableQuotes.map((it) => ({
+                    id: it.id, label: `${it.quote_number} · ${it.client_name}`,
+                    sub: `${it.event_date ? dateShort(it.event_date) : "—"} · ${money0(it.grand_total)}${it.venue ? ` · ${it.venue}` : ""}`,
+                    search: [it.subject, it.venue].filter(Boolean).join(" "),
+                  }))}
+                  value={copyPickerValue}
+                  onChange={(id) => { setCopyPickerValue(id); setCopySourceId(id); }}
+                  placeholder="חיפוש הצעה להעתקה לפי מספר, לקוח או מקום…"
+                  emptyText="לא נמצאו הצעות"
+                  ariaLabel="בחירת הצעה להעתקה"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="sm" className="h-9" disabled={!copySourceId || copyBusy} onClick={requestCopy}>
+                  <Copy className="size-3.5" /> {copyBusy ? "מעתיק…" : "העתק פריטים"}
+                </Button>
+                <Button type="button" variant="ghost" size="icon" className="size-8" onClick={() => setCopyBarOpen(false)} aria-label="סגירת העתקה"><X className="size-4" /></Button>
+              </div>
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground">מועתקים הפריטים בלבד — פרטי הלקוח והאירוע למעלה אינם משתנים.</p>
+          </div>
+        ) : null}
+
+        <div className="border-b border-indigo-200/70 bg-indigo-50/40 px-3 py-2">
+          <div className="grid gap-2 sm:grid-cols-12 sm:items-center">
+            <div className="sm:col-span-5">
+              <Input ref={quickNameRef} value={isolateLtrText(quickDraft.name)} onChange={(e) => setQuickDraft((d) => ({ ...d, name: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="הוספה מהירה: הקלד שם פריט ולחץ Enter…" className="h-9 bg-background text-sm" aria-label="שם פריט להוספה מהירה" />
+            </div>
+            <div className="sm:col-span-3">
+              <Input value={isolateLtrText(quickDraft.description)} onChange={(e) => setQuickDraft((d) => ({ ...d, description: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="פירוט קצר (אופציונלי)" className="h-9 bg-background text-xs" aria-label="פירוט פריט להוספה מהירה" />
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:col-span-4 sm:flex sm:items-center">
+              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ₪" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
+              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.qty} onChange={(e) => setQuickDraft((d) => ({ ...d, qty: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="כמות" className="num h-9 bg-background text-center text-sm sm:w-20" aria-label="כמות להוספה מהירה" />
+              <Button type="button" size="sm" className="h-9 shrink-0 px-3" onClick={commitQuickDraft}><Plus className="size-4" /> הוסף</Button>
+            </div>
+          </div>
+        </div>
+
+        {!items.length ? (
+          <div className="px-4 py-8 text-center text-sm text-muted-foreground">אין עדיין פריטים בהצעה — הקלד פריט בשורת ההוספה המהירה למעלה או בחר מהמחירון.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[680px] border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-border bg-muted/40 text-xs font-semibold text-muted-foreground">
+                  <th className="w-9 px-2 py-2 text-center">#</th>
+                  <th className="px-2 py-2 text-start">שם הפריט</th>
+                  <th className="w-32 px-2 py-2 text-start">מחיר יחידה (₪)</th>
+                  <th className="w-24 px-2 py-2 text-center">כמות</th>
+                  <th className="w-28 px-2 py-2 text-end">סה״כ שורה</th>
+                  <th className="w-28 px-2 py-2 text-center">פעולות</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/70">
+                {items.map((item, idx) => {
+                  const rowSum = lineTotal({ qty: Number(item.qty) || 0, unit_price: Number(item.unit_price) || 0 });
+                  const descOpen = Boolean(expandedDescIds[item.id]);
+                  const hasDesc = Boolean(item.description.trim());
+                  return (
+                    <Fragment key={item.id}>
+                      <tr className="group hover:bg-muted/25">
+                        <td className="num px-2 py-1.5 text-center text-xs font-semibold text-muted-foreground">{idx + 1}</td>
+                        <td className="px-2 py-1.5">
+                          <Input value={isolateLtrText(item.name)} onChange={(e) => updateItem(item.id, { name: stripBidiMarks(e.target.value).replace(/\s*\n+\s*/g, " ") })} placeholder="שם הפריט" className="h-8 border-transparent bg-transparent px-2 text-sm font-medium hover:border-border focus:border-border focus:bg-background" aria-label={`שם הפריט ${idx + 1}`} />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <Input id={`price-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.unit_price} onChange={(e) => updateItem(item.id, { unit_price: e.target.value })} className="num h-8 px-2 text-sm" aria-label={`מחיר ליחידה שורה ${idx + 1}`} />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`כמות שורה ${idx + 1}`} />
+                        </td>
+                        <td className="num px-2 py-1.5 text-end text-sm font-semibold text-foreground">{money2(rowSum)}</td>
+                        <td className="px-2 py-1.5">
+                          <div className="flex items-center justify-center gap-0.5">
+                            <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="פירוט לשורה" aria-label={`פירוט שורה ${idx + 1}`}><FileText className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, -1)} disabled={idx === 0} aria-label={`הזזת שורה ${idx + 1} למעלה`}><ChevronUp className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, 1)} disabled={idx === items.length - 1} aria-label={`הזזת שורה ${idx + 1} למטה`}><ChevronDown className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground hover:bg-red-50 hover:text-red-700" onClick={() => setItems((cur) => cur.filter((x) => x.id !== item.id))} aria-label={`מחיקת שורה ${idx + 1}`}><Trash2 className="size-3.5" /></Button>
+                          </div>
+                        </td>
+                      </tr>
+                      {descOpen ? (
+                        <tr className="bg-muted/20">
+                          <td />
+                          <td colSpan={5} className="px-2 pb-2 pt-0.5">
+                            <Textarea value={isolateLtrText(item.description)} onChange={(e) => updateItem(item.id, { description: stripBidiMarks(e.target.value) })} placeholder="פירוט לפריט (לא חובה — כל שורה תודפס כנקודה מתחת לפריט)" rows={2} className="min-h-12 bg-background text-xs" aria-label={`פירוט פריט ${idx + 1}`} />
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-12 lg:items-start">
+        <div className="space-y-2.5 lg:col-span-7">
+          <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={Boolean(form.notes.trim())}>
+            <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+              <span>הערות ותנאים להדפסה בהצעה</span>
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="הערות להצעה" htmlFor="quote-notes" hint="כל שורה תודפס כנקודה"><Textarea id="quote-notes" value={form.notes} onChange={(e) => updateForm({ notes: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
+              <Field label="תנאים / הסכם" htmlFor="quote-terms" hint="שורה אחת לכל תנאי"><Textarea id="quote-terms" value={form.termsText} onChange={(e) => updateForm({ termsText: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
+            </div>
+          </details>
+
+          <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={Boolean(fieldNotes.trim())}>
+            <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+              <span>הערות פנימיות לצוות שטח ומחסנאי <span className="text-xs font-normal text-muted-foreground">(לא מודפס ללקוח)</span></span>
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3">
+              {quoteId && !fieldNotesReady && fieldNotesQ.isError ? (
+                <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  לא הצלחנו לטעון את ההערות הקיימות — הן לא יידרסו בשמירה.
+                  <Button type="button" variant="outline" size="sm" onClick={() => fieldNotesQ.refetch()}>נסה שוב</Button>
+                </div>
+              ) : null}
+              <Textarea id="quote-field-notes" value={fieldNotes} onChange={(e) => setFieldNotes(e.target.value)} disabled={!fieldNotesReady} placeholder={fieldNotesReady ? "לדוגמה: כניסה מהחניה האחורית, להביא כבל 30 מ׳, פריקה עד 14:00" : "טוען…"} rows={3} className="min-h-20 text-xs" />
+            </div>
+          </details>
+
+          <details
+            ref={specsSectionRef}
+            className="group rounded-xl border border-indigo-200 bg-card px-3.5 py-2.5"
+            open={specsOpen || (specsQ.data?.length ?? 0) > 0 || pendingSpecs.length > 0}
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+              <span>
+                מפרטים טכניים וסקיצות מצורפים (PDF / Excel / תמונה){" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  ({(specsQ.data?.length ?? 0) + pendingSpecs.length} קבצים · מתריע בדוח האירוע)
+                </span>
+              </span>
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3">
+              <TechnicalSpecsManager
+                quoteId={savedId ?? quoteId}
+                eventId={form.event_id || undefined}
+                specs={specsQ.data ?? []}
+                pendingSpecs={pendingSpecs}
+                onPendingChange={setPendingSpecs}
+                canEdit={canEdit}
+                userId={user?.id}
+                userName={profile?.full_name}
+                onAppendQuoteNote={(line) => {
+                  updateForm({
+                    notes: form.notes.trim()
+                      ? form.notes.includes(line)
+                        ? form.notes
+                        : `${form.notes.trim()}\n${line}`
+                      : line,
+                  });
+                  toast.success("שורת האזכור נוספה להערות המודפסות ללקוח");
+                }}
+              />
+            </div>
+          </details>
+
+          <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={images.length > 0}>
+            <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+              <span>תמונות מצורפות להצעה <span className="text-xs font-normal text-muted-foreground">({images.length}/{MAX_QUOTE_IMAGES})</span></span>
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3 space-y-2.5">
+              <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onImageFiles(e.target.files); e.target.value = ""; }} />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => imageInputRef.current?.click()} disabled={imageBusy || images.length >= MAX_QUOTE_IMAGES}>
+                  <ImagePlus className="size-4" /> {imageBusy ? "מעבד…" : "הוספת תמונות"}
+                </Button>
+                {images.length >= MAX_QUOTE_IMAGES ? <span className="text-xs text-amber-700">הגעת למגבלת {MAX_QUOTE_IMAGES} התמונות.</span> : null}
+              </div>
+              {imageError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{imageError}</p> : null}
+              {images.length ? (
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  {images.map((img, idx) => (
+                    <div key={img.id} className="rounded-lg border border-border bg-muted/30 p-2">
+                      <div className="relative">
+                        <img src={img.data_url} alt={img.caption || `תמונה ${idx + 1}`} className="h-24 w-full rounded object-contain" />
+                        <Button type="button" variant="ghost" size="icon" className="absolute end-1 top-1 size-7 bg-background/80 text-red-700 hover:bg-red-50" onClick={() => setImages((cur) => cur.filter((x) => x.id !== img.id))} aria-label={`הסרת תמונה ${idx + 1}`}><X className="size-3.5" /></Button>
+                      </div>
+                      <Input value={img.caption} onChange={(e) => setImages((cur) => cur.map((x) => (x.id === img.id ? { ...x, caption: e.target.value } : x)))} placeholder="כיתוב (לא חובה)" className="mt-1.5 h-8 text-xs" aria-label={`כיתוב לתמונה ${idx + 1}`} />
+                      <div className="mt-1 flex items-center justify-between">
+                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, -1)} disabled={idx === 0} aria-label={`הזזת תמונה ${idx + 1} למעלה`}><ChevronUp className="size-3.5" /></Button>
+                        <span className="text-[10px] text-muted-foreground">{idx + 1}</span>
+                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, 1)} disabled={idx === images.length - 1} aria-label={`הזזת תמונה ${idx + 1} למטה`}><ChevronDown className="size-3.5" /></Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </details>
+        </div>
+
+        <div className="rounded-xl border border-border bg-card p-4 shadow-xs lg:col-span-5">
+          <div className="space-y-2.5 text-sm">
+            <div className="flex items-center justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num font-medium">{money2(totals.subtotal)}</span></div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0 text-xs text-muted-foreground">הנחה</span>
+              <div className="flex items-center gap-1.5">
+                <Select id="discount-type" value={form.discount_type} onChange={(e) => updateForm({ discount_type: e.target.value as DiscountType })} className="h-8 w-24 text-xs" aria-label="סוג הנחה">
+                  <option value="percent">אחוז %</option>
+                  <option value="amount">סכום ₪</option>
+                </Select>
+                <Input id="discount-value" type="number" min="0" step="any" inputMode="decimal" value={form.discount_value} onChange={(e) => updateForm({ discount_value: e.target.value })} className="num h-8 w-24 text-sm" aria-label="ערך הנחה" />
+              </div>
+            </div>
+            {totals.discountAmount > 0 ? <div className="flex items-center justify-between text-xs text-amber-800"><span>סכום הנחה</span><span className="num font-medium">-{money2(totals.discountAmount)}</span></div> : null}
+            <div className="flex items-center justify-between border-t border-border/60 pt-2"><span className="text-muted-foreground">מחיר לפני מע״מ</span><span className="num font-medium">{money2(totals.afterDiscount)}</span></div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="vat-rate" className="text-xs text-muted-foreground">מע״מ %</label>
+                <Input id="vat-rate" type="number" min="0" step="any" inputMode="decimal" value={form.vat_rate} onChange={(e) => updateForm({ vat_rate: e.target.value })} className="num h-7 w-16 px-2 text-center text-xs" />
+              </div>
+              <span className="num font-medium">{money2(totals.vatAmount)}</span>
+            </div>
+            <div className="flex items-center justify-between border-t-2 border-border pt-2.5 text-base">
+              <span className="font-bold text-foreground">סה״כ לתשלום</span>
+              <span className="num text-lg font-bold text-primary">{money0(totals.grandTotal)}</span>
+            </div>
+          </div>
+          <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
+            <Save className="size-4" /> {saving ? "שומר…" : "עדכון ושמירה"}
+          </Button>
+        </div>
+      </div>
+
+      <Dialog open={contactDialogOpen} onOpenChange={(o) => { if (!contactSaving) setContactDialogOpen(o); }} title="איש קשר חדש" description={form.client_id ? "יתווסף לרשימת אנשי הקשר של הלקוח וייבחר לאירוע" : "יישמר בהצעה זו (לא נבחר לקוח מהרשימה)"} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setContactDialogOpen(false)} disabled={contactSaving}>ביטול</Button><Button type="button" onClick={addContact} disabled={contactSaving}>{contactSaving ? "שומר…" : "הוספה"}</Button></div>}>
+        <div className="grid gap-3">
+          <Field label="שם מלא" htmlFor="new-contact-name"><Input id="new-contact-name" value={newContact.full_name} onChange={(e) => setNewContact((c) => ({ ...c, full_name: e.target.value }))} className="h-11" /></Field>
+          <Field label="טלפון" htmlFor="new-contact-phone"><Input id="new-contact-phone" type="tel" dir="ltr" inputMode="tel" value={newContact.phone} onChange={(e) => setNewContact((c) => ({ ...c, phone: e.target.value }))} className="h-11 text-start" /></Field>
+          <Field label="תפקיד" htmlFor="new-contact-role"><Input id="new-contact-role" value={newContact.role} onChange={(e) => setNewContact((c) => ({ ...c, role: e.target.value }))} placeholder="לדוגמה: מנהל שטח" className="h-11" /></Field>
+          <Field label="אימייל" htmlFor="new-contact-email"><Input id="new-contact-email" type="email" dir="ltr" value={newContact.email} onChange={(e) => setNewContact((c) => ({ ...c, email: e.target.value }))} className="h-11 text-start" /></Field>
+        </div>
+      </Dialog>
+
+      <Dialog open={catalogOpen} onOpenChange={setCatalogOpen} title="בחירה מהמחירון" description="פריטים עם מחיר ברירת מחדל" size="lg">
+        <div className="space-y-3">
+          <Input value={catalogSearch} onChange={(e) => setCatalogSearch(e.target.value)} placeholder="חיפוש פריט, סעיף או תיאור" className="h-11" />
+          <div className="max-h-[50vh] space-y-2 overflow-y-auto">
+            {filteredCatalog.map((it) => (
+              <button key={it.id} type="button" onClick={() => insertCatalogItem(it)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
+                <div className="min-w-0"><p className="truncate text-sm font-medium text-foreground">{it.name}</p><p className="truncate text-xs text-muted-foreground">{it.section || "כללי"} · {it.unit || "יח׳"}</p></div>
+                <span className="num shrink-0 text-sm font-semibold text-foreground">{money2(it.default_price)}</span>
+              </button>
+            ))}
+            {!filteredCatalog.length ? <p className="py-6 text-center text-sm text-muted-foreground">לא נמצאו פריטים במחירון.</p> : null}
+          </div>
+        </div>
+      </Dialog>
+
+      <Dialog open={versionsOpen} onOpenChange={(o) => { setVersionsOpen(o); if (!o) setPreviewVersion(null); }} title="היסטוריית גרסאות" description="נשמרת אוטומטית לפני כל עדכון של ההצעה" size="lg">
+        <div className="space-y-3">
+          {versionsQ.isLoading ? <p className="py-6 text-center text-sm text-muted-foreground">טוען גרסאות…</p> : versionsQ.error ? <p className="py-6 text-center text-sm text-red-700">לא הצלחנו לטעון את הגרסאות. נסה שוב.</p> : !(versionsQ.data ?? []).length ? (
+            <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
+              <History className="mx-auto mb-2 size-6 text-muted-foreground" />
+              <p className="text-sm font-medium text-foreground">אין עדיין גרסאות</p>
+              <p className="mt-1 text-sm text-muted-foreground">ברגע שתעדכנו את ההצעה, המצב הקודם יישמר כאן אוטומטית.</p>
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {(versionsQ.data ?? []).map((v) => (
+                <li key={v.id}>
+                  <button type="button" onClick={() => setPreviewVersion(v)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
+                    <div className="min-w-0"><p className="text-sm font-medium text-foreground">גרסה {v.version_number}</p><p className="truncate text-xs text-muted-foreground">{dateTime(v.created_at)}{v.label ? ` · ${v.label}` : ""}</p></div>
+                    <span className="num shrink-0 text-sm font-semibold text-foreground">{money0(v.total)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Dialog>
+
+      <Dialog open={!!previewVersion} onOpenChange={(o) => { if (!o) setPreviewVersion(null); }} title={previewVersion ? `גרסה ${previewVersion.version_number} — תצוגה מקדימה` : "תצוגה מקדימה"} description={previewVersion ? dateTime(previewVersion.created_at) : undefined} size="lg" footer={previewVersion ? <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setPreviewVersion(null)}>סגירה</Button><Button type="button" onClick={() => setRestoreTarget(previewVersion)}>שחזר גרסה זו</Button></div> : null}>
+        {previewVersion ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-border p-3 text-sm">
+              <p className="font-medium text-foreground">{previewVersion.snapshot?.quote?.client_name || "ללא לקוח"}</p>
+              <p className="text-muted-foreground">הצעה {previewVersion.snapshot?.quote?.quote_number || "—"}{previewVersion.snapshot?.quote?.event_date ? ` · ${previewVersion.snapshot.quote.event_date}` : ""}</p>
+            </div>
+            <div className="space-y-2">
+              {(previewVersion.snapshot?.items ?? []).map((it) => (
+                <div key={it.id} className="flex items-start justify-between gap-3 border-b border-border pb-2 text-sm">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium text-foreground"><LtrText>{it.name}</LtrText></p>
+                    {it.description ? <p className="truncate text-xs text-muted-foreground"><LtrText>{it.description}</LtrText></p> : null}
+                    <p className="text-xs text-muted-foreground">{it.qty} × {money2(it.unit_price)}</p>
+                  </div>
+                  <span className="num shrink-0 font-medium text-foreground">{money2(it.line_total ?? it.qty * it.unit_price)}</span>
+                </div>
+              ))}
+              {!(previewVersion.snapshot?.items ?? []).length ? <p className="py-4 text-center text-sm text-muted-foreground">אין פריטים בגרסה זו.</p> : null}
+            </div>
+            <div className="space-y-1.5 rounded-lg bg-muted/40 p-3 text-sm">
+              <div className="flex justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.subtotal)}</span></div>
+              {Number(previewVersion.snapshot?.quote?.discount_amount) > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.discount_amount)}</span></div> : null}
+              <div className="flex justify-between"><span className="text-muted-foreground">מע״מ</span><span className="num">{money2(previewVersion.snapshot?.quote?.vat_amount)}</span></div>
+              <div className="flex justify-between border-t border-border pt-1.5 text-base"><span className="font-semibold">סה״כ לתשלום</span><span className="num font-bold text-primary">{money0(previewVersion.snapshot?.quote?.grand_total ?? previewVersion.total)}</span></div>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+
+      <Dialog open={!!restoreTarget} onOpenChange={(o) => { if (!o && !restoring) setRestoreTarget(null); }} title="שחזור גרסה" description={restoreTarget ? `גרסה ${restoreTarget.version_number}` : undefined} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setRestoreTarget(null)} disabled={restoring}>ביטול</Button><Button type="button" onClick={confirmRestore} disabled={restoring}>{restoring ? "משחזר…" : "שחזר גרסה זו"}</Button></div>}>
+        <p className="text-sm text-foreground">המצב הנוכחי של ההצעה יישמר אוטומטית כגרסה חדשה, ואז תוחל הגרסה הנבחרת. הפעולה אינה מוחקת נתונים.</p>
+      </Dialog>
+
+      <ConfirmDialog
+        open={copyConfirmOpen}
+        onOpenChange={(o) => { setCopyConfirmOpen(o); if (!o) setPendingCopyId(null); }}
+        title="להחליף את התוכן הקיים?"
+        description="בהצעה הזו כבר יש פריטים. ההעתקה תחליף אותם בפריטים של ההצעה הנבחרת. ההצעה המקורית לא משתנה."
+        confirmLabel="החלף תוכן"
+        busy={copyBusy}
+        onConfirm={() => {
+          const sid = pendingCopyId;
+          setCopyConfirmOpen(false);
+          setPendingCopyId(null);
+          if (sid) void applyCopy(sid);
+        }}
+      />
+    </div>
+  );
+}
+// END OF FILE - src/components/quotes/quote-builder.tsx
