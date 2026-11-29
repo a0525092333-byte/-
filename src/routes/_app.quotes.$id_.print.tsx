@@ -108,6 +108,7 @@ function QuotePrintPage() {
   );
 
   const vatRateNum = Math.max(0, Number(quote?.vat_rate ?? 18) || 0);
+  const vatFactor = 1 + vatRateNum / 100;
   const termsText = quote ? quoteTermsText(quote) : "";
   const termLines = splitLines(termsText);
   const noteLines = splitLines(quote?.notes);
@@ -352,17 +353,16 @@ function QuotePrintPage() {
             <tr className="border-y border-black bg-gray-100">
               <th className="w-8 px-2 py-2 text-start">מס׳</th>
               <th className="px-2 py-2 text-start">פריט / תיאור</th>
-              <th className="w-24 px-2 py-2 text-start">מחיר ליחידה</th>
+              <th className="w-28 px-2 py-2 text-start">מחיר יחידה ללא מע״מ</th>
               <th className="w-16 px-2 py-2 text-start">כמות</th>
-              <th className="w-28 px-2 py-2 text-start">לפני מע״מ</th>
-              <th className="w-32 px-2 py-2 text-start">כולל מע״מ ({vatRateNum}%)</th>
+              <th className="w-28 px-2 py-2 text-start">מחיר יחידה כולל מע״מ</th>
+              <th className="w-28 px-2 py-2 text-start">כולל מע״מ ({vatRateNum}%)</th>
             </tr>
           </thead>
           <tbody>
             {items.map((item, index) => {
-              const netSum = quoteItemLineTotal(item);
-              const vatSum = Math.round(netSum * (vatRateNum / 100) * 100) / 100;
-              const grossSum = Math.round((netSum + vatSum) * 100) / 100;
+              const unitGross = Math.round(item.unit_price * vatFactor * 100) / 100;
+              const lineGross = Math.round(quoteItemLineTotal(item) * vatFactor * 100) / 100;
               return (
                 <tr key={item.id} className="border-b border-gray-200 align-top">
                   <td className="px-2 py-2 text-xs text-gray-600">{index + 1}</td>
@@ -375,13 +375,8 @@ function QuotePrintPage() {
                   </td>
                   <td className="num px-2 py-2 text-xs">{money2(item.unit_price)}</td>
                   <td className="px-2 py-2 text-xs">{quoteItemQuantity(item)} {item.unit ?? ""}</td>
-                  <td className="num px-2 py-2 text-xs font-medium">{money2(netSum)}</td>
-                  <td className="px-2 py-2 text-xs">
-                    <p className="num font-bold text-black">{money2(grossSum)}</p>
-                    {vatSum > 0 ? (
-                      <p className="num mt-0.5 text-[10.5px] text-gray-600">+{money2(vatSum)} מע״מ</p>
-                    ) : null}
-                  </td>
+                  <td className="num px-2 py-2 text-xs">{money2(unitGross)}</td>
+                  <td className="num px-2 py-2 text-xs font-bold text-black">{money2(lineGross)}</td>
                 </tr>
               );
             })}
