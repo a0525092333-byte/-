@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Ban, CalendarDays, Camera, Car, Check, Copy, FileText, MessageCircle, PackagePlus, Trash2, Truck } from "lucide-react";
+import { Ban, CalendarDays, Camera, Car, Check, Clock, Copy, Edit3, FileText, MessageCircle, PackagePlus, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { db } from "@/integrations/neon/client";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import type {
   DispatchTaskType,
   EquipmentChangeType,
   EventRow,
+  Profile,
 } from "@/lib/types";
 
 export const TASK_TYPE_META: Record<
@@ -51,7 +52,7 @@ export const TASK_TYPE_META: Record<
     watermark: "פירוק",
     border: "border-r-4 border-r-rose-500 bg-rose-50/30",
     badge: "bg-rose-100 text-rose-800",
-    dot: "bg-rose-500",
+    dot: "bg-rose-600",
   },
   rollover: {
     label: "גלגול ציוד",
@@ -308,6 +309,8 @@ export function UnavailabilityDialog({
   onOpenChange,
   crewMembers,
   fixedMemberId,
+  initialMemberId,
+  defaultDate,
   userId,
   onSaved,
 }: {
@@ -315,11 +318,20 @@ export function UnavailabilityDialog({
   onOpenChange: (v: boolean) => void;
   crewMembers: CrewMember[];
   fixedMemberId?: string | null;
+  initialMemberId?: string | null;
+  defaultDate?: string | null;
   userId?: string | null;
   onSaved: () => void;
 }) {
-  const [memberId, setMemberId] = useState(fixedMemberId || crewMembers[0]?.id || "");
-  const [date, setDate] = useState(todayISO());
+  const [memberId, setMemberId] = useState(fixedMemberId || initialMemberId || crewMembers[0]?.id || "");
+  const [date, setDate] = useState(defaultDate || todayISO());
+  const [prevInitKey, setPrevInitKey] = useState(`${initialMemberId ?? ""}:${defaultDate ?? ""}`);
+  const curInitKey = `${initialMemberId ?? ""}:${defaultDate ?? ""}`;
+  if (open && curInitKey !== prevInitKey) {
+    setPrevInitKey(curInitKey);
+    if (initialMemberId) setMemberId(initialMemberId);
+    if (defaultDate) setDate(defaultDate);
+  }
   const [allDay, setAllDay] = useState(true);
   const [fromTime, setFromTime] = useState("08:00");
   const [toTime, setToTime] = useState("16:00");
@@ -772,6 +784,264 @@ export function CrewSelfServiceView({
         onSaved={onRefresh}
       />
     </div>
+  );
+}
+
+export function crewBoardDisplayName(
+  member: CrewMember,
+  allCrew: CrewMember[],
+  profileByUserId?: Map<string, Profile>,
+): string {
+  const ownNick = member.nickname?.trim();
+  if (ownNick) return ownNick;
+
+  const profNick = member.user_id ? profileByUserId?.get(member.user_id)?.nickname?.trim() : undefined;
+  if (profNick) return profNick;
+
+  const parts = member.full_name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return member.full_name.trim();
+
+  const first = parts[0];
+  const sameFirstCount = allCrew.filter((c) => {
+    const cNick = c.nickname?.trim() || (c.user_id ? profileByUserId?.get(c.user_id)?.nickname?.trim() : "");
+    if (cNick) return false;
+    const cFirst = c.full_name.trim().split(/\s+/)[0] ?? "";
+    return cFirst === first;
+  }).length;
+
+  if (sameFirstCount > 1) {
+    const lastInitial = parts[parts.length - 1]?.charAt(0) ?? "";
+    return lastInitial ? `${first} ${lastInitial}.` : first;
+  }
+  return first;
+}
+
+export function CrewMemberScheduleDialog({
+  member,
+  shortName,
+  selectedDay,
+  boardRangeLabel,
+  boardDayKeys,
+  tasks,
+  crewByTask,
+  unavailability,
+  eventsMap,
+  crewMap,
+  vehicleMap,
+  canEdit,
+  onClose,
+  onSelectEditTask,
+  onOpenAddUnavail,
+  onRefresh,
+}: {
+  member: CrewMember | null;
+  shortName: string;
+  selectedDay: string;
+  boardRangeLabel: string;
+  boardDayKeys: string[];
+  tasks: DispatchTask[];
+  crewByTask: Map<string, DispatchTaskCrew[]>;
+  unavailability: CrewUnavailability[];
+  eventsMap: Map<string, EventRow>;
+  crewMap: Map<string, CrewMember>;
+  vehicleMap: Map<string, CompanyVehicle>;
+  canEdit: boolean;
+  onClose: () => void;
+  onSelectEditTask: (task: DispatchTask) => void;
+  onOpenAddUnavail: (memberId: string) => void;
+  onRefresh: () => void;
+}) {
+  if (!member) return null;
+
+  const dayKeySet = new Set(boardDayKeys);
+  const memberTasksAll = tasks
+    .filter((t) => (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === member.id))
+    .sort((a, b) =>
+      `${a.task_date} ${a.warehouse_time || a.start_time || "99:99"}`.localeCompare(
+        `${b.task_date} ${b.warehouse_time || b.start_time || "99:99"}`,
+      ),
+    );
+
+  const selectedDayTasks = memberTasksAll.filter((t) => t.task_date === selectedDay);
+  const otherRangeTasks = memberTasksAll.filter((t) => t.task_date !== selectedDay && dayKeySet.has(t.task_date));
+  const memberUnavailDay = unavailability.filter(
+    (u) => u.crew_member_id === member.id && u.unavailable_date === selectedDay,
+  );
+  const memberUnavailRange = unavailability.filter(
+    (u) => u.crew_member_id === member.id && u.unavailable_date !== selectedDay && dayKeySet.has(u.unavailable_date),
+  );
+
+  async function deleteUnavail(id: string) {
+    const { error } = await db.from("crew_unavailability").delete().eq("id", id);
+    if (error) {
+      toast.error("לא הצלחנו להסיר את האילוץ");
+      return;
+    }
+    toast.success("האילוץ הוסר");
+    onRefresh();
+  }
+
+  function renderTaskRow(task: DispatchTask, showDate: boolean) {
+    const meta = TASK_TYPE_META[task.task_type];
+    const tc = crewByTask.get(task.id) ?? [];
+    const mine = tc.find((c) => c.crew_member_id === member!.id);
+    const title = taskDisplayTitle(task, eventsMap);
+    const ride = mine ? describeRideForMember(mine, tc, task, crewMap, vehicleMap) : "";
+    const times = [
+      task.warehouse_time ? `מחסן: ${timeShort(task.warehouse_time)}` : null,
+      task.start_time ? `התחלה: ${timeShort(task.start_time)}` : null,
+      task.end_time ? `סיום: ${timeShort(task.end_time)}` : null,
+    ].filter(Boolean);
+
+    return (
+      <div
+        key={task.id}
+        className={`rounded-xl border border-border bg-background p-3 shadow-2xs ${meta.border}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${meta.badge}`}>{meta.label}</span>
+            {showDate ? (
+              <span className="text-xs font-bold text-foreground">
+                {weekdayShort(task.task_date)} · {dateShort(task.task_date)}
+              </span>
+            ) : null}
+            {times.length > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded bg-white/90 px-2 py-0.5 text-xs font-semibold text-foreground">
+                <Clock className="size-3 text-muted-foreground" />
+                {times.join(" | ")}
+              </span>
+            ) : (
+              <span className="text-xs text-muted-foreground">ללא שעה מוגדרת</span>
+            )}
+          </div>
+          {canEdit ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 bg-white px-2.5 text-xs"
+              onClick={() => {
+                onClose();
+                onSelectEditTask(task);
+              }}
+            >
+              <Edit3 className="size-3.5" /> פתח משימה
+            </Button>
+          ) : null}
+        </div>
+
+        <p className="mt-1.5 text-sm font-bold text-foreground">{title}</p>
+
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {mine?.task_roles?.length ? (
+            <span className="rounded bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-900">
+              {mine.task_roles.join(" · ")}
+            </span>
+          ) : null}
+          {ride ? (
+            <span className="inline-flex items-center gap-1 text-foreground/85">
+              {mine?.uses_personal_car ? <Car className="size-3.5 text-indigo-600" /> : <Truck className="size-3.5 text-muted-foreground" />}
+              {ride}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <Dialog
+      open={Boolean(member)}
+      onOpenChange={(v) => { if (!v) onClose(); }}
+      title={`${member.full_name}${shortName && shortName !== member.full_name ? ` (${shortName})` : ""}`}
+      description={`פירוט שיבוצים, שעות ואילוצים · ${weekdayShort(selectedDay)} ${dateShort(selectedDay)}${member.phone ? ` · ${member.phone}` : ""}`}
+      size="lg"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const id = member.id;
+              onClose();
+              onOpenAddUnavail(id);
+            }}
+          >
+            <Ban className="size-3.5 text-red-600" /> הוסף אילוץ / חופש לעובד
+          </Button>
+          <Button type="button" variant="outline" onClick={onClose}>
+            סגירה
+          </Button>
+        </div>
+      }
+    >
+      <div className="max-h-[68vh] space-y-4 overflow-y-auto pe-1">
+        {memberUnavailDay.length > 0 ? (
+          <div className="rounded-xl border border-red-200 bg-red-50/70 p-3">
+            <p className="mb-1.5 text-xs font-extrabold text-red-900">
+              חסום / לא זמין ביום הנבחר ({weekdayShort(selectedDay)} {dateShort(selectedDay)}):
+            </p>
+            <div className="space-y-1.5">
+              {memberUnavailDay.map((u) => (
+                <div key={u.id} className="flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs text-red-950">
+                  <span>
+                    <strong>{u.all_day ? "כל היום" : `${timeShort(u.from_time)}–${timeShort(u.to_time)}`}</strong>
+                    {u.reason ? ` · ${u.reason}` : ""}
+                  </span>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      onClick={() => void deleteUnavail(u.id)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="size-3.5" /> הסר
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div>
+          <h3 className="mb-2 text-xs font-extrabold text-foreground">
+            משימות משובצות ליום הנבחר — {weekdayShort(selectedDay)} {dateShort(selectedDay)} ({selectedDayTasks.length})
+          </h3>
+          {selectedDayTasks.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-border bg-muted/20 px-3 py-4 text-center text-xs text-muted-foreground">
+              העובד אינו משובץ לאף משימה ביום זה — פנוי לשיבוץ.
+            </p>
+          ) : (
+            <div className="space-y-2">{selectedDayTasks.map((t) => renderTaskRow(t, false))}</div>
+          )}
+        </div>
+
+        <div className="border-t border-border pt-3">
+          <h3 className="mb-2 text-xs font-extrabold text-muted-foreground">
+            שאר השיבוצים והאילוצים בטווח הלוח המוצג ({boardRangeLabel}) — {otherRangeTasks.length} משימות
+          </h3>
+          {memberUnavailRange.length > 0 ? (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {memberUnavailRange.map((u) => (
+                <span key={u.id} className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold text-red-900">
+                  ⛔ {weekdayShort(u.unavailable_date)} {dateShort(u.unavailable_date).slice(0, 5)}
+                  {!u.all_day ? ` (${timeShort(u.from_time)}–${timeShort(u.to_time)})` : ""}
+                  {u.reason ? ` · ${u.reason}` : ""}
+                </span>
+              ))}
+            </div>
+          ) : null}
+
+          {otherRangeTasks.length === 0 ? (
+            <p className="text-xs text-muted-foreground">אין שיבוצים נוספים בטווח ימים זה.</p>
+          ) : (
+            <div className="space-y-2">{otherRangeTasks.map((t) => renderTaskRow(t, true))}</div>
+          )}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 // END OF FILE - src/components/office/office-window.tsx
