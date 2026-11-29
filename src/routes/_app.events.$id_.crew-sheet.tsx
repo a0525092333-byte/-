@@ -1,22 +1,44 @@
-import { Fragment, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Fragment, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Printer, X } from "lucide-react";
+import { ArrowRight, Camera, PackagePlus, Paperclip, Printer, X } from "lucide-react";
+import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useCompanySettings } from "@/hooks/use-data";
+import { db } from "@/integrations/neon/client";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/overlay";
 import { ErrorState, LtrText, NoAccess, PageSkeleton } from "@/components/shared";
 import { dateLong, num, sameDisplayName, timeShort, weekdayShort } from "@/lib/format";
-import { fetchEventReport, type EventReportImage } from "@/lib/event-report";
+import {
+  CHANGE_STATUS_META,
+  CHANGE_TYPE_META,
+  compressFieldPhoto,
+  fetchEventReport,
+  type EventReportImage,
+} from "@/lib/event-report";
+import { EquipmentChangeDialog } from "@/components/office/office-window";
+import {
+  TechnicalSpecsAlertBanner,
+  TechnicalSpecsManager,
+  useEventTechnicalSpecs,
+} from "@/components/specs/technical-specs";
 import { isMultiDayEvent } from "@/lib/events";
+import type { EventEquipmentChange, EventFieldPhoto } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/events/$id_/crew-sheet")({ component: EventReportPage });
 
 function EventReportPage() {
   const { id } = Route.useParams();
-  const { can } = useSession();
+  const qc = useQueryClient();
+  const { user, profile, can, isAdmin, isSuperAdmin } = useSession();
   const settingsQ = useCompanySettings(true);
   const [zoomImage, setZoomImage] = useState<EventReportImage | null>(null);
+  const [specsDialogOpen, setSpecsDialogOpen] = useState(false);
+  const [eqChangeOpen, setEqChangeOpen] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
   const reportQ = useQuery({
     queryKey: ["event_report", id],
     queryFn: async () => {
@@ -29,6 +51,36 @@ function EventReportPage() {
       return result.report;
     },
     retry: 0,
+  });
+
+  const specsQ = useEventTechnicalSpecs(id, Boolean(user?.id));
+
+  const eqChangesQ = useQuery({
+    queryKey: ["event_equipment_changes", id],
+    enabled: Boolean(user?.id),
+    queryFn: async () => {
+      const { data, error } = await db
+        .from<EventEquipmentChange[]>("event_equipment_changes")
+        .select("*")
+        .eq("event_id", id)
+        .order("created_at", { ascending: false });
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
+  const fieldPhotosQ = useQuery({
+    queryKey: ["event_field_photos", id],
+    enabled: Boolean(user?.id),
+    queryFn: async () => {
+      const { data, error } = await db
+        .from<EventFieldPhoto[]>("event_field_photos")
+        .select("*")
+        .eq("event_id", id)
+        .order("created_at", { ascending: false });
+      if (error) return [];
+      return data ?? [];
+    },
   });
 
   if (reportQ.isLoading) return <PageSkeleton />;
@@ -45,8 +97,19 @@ function EventReportPage() {
   const sections = report.sections ?? [];
   const crew = report.crew ?? [];
   const images = report.images ?? [];
+  const specs = specsQ.data ?? [];
+  const eqChanges = eqChangesQ.data ?? [];
+  const fieldPhotos = fieldPhotosQ.data ?? [];
   const settings = settingsQ.data;
   const canCreateQuote = can("quotes", "edit");
+  const canManageSpecs =
+    isSuperAdmin ||
+    isAdmin ||
+    profile?.role === "warehouse" ||
+    profile?.role === "sales" ||
+    can("quotes", "edit") ||
+    can("clients", "edit") ||
+    can("office", "edit");
   const multiDay = isMultiDayEvent(event, days);
   const scheduleDays = days.length
     ? days
@@ -63,17 +126,82 @@ function EventReportPage() {
       ];
   const itemCount = sections.reduce((total, section) => total + section.items.length, 0);
 
+  async function handleFieldPhotoUpload(files: FileList | null) {
+    if (!files?.length) return;
+    setUploadingPhoto(true);
+    try {
+      for (const file of Array.from(files)) {
+        const { dataUrl, mime } = await compressFieldPhoto(file);
+        const { error } = await db.from("event_field_photos").insert({
+          id: crypto.randomUUID(),
+          event_id: id,
+          data_url: dataUrl,
+          mime,
+          caption: null,
+          uploaded_by: user?.id ?? null,
+          uploaded_by_name: profile?.full_name ?? null,
+        });
+        if (error) throw new Error(error.message);
+      }
+      toast.success("תמונת השטח נשמרה בתיעוד האירוע");
+      fieldPhotosQ.refetch();
+    } catch {
+      toast.error("העלאת התמונה נכשלה");
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
+
   return (
     <div>
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleFieldPhotoUpload(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
       <div className="print-hidden mb-4 flex flex-wrap items-center justify-between gap-2">
         <Button asChild variant="outline">
           <Link to="/events/$id" params={{ id }}>
             <ArrowRight className="size-4" /> חזרה לאירוע
           </Link>
         </Button>
-        <Button type="button" variant="outline" onClick={() => window.print()}>
-          <Printer className="size-4" /> הדפסה / שמירה כ-PDF
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {(canManageSpecs || specs.length > 0) ? (
+            <Button
+              type="button"
+              variant={specs.length > 0 ? "default" : "outline"}
+              size="sm"
+              onClick={() => setSpecsDialogOpen(true)}
+            >
+              <Paperclip className="size-4" />
+              מפרטים מצורפים ({specs.length})
+            </Button>
+          ) : null}
+          <Button type="button" variant="outline" size="sm" onClick={() => setEqChangeOpen(true)}>
+            <PackagePlus className="size-4 text-indigo-600" />
+            שינוי ציוד בשטח (+/-)
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={uploadingPhoto}
+            onClick={() => photoInputRef.current?.click()}
+          >
+            <Camera className="size-4 text-emerald-600" />
+            {uploadingPhoto ? "מעלה…" : `צילום מהשטח${fieldPhotos.length ? ` (${fieldPhotos.length})` : ""}`}
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => window.print()}>
+            <Printer className="size-4" /> הדפסה / שמירה כ-PDF
+          </Button>
+        </div>
       </div>
 
       <div className="quote-document mx-auto max-w-[210mm] bg-white p-6 text-black shadow-sm sm:p-10 print:max-w-none print:p-0 print:shadow-none">
@@ -100,6 +228,10 @@ function EventReportPage() {
             </div>
           </div>
         </div>
+
+        {/* באנר התראה בולט למפרט טכני מצורף (במסך ובהדפסה) */}
+        <TechnicalSpecsAlertBanner specs={specs} context="event-report" />
+
         {event.address ? (
           <p className="mt-3 text-sm"><span className="font-semibold">כתובת האירוע:</span> {event.address}</p>
         ) : null}
@@ -228,6 +360,27 @@ function EventReportPage() {
           )}
         </div>
 
+        {eqChanges.length > 0 ? (
+          <div className="mt-5 rounded border-2 border-indigo-700 bg-indigo-50/40 p-3 print:border-black print:bg-white">
+            <h2 className="mb-2 text-base font-bold">עדכוני ושינויי ציוד מהמחסן / שטח (+/-)</h2>
+            <ul className="space-y-1.5 text-sm">
+              {eqChanges.map((ch) => {
+                const meta = CHANGE_TYPE_META[ch.change_type];
+                const st = CHANGE_STATUS_META[ch.status];
+                return (
+                  <li key={ch.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1 last:border-b-0">
+                    <div>
+                      <span className="font-bold">{meta.sign} {ch.item_name} × {num(ch.quantity)} {ch.unit || ""}</span>
+                      {ch.reason ? <span className="ms-2 text-xs text-gray-700">({ch.reason})</span> : null}
+                    </div>
+                    <span className="text-xs font-semibold text-gray-700">{st.label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+
         {images.length ? (
           <div className="mt-5">
             <h2 className="mb-2 text-base font-bold">תמונות וסקיצות לאירוע</h2>
@@ -285,6 +438,36 @@ function EventReportPage() {
           )}
         </div>
       </div>
+
+      <Dialog
+        open={specsDialogOpen}
+        onOpenChange={setSpecsDialogOpen}
+        title="מפרטים טכניים מצורפים לאירוע"
+        description="כל קובץ שנטען כאן או בהצעת המחיר מסתנכרן אוטומטית לשני המקומות"
+        size="lg"
+      >
+        <TechnicalSpecsManager
+          eventId={id}
+          specs={specs}
+          canEdit={canManageSpecs}
+          userId={user?.id}
+          userName={profile?.full_name}
+        />
+      </Dialog>
+
+      <EquipmentChangeDialog
+        open={eqChangeOpen}
+        onOpenChange={setEqChangeOpen}
+        eventId={id}
+        eventTitle={event.title}
+        source={profile?.role === "warehouse" ? "warehouse" : "field"}
+        userId={user?.id}
+        userName={profile?.full_name}
+        onSaved={() => {
+          eqChangesQ.refetch();
+          qc.invalidateQueries({ queryKey: ["pending_equipment_changes"] });
+        }}
+      />
 
       {zoomImage ? (
         <div
