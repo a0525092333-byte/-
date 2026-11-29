@@ -230,9 +230,10 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const quotes = quotesQ.data ?? [];
   const copyableQuotes = quotes.filter((it) => it.id !== savedId && it.id !== quoteId);
   const settings = settingsQ.data;
+  const vatRateNum = Math.max(0, Number(form.vat_rate) || 0);
   const totals = computeQuoteTotals(
     items.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
-    form.discount_type, Number(form.discount_value) || 0, Number(form.vat_rate) || 0,
+    form.discount_type, Number(form.discount_value) || 0, vatRateNum,
   );
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -732,20 +733,23 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">אין עדיין פריטים בהצעה — הקלד פריט בשורת ההוספה המהירה למעלה או בחר מהמחירון.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] border-collapse text-sm">
+            <table className="w-full min-w-[780px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-xs font-semibold text-muted-foreground">
                   <th className="w-9 px-2 py-2 text-center">#</th>
                   <th className="px-2 py-2 text-start">שם הפריט</th>
-                  <th className="w-32 px-2 py-2 text-start">מחיר יחידה (₪)</th>
-                  <th className="w-24 px-2 py-2 text-center">כמות</th>
-                  <th className="w-28 px-2 py-2 text-end">סה״כ שורה</th>
+                  <th className="w-28 px-2 py-2 text-start">מחיר יחידה (₪)</th>
+                  <th className="w-20 px-2 py-2 text-center">כמות</th>
+                  <th className="w-28 px-2 py-2 text-end">לפני מע״מ</th>
+                  <th className="w-36 px-2 py-2 text-end">כולל מע״מ ({vatRateNum}%)</th>
                   <th className="w-28 px-2 py-2 text-center">פעולות</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
                 {items.map((item, idx) => {
                   const rowSum = lineTotal({ qty: Number(item.qty) || 0, unit_price: Number(item.unit_price) || 0 });
+                  const rowVat = Math.round(rowSum * (vatRateNum / 100) * 100) / 100;
+                  const rowGross = Math.round((rowSum + rowVat) * 100) / 100;
                   const descOpen = Boolean(expandedDescIds[item.id]);
                   const hasDesc = Boolean(item.description.trim());
                   return (
@@ -761,7 +765,13 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                         <td className="px-2 py-1.5">
                           <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`כמות שורה ${idx + 1}`} />
                         </td>
-                        <td className="num px-2 py-1.5 text-end text-sm font-semibold text-foreground">{money2(rowSum)}</td>
+                        <td className="num px-2 py-1.5 text-end text-sm font-medium text-foreground">{money2(rowSum)}</td>
+                        <td className="px-2 py-1.5 text-end">
+                          <p className="num text-sm font-bold text-primary">{money2(rowGross)}</p>
+                          {rowVat > 0 ? (
+                            <p className="num text-[10px] text-muted-foreground">+{money2(rowVat)} מע״מ</p>
+                          ) : null}
+                        </td>
                         <td className="px-2 py-1.5">
                           <div className="flex items-center justify-center gap-0.5">
                             <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="פירוט לשורה" aria-label={`פירוט שורה ${idx + 1}`}><FileText className="size-3.5" /></Button>
@@ -774,7 +784,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                       {descOpen ? (
                         <tr className="bg-muted/20">
                           <td />
-                          <td colSpan={5} className="px-2 pb-2 pt-0.5">
+                          <td colSpan={6} className="px-2 pb-2 pt-0.5">
                             <Textarea value={isolateLtrText(item.description)} onChange={(e) => updateItem(item.id, { description: stripBidiMarks(e.target.value) })} placeholder="פירוט לפריט (לא חובה — כל שורה תודפס כנקודה מתחת לפריט)" rows={2} className="min-h-12 bg-background text-xs" aria-label={`פירוט פריט ${idx + 1}`} />
                           </td>
                         </tr>
