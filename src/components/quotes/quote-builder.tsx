@@ -149,6 +149,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [contactSaving, setContactSaving] = useState(false);
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
   const [quickDraft, setQuickDraft] = useState({ name: "", unit_price: "", qty: "1", description: "" });
+  const [activeGrossEdit, setActiveGrossEdit] = useState<{ id: string; value: string } | null>(null);
   const [pendingSpecs, setPendingSpecs] = useState<PendingTechnicalSpec[]>([]);
   const [specsOpen, setSpecsOpen] = useState(false);
   const specsSectionRef = useRef<HTMLDetailsElement>(null);
@@ -231,10 +232,41 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const copyableQuotes = quotes.filter((it) => it.id !== savedId && it.id !== quoteId);
   const settings = settingsQ.data;
   const vatRateNum = Math.max(0, Number(form.vat_rate) || 0);
+  const vatFactor = 1 + vatRateNum / 100;
   const totals = computeQuoteTotals(
     items.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
     form.discount_type, Number(form.discount_value) || 0, vatRateNum,
   );
+
+  function formatGrossInputFromNet(netStr: string): string {
+    if (netStr.trim() === "") return "";
+    const n = Number(netStr);
+    if (!Number.isFinite(n)) return "";
+    const gross = Math.round(n * vatFactor * 100) / 100;
+    return Number.isInteger(gross) ? String(gross) : gross.toFixed(2);
+  }
+
+  function updateItemFromGross(id: string, rawVal: string) {
+    setActiveGrossEdit({ id, value: rawVal });
+    const trimmed = rawVal.trim();
+    if (trimmed === "") {
+      updateItem(id, { unit_price: "" });
+      return;
+    }
+    const g = Number(trimmed);
+    if (!Number.isFinite(g)) return;
+    if (vatFactor <= 0) {
+      updateItem(id, { unit_price: trimmed });
+      return;
+    }
+    const rawNet = g / vatFactor;
+    const twoDec = Math.round(rawNet * 100) / 100;
+    const netNum = Math.abs(Math.round(twoDec * vatFactor * 100) / 100 - Math.round(g * 100) / 100) < 0.005
+      ? twoDec
+      : Math.round(rawNet * 10000) / 10000;
+    updateItem(id, { unit_price: String(netNum) });
+  }
+
   const filteredCatalog = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
     return q ? catalog.filter((it) => `${it.name} ${it.section ?? ""} ${it.description ?? ""}`.toLowerCase().includes(q)) : catalog;
@@ -722,7 +754,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
               <Input value={isolateLtrText(quickDraft.description)} onChange={(e) => setQuickDraft((d) => ({ ...d, description: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="פירוט קצר (אופציונלי)" className="h-9 bg-background text-xs" aria-label="פירוט פריט להוספה מהירה" />
             </div>
             <div className="grid grid-cols-3 gap-2 sm:col-span-4 sm:flex sm:items-center">
-              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ₪" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
+              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ללא מע״מ" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
               <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.qty} onChange={(e) => setQuickDraft((d) => ({ ...d, qty: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="כמות" className="num h-9 bg-background text-center text-sm sm:w-20" aria-label="כמות להוספה מהירה" />
               <Button type="button" size="sm" className="h-9 shrink-0 px-3" onClick={commitQuickDraft}><Plus className="size-4" /> הוסף</Button>
             </div>
@@ -733,23 +765,26 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">אין עדיין פריטים בהצעה — הקלד פריט בשורת ההוספה המהירה למעלה או בחר מהמחירון.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-sm">
+            <table className="w-full min-w-[820px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-xs font-semibold text-muted-foreground">
                   <th className="w-9 px-2 py-2 text-center">#</th>
                   <th className="px-2 py-2 text-start">שם הפריט</th>
-                  <th className="w-28 px-2 py-2 text-start">מחיר יחידה (₪)</th>
+                  <th className="w-36 px-2 py-2 text-start">מחיר יחידה ללא מע״מ</th>
                   <th className="w-20 px-2 py-2 text-center">כמות</th>
-                  <th className="w-28 px-2 py-2 text-end">לפני מע״מ</th>
-                  <th className="w-36 px-2 py-2 text-end">כולל מע״מ ({vatRateNum}%)</th>
+                  <th className="w-36 px-2 py-2 text-start">מחיר יחידה כולל מע״מ</th>
+                  <th className="w-32 px-2 py-2 text-end">כולל מע״מ ({vatRateNum}%)</th>
                   <th className="w-28 px-2 py-2 text-center">פעולות</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
                 {items.map((item, idx) => {
                   const rowSum = lineTotal({ qty: Number(item.qty) || 0, unit_price: Number(item.unit_price) || 0 });
-                  const rowVat = Math.round(rowSum * (vatRateNum / 100) * 100) / 100;
-                  const rowGross = Math.round((rowSum + rowVat) * 100) / 100;
+                  const rowGross = Math.round(rowSum * vatFactor * 100) / 100;
+                  const grossDisplay =
+                    activeGrossEdit?.id === item.id
+                      ? activeGrossEdit.value
+                      : formatGrossInputFromNet(item.unit_price);
                   const descOpen = Boolean(expandedDescIds[item.id]);
                   const hasDesc = Boolean(item.description.trim());
                   return (
@@ -760,18 +795,42 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                           <Input value={isolateLtrText(item.name)} onChange={(e) => updateItem(item.id, { name: stripBidiMarks(e.target.value).replace(/\s*\n+\s*/g, " ") })} placeholder="שם הפריט" className="h-8 border-transparent bg-transparent px-2 text-sm font-medium hover:border-border focus:border-border focus:bg-background" aria-label={`שם הפריט ${idx + 1}`} />
                         </td>
                         <td className="px-2 py-1.5">
-                          <Input id={`price-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.unit_price} onChange={(e) => updateItem(item.id, { unit_price: e.target.value })} className="num h-8 px-2 text-sm" aria-label={`מחיר ליחידה שורה ${idx + 1}`} />
+                          <Input
+                            id={`price-${item.id}`}
+                            type="number"
+                            min="0"
+                            step="any"
+                            inputMode="decimal"
+                            value={item.unit_price}
+                            onChange={(e) => {
+                              if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
+                              updateItem(item.id, { unit_price: e.target.value });
+                            }}
+                            className="num h-8 px-2 text-sm"
+                            aria-label={`מחיר יחידה ללא מע״מ שורה ${idx + 1}`}
+                          />
                         </td>
                         <td className="px-2 py-1.5">
                           <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`כמות שורה ${idx + 1}`} />
                         </td>
-                        <td className="num px-2 py-1.5 text-end text-sm font-medium text-foreground">{money2(rowSum)}</td>
-                        <td className="px-2 py-1.5 text-end">
-                          <p className="num text-sm font-bold text-primary">{money2(rowGross)}</p>
-                          {rowVat > 0 ? (
-                            <p className="num text-[10px] text-muted-foreground">+{money2(rowVat)} מע״מ</p>
-                          ) : null}
+                        <td className="px-2 py-1.5">
+                          <Input
+                            id={`price-gross-${item.id}`}
+                            type="number"
+                            min="0"
+                            step="any"
+                            inputMode="decimal"
+                            value={grossDisplay}
+                            onFocus={() => setActiveGrossEdit({ id: item.id, value: formatGrossInputFromNet(item.unit_price) })}
+                            onBlur={() => {
+                              if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
+                            }}
+                            onChange={(e) => updateItemFromGross(item.id, e.target.value)}
+                            className="num h-8 border-indigo-200/80 bg-indigo-50/25 px-2 text-sm focus:bg-background"
+                            aria-label={`מחיר יחידה כולל מע״מ שורה ${idx + 1}`}
+                          />
                         </td>
+                        <td className="num px-2 py-1.5 text-end text-sm font-bold text-primary">{money2(rowGross)}</td>
                         <td className="px-2 py-1.5">
                           <div className="flex items-center justify-center gap-0.5">
                             <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="פירוט לשורה" aria-label={`פירוט שורה ${idx + 1}`}><FileText className="size-3.5" /></Button>
