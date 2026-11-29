@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Copy, History, KeyRound, Mail, MailPlus, Search, Settings, Trash2, UserCog, X } from "lucide-react";
+import { Copy, History, KeyRound, Mail, MailPlus, MessageCircle, Phone, Search, Settings, Trash2, UserCog, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useAllPermissions, useInvites, usePasswordResets, useProfiles } from "@/hooks/use-data";
@@ -17,6 +17,8 @@ import { Checkbox, Field, Select, Switch } from "@/components/ui/controls";
 import { PasswordResetDialog } from "@/components/users/password-reset-dialog";
 import { UserCalendarPreview } from "@/components/users/user-calendar-preview";
 import { RolePermissionReset, useSecurityAccess } from "@/components/users/role-permission-reset";
+import { UserDocumentsPanel, UserIdentityAndPhoneFields } from "@/components/users/user-edit-sections";
+import { normalizeWaPhone } from "@/components/office/office-window";
 import { Dialog } from "@/components/ui/overlay";
 import { passwordResetContent } from "@/content/users";
 import type { Invite, Module, Profile, Role, UserPermission } from "@/lib/types";
@@ -210,7 +212,7 @@ function UsersPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return profiles;
-    return profiles.filter((p) => `${p.full_name} ${p.nickname ?? ""} ${p.email} ${ROLE_LABELS[p.role] ?? ""}`.toLowerCase().includes(q));
+    return profiles.filter((p) => `${p.full_name} ${p.nickname ?? ""} ${p.phone ?? ""} ${p.email} ${ROLE_LABELS[p.role] ?? ""}`.toLowerCase().includes(q));
   }, [profiles, search]);
 
   if (!canUsers) return <NoAccess moduleLabel="ניהול המשתמשים" />;
@@ -530,7 +532,7 @@ function UsersPage() {
 
   return (
     <div>
-      <PageHeader title="ניהול משתמשים" description="תפקידים, הרשאות מודולים והפעלת חשבונות" />
+      <PageHeader title="ניהול משתמשים" description="תפקידים, הרשאות מודולים, טלפונים לוואטסאפ ומסמכי עובדים" />
 
       <RolePermissionReset />
 
@@ -563,7 +565,7 @@ function UsersPage() {
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="חיפוש לפי שם, כינוי, אימייל או תפקיד"
+          placeholder="חיפוש לפי שם, כינוי, טלפון, אימייל או תפקיד"
           className="h-11 pe-9"
           aria-label="חיפוש משתמשים"
         />
@@ -608,13 +610,41 @@ function UsersPage() {
               >
                 <Avatar name={profile.full_name} className="shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {profile.full_name}
-                    {profile.nickname ? <span className="ms-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">כינוי: {profile.nickname}</span> : null}
-                    {isMe ? <span className="ms-1 text-[10px] text-muted-foreground">(אתה)</span> : null}
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground" dir="ltr">{profile.email}</p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="truncate text-sm font-medium text-foreground">{profile.full_name}</p>
+                    {profile.nickname ? (
+                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
+                        כינוי: {profile.nickname}
+                      </span>
+                    ) : null}
+                    {isMe ? <span className="text-[10px] text-muted-foreground">(אתה)</span> : null}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span className="truncate" dir="ltr">{profile.email}</span>
+                    {profile.phone ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-foreground/80" dir="ltr">
+                        <Phone className="size-3 text-emerald-600" />
+                        {profile.phone}
+                      </span>
+                    ) : (
+                      <span className="rounded bg-amber-50 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
+                        חסר טלפון לוואטסאפ
+                      </span>
+                    )}
+                  </div>
                 </div>
+                {profile.phone && normalizeWaPhone(profile.phone) ? (
+                  <a
+                    href={`https://wa.me/${normalizeWaPhone(profile.phone)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    title={`שלח הודעת וואטסאפ ל-${profile.full_name}`}
+                    className="hidden shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100 sm:inline-flex"
+                  >
+                    <MessageCircle className="size-4" />
+                  </a>
+                ) : null}
                 <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
                   {ROLE_LABELS[displayRole] ?? displayRole}
                 </span>
@@ -777,7 +807,7 @@ function UsersPage() {
           const displayRole = isMe ? effectiveRole : profile.role;
           return (
             <div className="space-y-4">
-              <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
+              <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
                 <div className="space-y-3">
                   <div className="flex items-center gap-2">
                     <Avatar name={profile.full_name} />
@@ -786,10 +816,17 @@ function UsersPage() {
                       <p className="truncate text-xs text-muted-foreground">{ROLE_LABELS[displayRole] ?? displayRole}</p>
                     </div>
                   </div>
+                  <UserIdentityAndPhoneFields
+                    profile={profile}
+                    disabled={!canManageUsers}
+                    onSaved={(patch) => {
+                      setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, ...patch } : cur));
+                    }}
+                  />
                   <div>
                     <label htmlFor={`role-${profile.id}`} className="mb-1 block text-xs font-medium text-muted-foreground">תפקיד</label>
                     <Select id={`role-${profile.id}`} value={displayRole} onChange={(e) => changeRole(profile, e.target.value as Role)} disabled={saving === profile.id || isMe || !canManagePermissions} className="h-11 text-sm">
-                      {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                      {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{roleOptionLabel(r)}</option>)}
                     </Select>
                   </div>
                   <div>
@@ -803,7 +840,6 @@ function UsersPage() {
                   <NicknameField profile={profile} disabled={!canManageUsers} onSave={(value) => changeNickname(profile, value)} />
                   <HourlyRateField profile={profile} onSave={(value) => changeHourlyRate(profile, value)} />
                   <KmRateField profile={profile} onSave={(value) => changeKmRate(profile, value)} />
-                  {profile.phone ? <p className="text-xs text-muted-foreground" dir="ltr">{profile.phone}</p> : null}
                   <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2">
                     <span className="text-xs font-medium text-muted-foreground">חשבון פעיל</span>
                     <Switch checked={profile.is_active} onCheckedChange={(v) => toggleActive(profile, v)} disabled={saving === profile.id || isMe || !canManagePermissions} label={`הפעלת ${profile.full_name}`} />
@@ -850,6 +886,7 @@ function UsersPage() {
                   </div>
                 </div>
               </div>
+              <UserDocumentsPanel profile={profile} canEdit={canManageUsers} currentUserId={user?.id} />
               <UserCalendarPreview profile={profile} />
               <div className="rounded-xl border border-border bg-muted/30 p-3">
                 <p className="text-sm font-medium text-foreground">איפוס סיסמה</p>
@@ -959,5 +996,9 @@ function UsersPage() {
       />
     </div>
   );
+}
+
+function roleOptionLabel(r: { value: Role; label: string }): string {
+  return r.label;
 }
 // END OF FILE - src/routes/_app.users.tsx
