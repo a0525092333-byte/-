@@ -5,6 +5,7 @@ export type Profile = {
   id: string;
   email: string;
   full_name: string;
+  nickname?: string | null;
   phone: string | null;
   role: Role;
   is_active: boolean;
@@ -127,6 +128,7 @@ export type FinanceEntry = {
 export type CrewMember = {
   id: string;
   full_name: string;
+  nickname?: string | null;
   phone: string | null;
   role_title: string;
   crew_roles: string[];
