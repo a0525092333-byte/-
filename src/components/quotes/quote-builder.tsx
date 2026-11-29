@@ -420,4 +420,207 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     );
 
     setSaving(true);
-    const id
+    const id = savedId ?? crypto.randomUUID();
+    const res = await saveQuote({
+      quote: {
+        id, quote_number: form.quote_number.trim(), client_id: form.client_id || null,
+        client_name: form.client_name.trim(), client_address: form.client_address.trim() || null,
+        venue: form.venue.trim() || null, event_address: form.event_address.trim() || null,
+        event_contact_id: form.event_contact_id || null, event_contact_name: form.event_contact_name.trim() || null,
+        event_contact_phone: form.event_contact_phone.trim() || null, subject: form.subject.trim() || null,
+        event_id: form.event_id || null, event_date: form.event_date || null,
+        quote_date: form.quote_date || todayISO(), issue_date: form.quote_date || todayISO(),
+        valid_until: form.valid_until || null, print_date: todayISO(), currency: form.currency || "ILS",
+        status, discount_type: form.discount_type, discount_value: Number(form.discount_value) || 0,
+        vat_rate: Number(form.vat_rate) || 0, notes: form.notes.trim() || null,
+        terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
+        terms_text: form.termsText.trim() || null, subtotal: effTotals.subtotal,
+        discount_amount: effTotals.discountAmount, total_before_vat: effTotals.afterDiscount,
+        vat_amount: effTotals.vatAmount, grand_total: effTotals.grandTotal,
+      },
+      sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
+      items: effItems.map((it, idx) => ({
+        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
+        description: it.description.trim() || null, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
+        unit: it.unit.trim() || null, unit_price: Number(it.unit_price) || 0,
+        line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
+      })),
+      images: images.map((img, idx) => ({ position: idx, mime: img.mime, data_url: img.data_url, caption: img.caption.trim() || null })),
+      ...(fieldNotesReady ? { fieldNotes } : {}),
+    });
+    setSaving(false);
+    if (!res.ok) {
+      if (res.error === "event_has_quote" && res.existingId) {
+        toast.error("לאירוע זה כבר קיימת הצעת מחיר — נפתחת ההצעה הקיימת");
+        navigate({ to: "/quotes/$id", params: { id: res.existingId }, replace: true });
+        return;
+      }
+      setError(res.message);
+      return;
+    }
+    if (!savedId) setSavedId(id);
+    if (pendingSpecs.length > 0) {
+      await flushPendingQuoteSpecs({
+        quoteId: id,
+        eventId: form.event_id || null,
+        pendingSpecs,
+        userId: user?.id ?? null,
+        userName: profile?.full_name ?? null,
+      });
+      setPendingSpecs([]);
+    }
+    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"]]) {
+      qc.invalidateQueries({ queryKey: k });
+    }
+    toast.success(savedId ? "ההצעה עודכנה — המצב הקודם נשמר בהיסטוריית הגרסאות" : "ההצעה נשמרה");
+    navigate({ to: "/quotes/$id/print", params: { id } });
+  }
+
+  async function duplicateCurrent() {
+    if (!savedId) return;
+    setSaving(true);
+    const newId = crypto.randomUUID();
+    const newNumber = nextQuoteNumber(quotes.map((q) => q.quote_number), settings?.quote_number_prefix ?? "");
+    const { error: qErr } = await db.from("quotes").insert({
+      id: newId, quote_number: newNumber, client_id: form.client_id || null, client_name: form.client_name.trim(),
+      client_address: form.client_address.trim() || null, venue: form.venue.trim() || null,
+      event_address: form.event_address.trim() || null, event_contact_id: form.event_contact_id || null,
+      event_contact_name: form.event_contact_name.trim() || null, event_contact_phone: form.event_contact_phone.trim() || null,
+      subject: form.subject.trim() || null, event_id: null, event_date: form.event_date || null,
+      quote_date: todayISO(), issue_date: todayISO(), valid_until: form.valid_until || null, print_date: todayISO(),
+      currency: form.currency || "ILS", status: "draft", discount_type: form.discount_type,
+      discount_value: Number(form.discount_value) || 0, vat_rate: Number(form.vat_rate) || 0,
+      notes: form.notes.trim() || null, terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
+      terms_text: form.termsText.trim() || null, subtotal: totals.subtotal, discount_amount: totals.discountAmount,
+      total_before_vat: totals.afterDiscount, vat_amount: totals.vatAmount, grand_total: totals.grandTotal,
+      created_by: user?.id ?? null,
+    });
+    if (qErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+    const secMap = new Map<string, string>();
+    const newSec = sections.map((s, idx) => {
+      const sid = crypto.randomUUID();
+      secMap.set(s.id, sid);
+      return { id: sid, quote_id: newId, name: s.name, sort_order: idx, show_section_totals: s.show_section_totals };
+    });
+    if (newSec.length) {
+      const { error: sErr } = await db.from("quote_sections").insert(newSec);
+      if (sErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+    }
+    const newItm = items.map((it, idx) => ({
+      id: crypto.randomUUID(), quote_id: newId, section_id: it.section_id ? secMap.get(it.section_id) ?? null : null,
+      sort_order: idx, name: it.name, description: it.description, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
+      unit: it.unit, unit_price: Number(it.unit_price) || 0,
+      line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
+    }));
+    if (newItm.length) {
+      const { error: iErr } = await db.from("quote_items").insert(newItm);
+      if (iErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+    }
+    setSaving(false);
+    toast.success("ההצעה שוכפלה כהצעה עצמאית ללא שיוך לאירוע");
+    qc.invalidateQueries({ queryKey: ["quotes"] });
+    navigate({ to: "/quotes/$id", params: { id: newId } });
+  }
+
+  async function confirmRestore() {
+    if (!restoreTarget || !savedId) return;
+    setRestoring(true);
+    const res = await restoreQuoteVersion(savedId, restoreTarget.id);
+    if (!res.ok) { setRestoring(false); toast.error(res.message); return; }
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["quote", savedId] }),
+      qc.invalidateQueries({ queryKey: ["quote_sections", savedId] }),
+      qc.invalidateQueries({ queryKey: ["quote_items", savedId] }),
+      qc.invalidateQueries({ queryKey: ["quote_versions", savedId] }),
+    ]);
+    setRestoring(false);
+    setRestoreTarget(null);
+    setPreviewVersion(null);
+    setVersionsOpen(false);
+    setInitialized(false);
+    toast.success("הגרסה שוחזרה — המצב הקודם נשמר כגרסה חדשה");
+  }
+
+  return (
+    <div className="space-y-3">
+      <PageHeader
+        title={quoteId ? "עריכת הצעת מחיר" : "הצעת מחיר חדשה"}
+        description="לקוח, אירוע, פריטים ומחירים"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild variant="outline" size="sm" className="h-9"><Link to="/quotes">חזרה להצעות</Link></Button>
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => navigate({ to: "/quotes/$id/print", params: { id: savedId } })}><Printer className="size-4" /> הדפסה / PDF</Button> : null}
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> גרסאות</Button> : null}
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> שכפול</Button> : null}
+            <Button type="button" size="sm" className="h-9 px-4" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
+              <Save className="size-4" /> {saving ? "שומר…" : "עדכון"}
+            </Button>
+          </div>
+        }
+      />
+
+      {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
+      {eventNotice ? <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{eventNotice}</p> : null}
+
+      <TechnicalSpecsAlertBanner
+        specs={specsQ.data ?? []}
+        pendingSpecs={pendingSpecs}
+        context="quote"
+        onJumpToManage={() => {
+          setSpecsOpen(true);
+          if (specsSectionRef.current) {
+            specsSectionRef.current.open = true;
+            specsSectionRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }}
+      />
+
+      <div className="rounded-xl border border-border bg-card p-3 shadow-xs">
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+          <div className="lg:col-span-2">
+            <label htmlFor="quote-number" className="mb-1 block text-[11px] font-medium text-muted-foreground">מס׳ הצעה</label>
+            <Input id="quote-number" value={form.quote_number} onChange={(e) => updateForm({ quote_number: e.target.value })} dir="ltr" className="num h-9 text-center text-sm font-bold" />
+          </div>
+          <div className="lg:col-span-3">
+            <label htmlFor="quote-client" className="mb-1 block text-[11px] font-medium text-muted-foreground">בחירה מרשימת לקוחות</label>
+            <ClientPicker id="quote-client" clients={clients} value={form.client_id} onChange={onClientChange} emptyLabel={clientPickerCopy.manual} />
+          </div>
+          <div className="lg:col-span-3">
+            <label htmlFor="quote-client-name" className="mb-1 block text-[11px] font-medium text-muted-foreground">שם לקוח *</label>
+            <Input id="quote-client-name" value={form.client_name} onChange={(e) => updateForm({ client_name: e.target.value })} placeholder="שם הלקוח בהצעה" className="h-9 text-sm" />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quote-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">תאריך הצעה</label>
+            <Input id="quote-date" type="date" value={form.quote_date} onChange={(e) => updateForm({ quote_date: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quote-valid-until" className="mb-1 block text-[11px] font-medium text-muted-foreground">תוקף הצעה</label>
+            <Input id="quote-valid-until" type="date" value={form.valid_until} onChange={(e) => updateForm({ valid_until: e.target.value })} className="h-9 text-sm" />
+          </div>
+        </div>
+
+        <div className="mt-2.5 grid gap-2.5 border-t border-border/60 pt-2.5 sm:grid-cols-2 lg:grid-cols-12">
+          <div className="lg:col-span-3">
+            <label htmlFor="quote-venue" className="mb-1 block text-[11px] font-medium text-muted-foreground">מקום האירוע</label>
+            <Input id="quote-venue" value={form.venue} onChange={(e) => updateForm({ venue: e.target.value })} placeholder="אולם / מיקום" className="h-9 text-sm" />
+          </div>
+          <div className="lg:col-span-2">
+            <label htmlFor="quote-event-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">תאריך האירוע</label>
+            <Input id="quote-event-date" type="date" value={form.event_date} onChange={(e) => updateForm({ event_date: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div className="lg:col-span-3">
+            <label htmlFor="quote-event-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת האירוע</label>
+            <Input id="quote-event-address" value={form.event_address} onChange={(e) => updateForm({ event_address: e.target.value })} placeholder="עיר / רחוב" className="h-9 text-sm" />
+          </div>
+          <div className="lg:col-span-2">
+            <div className="mb-1 flex items-center justify-between gap-1">
+              <label htmlFor="quote-contact-name" className="text-[11px] font-medium text-muted-foreground">איש קשר בשטח</label>
+              <button type="button" onClick={() => setContactDialogOpen(true)} className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline">
+                <UserPlus className="size-3" /> חדש
+              </button>
+            </div>
+            {form.client_id && contacts.length > 0 ? (
+              <div className="space-y-1">
+                <SearchPicker
+                  id="quote-contact-picker"
+                  options={contacts.map((c) => ({ id: c.id, label: c.full_name, sub: [c.role, c.phone].filter(Boolean).join(" · ") || null, search: c.email ?? ""
