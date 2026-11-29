@@ -24,6 +24,7 @@ import {
 } from "@/lib/quotes";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
+import { useQuoteTechnicalSpecs } from "@/components/specs/technical-specs";
 
 export const Route = createFileRoute("/_app/quotes/$id_/print")({ component: QuotePrintPage });
 
@@ -59,6 +60,7 @@ function QuotePrintPage() {
   const itemsQ = useQuoteItems(id);
   const imagesQ = useQuoteImages(id);
   const sectionsQ = useQuoteSections(id);
+  const specsQ = useQuoteTechnicalSpecs(id, quoteQ.data?.event_id ?? undefined, canView);
   const settingsQ = useCompanySettings(true);
   const quotesQ = useQuotes(canEdit);
   const clientsQ = useClients(canView);
@@ -71,6 +73,7 @@ function QuotePrintPage() {
   const items = itemsQ.data ?? [];
   const images = imagesQ.data ?? [];
   const sections = sectionsQ.data ?? [];
+  const printableSpecs = (specsQ.data ?? []).filter((s) => s.show_on_quote_print !== false);
   const settings = settingsQ.data;
   const quotes = quotesQ.data ?? [];
   const client = (clientsQ.data ?? []).find((c) => c.id === quote?.client_id) ?? null;
@@ -104,6 +107,7 @@ function QuotePrintPage() {
     [items, quote?.discount_type, quote?.discount_value, quote?.vat_rate],
   );
 
+  const vatRateNum = Math.max(0, Number(quote?.vat_rate ?? 18) || 0);
   const termsText = quote ? quoteTermsText(quote) : "";
   const termLines = splitLines(termsText);
   const noteLines = splitLines(quote?.notes);
@@ -348,27 +352,39 @@ function QuotePrintPage() {
             <tr className="border-y border-black bg-gray-100">
               <th className="w-8 px-2 py-2 text-start">מס׳</th>
               <th className="px-2 py-2 text-start">פריט / תיאור</th>
-              <th className="w-28 px-2 py-2 text-start">מחיר ליחידה</th>
-              <th className="w-20 px-2 py-2 text-start">כמות</th>
-              <th className="w-32 px-2 py-2 text-start">סכום לפני מע״מ</th>
+              <th className="w-24 px-2 py-2 text-start">מחיר ליחידה</th>
+              <th className="w-16 px-2 py-2 text-start">כמות</th>
+              <th className="w-28 px-2 py-2 text-start">לפני מע״מ</th>
+              <th className="w-32 px-2 py-2 text-start">כולל מע״מ ({vatRateNum}%)</th>
             </tr>
           </thead>
           <tbody>
-            {items.map((item, index) => (
-              <tr key={item.id} className="border-b border-gray-200 align-top">
-                <td className="px-2 py-2 text-xs text-gray-600">{index + 1}</td>
-                <td className="px-2 py-2">
-                  {item.name ? <p className="font-medium"><LtrText>{item.name}</LtrText></p> : null}
-                  {splitLines(item.description).map((line, lineIndex) => (
-                    <p key={lineIndex} className="mt-0.5 text-xs text-gray-600"><LtrText>{line}</LtrText></p>
-                  ))}
-                  {item.is_optional ? <p className="mt-0.5 text-[10px] text-gray-500">אופציונלי</p> : null}
-                </td>
-                <td className="num px-2 py-2 text-xs">{money2(item.unit_price)}</td>
-                <td className="px-2 py-2 text-xs">{quoteItemQuantity(item)} {item.unit ?? ""}</td>
-                <td className="num px-2 py-2 text-xs font-medium">{money2(quoteItemLineTotal(item))}</td>
-              </tr>
-            ))}
+            {items.map((item, index) => {
+              const netSum = quoteItemLineTotal(item);
+              const vatSum = Math.round(netSum * (vatRateNum / 100) * 100) / 100;
+              const grossSum = Math.round((netSum + vatSum) * 100) / 100;
+              return (
+                <tr key={item.id} className="border-b border-gray-200 align-top">
+                  <td className="px-2 py-2 text-xs text-gray-600">{index + 1}</td>
+                  <td className="px-2 py-2">
+                    {item.name ? <p className="font-medium"><LtrText>{item.name}</LtrText></p> : null}
+                    {splitLines(item.description).map((line, lineIndex) => (
+                      <p key={lineIndex} className="mt-0.5 text-xs text-gray-600"><LtrText>{line}</LtrText></p>
+                    ))}
+                    {item.is_optional ? <p className="mt-0.5 text-[10px] text-gray-500">אופציונלי</p> : null}
+                  </td>
+                  <td className="num px-2 py-2 text-xs">{money2(item.unit_price)}</td>
+                  <td className="px-2 py-2 text-xs">{quoteItemQuantity(item)} {item.unit ?? ""}</td>
+                  <td className="num px-2 py-2 text-xs font-medium">{money2(netSum)}</td>
+                  <td className="px-2 py-2 text-xs">
+                    <p className="num font-bold text-black">{money2(grossSum)}</p>
+                    {vatSum > 0 ? (
+                      <p className="num mt-0.5 text-[10.5px] text-gray-600">+{money2(vatSum)} מע״מ</p>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
 
@@ -420,6 +436,19 @@ function QuotePrintPage() {
             </tbody>
           </table>
         </div>
+
+        {printableSpecs.length ? (
+          <div className="mt-6 rounded border border-gray-300 bg-gray-50 p-3 text-xs">
+            <p className="font-bold">נספחים ומפרטים טכניים המצורפים להצעה זו:</p>
+            <ul className="mt-1 list-disc space-y-0.5 pe-4">
+              {printableSpecs.map((sp) => (
+                <li key={sp.id}>
+                  <span className="font-semibold">{sp.title}</span> ({sp.file_name})
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         {noteLines.length ? (
           <div className="mt-6">
@@ -476,3 +505,4 @@ function QuotePrintPage() {
     </div>
   );
 }
+// END OF FILE - src/routes/_app.quotes.$id_.print.tsx
