@@ -1,0 +1,26 @@
+{
+  "name": "נס מולטימדיה — מערכת ניהול",
+  "short_name": "נס מולטימדיה",
+  "description": "מערכת ניהול הפקות אירועים, שיבוץ ושטח",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#3b3f8f",
+  "icons": [
+    {
+      "src": "/brand/logo-print.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/logo-print.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
