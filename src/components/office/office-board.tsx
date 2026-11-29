@@ -7,6 +7,8 @@ import {
   Car,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Clock,
   Crown,
   FileText,
@@ -33,6 +35,7 @@ import { dateKey, dateShort, timeShort, todayISO, weekdayShort } from "@/lib/for
 import { isFullScope } from "@/lib/scope";
 import { assignableCrew } from "@/lib/crew";
 import {
+  CrewMemberScheduleDialog,
   CrewSelfServiceView,
   DailyWhatsappDialog,
   EquipmentChangeDialog,
@@ -40,11 +43,13 @@ import {
   TASK_TYPE_META,
   UnavailabilityDialog,
   buildWorkerDayWhatsappMessage,
+  crewBoardDisplayName,
   normalizeWaPhone,
   taskDisplayTitle,
 } from "./office-window";
 import type {
   CompanyVehicle,
+  CrewMember,
   CrewUnavailability,
   DispatchTask,
   DispatchTaskCrew,
@@ -172,8 +177,26 @@ export function OfficeBoard() {
   const canEditBoard = isAdmin || profile?.role === "warehouse" || can("office", "edit");
   const canAccess = isBoardViewer || can("office", "view") || !fullScope;
 
-  const [weekStart, setWeekStart] = useState<Date>(() => startOfWeekSunday(new Date()));
-  const [twoWeeks, setTwoWeeks] = useState(false);
+  type BoardViewMode = "four_days" | "week" | "two_weeks";
+  const [viewMode, setViewMode] = useState<BoardViewMode>(() => {
+    try {
+      const saved = localStorage.getItem("office.boardViewMode");
+      if (saved === "four_days" || saved === "week" || saved === "two_weeks") return saved;
+    } catch {
+      /* ignore */
+    }
+    return "week";
+  });
+  const [weekStart, setWeekStart] = useState<Date>(() => {
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    try {
+      if (localStorage.getItem("office.boardViewMode") === "four_days") return now;
+    } catch {
+      /* ignore */
+    }
+    return startOfWeekSunday(now);
+  });
   const [selectedDay, setSelectedDay] = useState<string>(() => todayISO());
   const [bankOpen, setBankOpen] = useState(true);
   const [onlyUnscheduled, setOnlyUnscheduled] = useState(false);
@@ -185,7 +208,25 @@ export function OfficeBoard() {
   const [deleteTarget, setDeleteTarget] = useState<DispatchTask | null>(null);
   const [waDialogOpen, setWaDialogOpen] = useState(false);
   const [unavailOpen, setUnavailOpen] = useState(false);
+  const [unavailMemberId, setUnavailMemberId] = useState<string | null>(null);
+  const [inspectMember, setInspectMember] = useState<CrewMember | null>(null);
   const [eqChangeEvent, setEqChangeEvent] = useState<{ id: string; title: string } | null>(null);
+
+  function switchViewMode(next: BoardViewMode) {
+    setViewMode(next);
+    try {
+      localStorage.setItem("office.boardViewMode", next);
+    } catch {
+      /* ignore */
+    }
+    const baseDate = selectedDay ? new Date(`${selectedDay}T00:00:00`) : new Date();
+    baseDate.setHours(0, 0, 0, 0);
+    if (next === "four_days") {
+      setWeekStart(baseDate);
+    } else {
+      setWeekStart(startOfWeekSunday(baseDate));
+    }
+  }
 
   useEffect(() => {
     const onFsState = (e: Event) => {
@@ -202,7 +243,7 @@ export function OfficeBoard() {
     window.dispatchEvent(new CustomEvent("nsmm:dispatch-fullscreen", { detail: { fullscreen: next } }));
   }
 
-  const dayCount = twoWeeks ? 14 : 7;
+  const dayCount = viewMode === "two_weeks" ? 14 : viewMode === "four_days" ? 4 : 7;
   const boardDays = useMemo(() => Array.from({ length: dayCount }, (_, i) => addDays(weekStart, i)), [weekStart, dayCount]);
   const rangeStart = dateKey(boardDays[0]);
   const bankEnd = dateKey(addDays(boardDays[boardDays.length - 1], 4));
@@ -295,8 +336,15 @@ export function OfficeBoard() {
   const eventsMap = new Map(allEvents.map((e) => [e.id, e]));
   const clientsMap = new Map((clientsQ.data ?? []).map((c) => [c.id, c.name]));
   const rawCrew = crewQ.data ?? [];
-  const activeCrew = isBoardViewer ? assignableCrew(rawCrew, profilesQ.data ?? []).filter((c) => c.is_active) : rawCrew;
+  const profileList = profilesQ.data ?? [];
+  const profileByUserId = new Map(profileList.map((p) => [p.id, p]));
+  const activeCrew = isBoardViewer ? assignableCrew(rawCrew, profileList).filter((c) => c.is_active) : rawCrew;
   const crewMap = new Map(rawCrew.map((c) => [c.id, c]));
+  const shortNameOf = (memberId: string): string => {
+    const m = crewMap.get(memberId);
+    if (!m) return "";
+    return crewBoardDisplayName(m, activeCrew, profileByUserId);
+  };
   const vehicles = vehiclesQ.data ?? [];
   const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
   const tasks = tasksQ.data ?? [];
@@ -586,7 +634,28 @@ export function OfficeBoard() {
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <h1 className="me-2 text-base font-extrabold text-foreground">לוח תפעול ושיבוץ</h1>
-          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, -7))} aria-label="שבוע קודם">
+          {viewMode === "four_days" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-8"
+              onClick={() => setWeekStart((d) => addDays(d, -4))}
+              title="4 ימים אחורה"
+              aria-label="4 ימים אחורה"
+            >
+              <ChevronsRight className="size-4" />
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? -1 : -7))}
+            title={viewMode === "four_days" ? "יום אחד אחורה" : "שבוע קודם"}
+            aria-label={viewMode === "four_days" ? "יום קודם" : "שבוע קודם"}
+          >
             <ChevronRight className="size-4" />
           </Button>
           <Button
@@ -595,15 +664,38 @@ export function OfficeBoard() {
             size="sm"
             className="h-8 px-2.5 text-xs"
             onClick={() => {
-              setWeekStart(startOfWeekSunday(new Date()));
+              const now = new Date();
+              now.setHours(0, 0, 0, 0);
+              setWeekStart(viewMode === "four_days" ? now : startOfWeekSunday(now));
               setSelectedDay(todayISO());
             }}
           >
             היום
           </Button>
-          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, 7))} aria-label="שבוע הבא">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="size-8"
+            onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? 1 : 7))}
+            title={viewMode === "four_days" ? "יום אחד קדימה" : "שבוע הבא"}
+            aria-label={viewMode === "four_days" ? "יום הבא" : "שבוע הבא"}
+          >
             <ChevronLeft className="size-4" />
           </Button>
+          {viewMode === "four_days" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="size-8"
+              onClick={() => setWeekStart((d) => addDays(d, 4))}
+              title="4 ימים קדימה"
+              aria-label="4 ימים קדימה"
+            >
+              <ChevronsLeft className="size-4" />
+            </Button>
+          ) : null}
           <span className="px-1.5 text-xs font-semibold text-muted-foreground" dir="ltr">
             {dateShort(boardDays[0])} – {dateShort(boardDays[boardDays.length - 1])}
           </span>
@@ -613,15 +705,22 @@ export function OfficeBoard() {
           <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
             <button
               type="button"
-              onClick={() => setTwoWeeks(false)}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${!twoWeeks ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => switchViewMode("four_days")}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "four_days" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            >
+              4 ימים
+            </button>
+            <button
+              type="button"
+              onClick={() => switchViewMode("week")}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "week" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
             >
               תצוגת שבוע
             </button>
             <button
               type="button"
-              onClick={() => setTwoWeeks(true)}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${twoWeeks ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => switchViewMode("two_weeks")}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "two_weeks" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
             >
               תצוגת שבועיים
             </button>
@@ -687,22 +786,27 @@ export function OfficeBoard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
-          <span className="text-[11px] font-bold text-muted-foreground">זמינות צוות ({activeCrew.length}):</span>
+          <span className="text-[11px] font-bold text-muted-foreground" title="לחץ על שם עובד לצפייה בכל השיבוצים והשעות שלו">
+            זמינות צוות ({activeCrew.length}):
+          </span>
           {activeCrew.map((m) => {
+            const sName = shortNameOf(m.id);
             const mUnavail = selectedDayUnavail.find((u) => u.crew_member_id === m.id);
             const mTasks = selectedDayTasks.filter((t) =>
               (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === m.id),
             );
             const tip = mUnavail
-              ? `לא זמין: ${mUnavail.reason || "חופש/אילוץ"}${!mUnavail.all_day ? ` (${timeShort(mUnavail.from_time)}–${timeShort(mUnavail.to_time)})` : ""}`
+              ? `${m.full_name} — לא זמין: ${mUnavail.reason || "חופש/אילוץ"}${!mUnavail.all_day ? ` (${timeShort(mUnavail.from_time)}–${timeShort(mUnavail.to_time)})` : ""} (לחץ לפירוט)`
               : mTasks.length
-                ? mTasks.map((t) => `${TASK_TYPE_META[t.task_type].label}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")
-                : "פנוי לשיבוץ";
+                ? `${m.full_name} — ${mTasks.map((t) => `${TASK_TYPE_META[t.task_type].label}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")} (לחץ לפירוט)`
+                : `${m.full_name} — פנוי לשיבוץ (לחץ לפירוט השבוע)`;
             return (
-              <span
+              <button
                 key={m.id}
+                type="button"
                 title={tip}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                onClick={() => setInspectMember(m)}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all hover:ring-2 hover:ring-primary/40 ${
                   mUnavail
                     ? "bg-red-100 text-red-900 line-through decoration-red-500/70"
                     : mTasks.length
@@ -710,18 +814,21 @@ export function OfficeBoard() {
                       : "bg-emerald-100 text-emerald-900"
                 }`}
               >
-                {m.full_name}
+                <span>{sName}</span>
                 {mUnavail ? (
                   <span className="no-underline text-[10px] font-bold">({mUnavail.reason || "חסום"})</span>
-                ) : mTasks.length > 1 ? (
-                  <span className="text-[10px] font-bold">×{mTasks.length}</span>
+                ) : mTasks.length > 0 ? (
+                  <span className="no-underline text-[10px] font-extrabold">×{mTasks.length}</span>
                 ) : null}
-              </span>
+              </button>
             );
           })}
           <button
             type="button"
-            onClick={() => setUnavailOpen(true)}
+            onClick={() => {
+              setUnavailMemberId(null);
+              setUnavailOpen(true);
+            }}
             className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Ban className="size-3 text-red-600" /> + אילוץ עובד
@@ -731,8 +838,18 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
-          {[boardDays.slice(0, 7), ...(twoWeeks ? [boardDays.slice(7, 14)] : [])].map((weekSlice, rowIdx) => (
-            <div key={rowIdx} className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-7">
+          {(viewMode === "two_weeks"
+            ? [boardDays.slice(0, 7), boardDays.slice(7, 14)]
+            : [boardDays]
+          ).map((weekSlice, rowIdx) => (
+            <div
+              key={rowIdx}
+              className={
+                viewMode === "four_days"
+                  ? "grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4"
+                  : "grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-7"
+              }
+            >
               {weekSlice.map((dayObj) => {
                 const dKey = dateKey(dayObj);
                 const isToday = dKey === todayISO();
@@ -865,25 +982,39 @@ export function OfficeBoard() {
                                 {fullTitle}
                               </p>
 
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-muted-foreground">
-                                {vNames.length > 0 ? (
-                                  <span className="font-semibold text-foreground/85">{vNames.join("+")}</span>
-                                ) : null}
-                                {tc.length > 0 ? (
-                                  <span className="truncate">
-                                    {tc
-                                      .map((c) => {
-                                        const name = crewMap.get(c.crew_member_id)?.full_name?.split(" ")[0] ?? "";
-                                        const isLead = c.task_roles.some((r) => r.includes("ראש צוות"));
-                                        const carFlag = c.uses_personal_car ? "🚗" : "";
-                                        return `${isLead ? "★" : ""}${name}${carFlag}`;
-                                      })
-                                      .join(", ")}
-                                  </span>
-                                ) : (
-                                  <span className="italic text-amber-700">ללא צוות</span>
-                                )}
-                              </div>
+                              {vNames.length > 0 ? (
+                                <p className="text-[11px] font-semibold leading-tight text-foreground/85">
+                                  {vNames.join(" + ")}
+                                </p>
+                              ) : null}
+
+                              {tc.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                  {tc.map((c) => {
+                                    const label = shortNameOf(c.crew_member_id);
+                                    const full = crewMap.get(c.crew_member_id)?.full_name ?? label;
+                                    const isLead = c.task_roles.some((r) => r.includes("ראש צוות"));
+                                    const carFlag = c.uses_personal_car ? " 🚗" : "";
+                                    return (
+                                      <span
+                                        key={c.id}
+                                        title={`${full}${c.task_roles.length ? ` — ${c.task_roles.join(" · ")}` : ""}`}
+                                        className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10.5px] font-semibold leading-snug ${
+                                          isLead
+                                            ? "bg-amber-100/90 text-amber-950"
+                                            : "bg-background/85 text-foreground/90"
+                                        }`}
+                                      >
+                                        {isLead ? "★ " : ""}
+                                        {label}
+                                        {carFlag}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] italic text-amber-700">ללא צוות</p>
+                              )}
 
                               {task.equipment_notes ? (
                                 <p className="line-clamp-1 text-[10px] font-medium text-purple-900">
@@ -1248,7 +1379,11 @@ export function OfficeBoard() {
                           : "border-border bg-background text-foreground hover:bg-muted"
                     }`}
                   >
-                    {m.full_name} {blocked ? "⛔" : ""}
+                    {shortNameOf(m.id)}
+                    {shortNameOf(m.id) !== m.full_name ? (
+                      <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span>
+                    ) : null}{" "}
+                    {blocked ? "⛔" : ""}
                   </button>
                 );
               })}
@@ -1389,10 +1524,34 @@ export function OfficeBoard() {
         onMarkedSent={refreshAll}
       />
 
+      <CrewMemberScheduleDialog
+        member={inspectMember}
+        shortName={inspectMember ? shortNameOf(inspectMember.id) : ""}
+        selectedDay={selectedDay}
+        boardRangeLabel={`${dateShort(boardDays[0])} – ${dateShort(boardDays[boardDays.length - 1])}`}
+        boardDayKeys={boardDays.map((d) => dateKey(d))}
+        tasks={tasks}
+        crewByTask={crewByTask}
+        unavailability={unavail}
+        eventsMap={eventsMap}
+        crewMap={crewMap}
+        vehicleMap={vehicleMap}
+        canEdit={canEditBoard}
+        onClose={() => setInspectMember(null)}
+        onSelectEditTask={(task) => openEditTask(task)}
+        onOpenAddUnavail={(mId) => {
+          setUnavailMemberId(mId);
+          setUnavailOpen(true);
+        }}
+        onRefresh={refreshAll}
+      />
+
       <UnavailabilityDialog
         open={unavailOpen}
         onOpenChange={setUnavailOpen}
         crewMembers={activeCrew}
+        initialMemberId={unavailMemberId}
+        defaultDate={selectedDay}
         userId={user?.id}
         onSaved={refreshAll}
       />
