@@ -29,6 +29,13 @@ import { fetchQuoteFieldNotes, restoreQuoteVersion, saveQuote } from "@/lib/quot
 import { listContacts } from "@/lib/client-contacts";
 import { SearchPicker } from "@/components/quotes/search-picker";
 import { DEFAULT_TERMS, computeQuoteTotals, lineTotal, money0, money2, nextQuoteNumber, quoteTermsText } from "@/lib/quotes";
+import {
+  TechnicalSpecsAlertBanner,
+  TechnicalSpecsManager,
+  flushPendingQuoteSpecs,
+  useQuoteTechnicalSpecs,
+  type PendingTechnicalSpec,
+} from "@/components/specs/technical-specs";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
 type QuoteForm = {
@@ -70,7 +77,7 @@ async function compressQuoteImage(file: File): Promise<{ dataUrl: string; mime: 
     canvas.width = Math.max(1, Math.round(bmp.width * scale));
     canvas.height = Math.max(1, Math.round(bmp.height * scale));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return { error: "לא הצלחנו לעבד את התמונה" };
+    if (!ctx) return { error: "׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳¢׳‘׳“ ׳׳× ׳”׳×׳׳•׳ ׳”" };
     ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
     let q = 0.82;
     let dataUrl = canvas.toDataURL("image/jpeg", q);
@@ -79,10 +86,10 @@ async function compressQuoteImage(file: File): Promise<{ dataUrl: string; mime: 
       dataUrl = canvas.toDataURL("image/jpeg", q);
     }
     return dataUrl.length > MAX_IMAGE_BYTES * 1.37
-      ? { error: "התמונה גדולה מדי גם לאחר דחיסה — נסה תמונה אחרת" }
+      ? { error: "׳”׳×׳׳•׳ ׳” ׳’׳“׳•׳׳” ׳׳“׳™ ׳’׳ ׳׳׳—׳¨ ׳“׳—׳™׳¡׳” ג€” ׳ ׳¡׳” ׳×׳׳•׳ ׳” ׳׳—׳¨׳×" }
       : { dataUrl, mime: "image/jpeg" };
   } catch {
-    return { error: "לא הצלחנו לקרוא את התמונה — נסה תמונה אחרת" };
+    return { error: "׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳§׳¨׳•׳ ׳׳× ׳”׳×׳׳•׳ ׳” ג€” ׳ ׳¡׳” ׳×׳׳•׳ ׳” ׳׳—׳¨׳×" };
   }
 }
 
@@ -96,7 +103,7 @@ function emptyForm(): QuoteForm {
 }
 
 export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId?: string; initialDate?: string; initialEventId?: string }) {
-  const { user, can } = useSession();
+  const { user, profile, can } = useSession();
   const canEdit = can("quotes", "edit");
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -142,8 +149,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [contactSaving, setContactSaving] = useState(false);
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
   const [quickDraft, setQuickDraft] = useState({ name: "", unit_price: "", qty: "1", description: "" });
+  const [pendingSpecs, setPendingSpecs] = useState<PendingTechnicalSpec[]>([]);
+  const [specsOpen, setSpecsOpen] = useState(false);
+  const specsSectionRef = useRef<HTMLDetailsElement>(null);
 
   const versionsQ = useQuoteVersions(savedId, !!savedId);
+  const specsQ = useQuoteTechnicalSpecs(savedId ?? quoteId, form.event_id || initialEventId, true);
   const contactsQ = useQuery({ queryKey: ["client_contacts", form.client_id], queryFn: () => listContacts(form.client_id), enabled: !!form.client_id, retry: 0 });
   const fieldNotesQ = useQuery({ queryKey: ["quote_field_notes", quoteId], queryFn: () => fetchQuoteFieldNotes(quoteId as string), enabled: !!quoteId && canEdit, retry: 1, staleTime: 0 });
 
@@ -193,7 +204,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const s = settingsQ.data;
     const ev = initialEventId ? (eventsQ.data ?? []).find((e) => e.id === initialEventId) : undefined;
     const cl = ev?.client_id ? (clientsQ.data ?? []).find((c) => c.id === ev.client_id) : undefined;
-    setEventNotice(initialEventId && !ev ? "האירוע לא נטען — ייתכן שאין הרשאה או שהאירוע נמחק." : null);
+    setEventNotice(initialEventId && !ev ? "׳”׳׳™׳¨׳•׳¢ ׳׳ ׳ ׳˜׳¢׳ ג€” ׳™׳™׳×׳›׳ ׳©׳׳™׳ ׳”׳¨׳©׳׳” ׳׳• ׳©׳”׳׳™׳¨׳•׳¢ ׳ ׳׳—׳§." : null);
     const sid = crypto.randomUUID();
     setForm({
       ...emptyForm(),
@@ -204,7 +215,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       venue: ev?.venue || ev?.title || "", event_address: ev?.address || "", subject: ev?.title ?? "",
       client_id: cl?.id ?? "", client_name: cl?.name || ev?.title || "", client_address: cl?.address || ev?.address || "",
     });
-    setSections([{ id: sid, name: "כללי", show_section_totals: true }]);
+    setSections([{ id: sid, name: "׳›׳׳׳™", show_section_totals: true }]);
     setItems([]);
     setInitialized(true);
   }, [
@@ -228,15 +239,15 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     return q ? catalog.filter((it) => `${it.name} ${it.section ?? ""} ${it.description ?? ""}`.toLowerCase().includes(q)) : catalog;
   }, [catalog, catalogSearch]);
 
-  if (!canEdit) return <NoAccess moduleLabel="מודול הצעות המחיר" />;
+  if (!canEdit) return <NoAccess moduleLabel="׳׳•׳“׳•׳ ׳”׳¦׳¢׳•׳× ׳”׳׳—׳™׳¨" />;
   if (quoteId && (quoteQ.isLoading || sectionsQ.isLoading || itemsQ.isLoading)) return <PageSkeleton />;
   if (!quoteId && (settingsQ.isLoading || quotesQ.isLoading)) return <PageSkeleton />;
-  if (settingsQ.error) return <ErrorState message="לא הצלחנו לטעון את פרטי החברה. נסה שוב." onRetry={() => settingsQ.refetch()} />;
-  if (quotesQ.error) return <ErrorState message="לא הצלחנו לטעון את מספרי ההצעות. נסה שוב." onRetry={() => quotesQ.refetch()} />;
+  if (settingsQ.error) return <ErrorState message="׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳₪׳¨׳˜׳™ ׳”׳—׳‘׳¨׳”. ׳ ׳¡׳” ׳©׳•׳‘." onRetry={() => settingsQ.refetch()} />;
+  if (quotesQ.error) return <ErrorState message="׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳׳¡׳₪׳¨׳™ ׳”׳”׳¦׳¢׳•׳×. ׳ ׳¡׳” ׳©׳•׳‘." onRetry={() => quotesQ.refetch()} />;
   if (quoteId && (quoteQ.error || sectionsQ.error || itemsQ.error)) {
-    return <ErrorState message="לא הצלחנו לטעון את ההצעה. נסה שוב." onRetry={() => { quoteQ.refetch(); sectionsQ.refetch(); itemsQ.refetch(); }} />;
+    return <ErrorState message="׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳”׳”׳¦׳¢׳”. ׳ ׳¡׳” ׳©׳•׳‘." onRetry={() => { quoteQ.refetch(); sectionsQ.refetch(); itemsQ.refetch(); }} />;
   }
-  if (quoteId && !quoteQ.isLoading && !quoteQ.data) return <ErrorState message="ההצעה לא נמצאה." onRetry={() => quoteQ.refetch()} />;
+  if (quoteId && !quoteQ.isLoading && !quoteQ.data) return <ErrorState message="׳”׳”׳¦׳¢׳” ׳׳ ׳ ׳׳¦׳׳”." onRetry={() => quoteQ.refetch()} />;
   if (!initialized) return <PageSkeleton />;
 
   const contacts: ClientContact[] = contactsQ.data ?? [];
@@ -260,8 +271,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     if (!files?.length) return;
     setImageError(null);
     const rem = MAX_QUOTE_IMAGES - images.length;
-    if (rem <= 0) { setImageError(`אפשר להוסיף עד ${MAX_QUOTE_IMAGES} תמונות להצעה`); return; }
-    if (files.length > rem) setImageError(`אפשר להוסיף עד ${MAX_QUOTE_IMAGES} תמונות להצעה — נוספו ${rem}`);
+    if (rem <= 0) { setImageError(`׳׳₪׳©׳¨ ׳׳”׳•׳¡׳™׳£ ׳¢׳“ ${MAX_QUOTE_IMAGES} ׳×׳׳•׳ ׳•׳× ׳׳”׳¦׳¢׳”`); return; }
+    if (files.length > rem) setImageError(`׳׳₪׳©׳¨ ׳׳”׳•׳¡׳™׳£ ׳¢׳“ ${MAX_QUOTE_IMAGES} ׳×׳׳•׳ ׳•׳× ׳׳”׳¦׳¢׳” ג€” ׳ ׳•׳¡׳₪׳• ${rem}`);
     setImageBusy(true);
     const next: ImageDraft[] = [];
     for (const f of Array.from(files).slice(0, rem)) {
@@ -293,7 +304,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       db.from<QuoteItem[]>("quote_items").select("*").eq("quote_id", sourceId).order("sort_order", { ascending: true }),
     ]);
     setCopyBusy(false);
-    if (secRes.error || itmRes.error) { toast.error("לא הצלחנו לטעון את ההצעה להעתקה"); return; }
+    if (secRes.error || itmRes.error) { toast.error("׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳”׳”׳¦׳¢׳” ׳׳”׳¢׳×׳§׳”"); return; }
     const secMap = new Map<string, string>();
     const nextSec: SectionDraft[] = (secRes.data ?? []).map((s) => {
       const id = crypto.randomUUID();
@@ -301,7 +312,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       return { id, name: s.name, show_section_totals: s.show_section_totals };
     });
     let fb = nextSec[0]?.id ?? null;
-    if (!fb) { fb = crypto.randomUUID(); nextSec.push({ id: fb, name: "כללי", show_section_totals: true }); }
+    if (!fb) { fb = crypto.randomUUID(); nextSec.push({ id: fb, name: "׳›׳׳׳™", show_section_totals: true }); }
     const nextItm: ItemDraft[] = (itmRes.data ?? []).map((it) => ({
       id: crypto.randomUUID(), section_id: it.section_id ? secMap.get(it.section_id) ?? fb : fb,
       name: it.name, description: it.description ?? "", qty: String(it.qty ?? 1),
@@ -315,7 +326,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setCopySourceId("");
     setCopyPickerValue("");
     setCopyBarOpen(false);
-    toast.success(`הפריטים הועתקו מההצעה ${src.quote_number}`);
+    toast.success(`׳”׳₪׳¨׳™׳˜׳™׳ ׳”׳•׳¢׳×׳§׳• ׳׳”׳”׳¦׳¢׳” ${src.quote_number}`);
   }
 
   function requestCopy() {
@@ -356,12 +367,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     if (desc.trim()) setExpandedDescIds((prev) => ({ ...prev, [newId]: true }));
     setCatalogOpen(false);
     setCatalogSearch("");
-    toast.success("הפריט נוסף להצעה");
+    toast.success("׳”׳₪׳¨׳™׳˜ ׳ ׳•׳¡׳£ ׳׳”׳¦׳¢׳”");
   }
 
   async function addContact() {
     const fullName = newContact.full_name.trim();
-    if (!fullName) { toast.error("נא להזין שם איש קשר"); return; }
+    if (!fullName) { toast.error("׳ ׳ ׳׳”׳–׳™׳ ׳©׳ ׳׳™׳© ׳§׳©׳¨"); return; }
     if (!form.client_id) {
       updateForm({ event_contact_id: "", event_contact_name: fullName, event_contact_phone: newContact.phone.trim() });
       setContactDialogOpen(false);
@@ -377,11 +388,11 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setContactSaving(false);
     if (insErr) {
       updateForm({ event_contact_id: "", event_contact_name: fullName, event_contact_phone: newContact.phone.trim() });
-      toast.error("לא ניתן היה לשמור את איש הקשר ברשימת הלקוח — הוא נשמר בהצעה זו בלבד");
+      toast.error("׳׳ ׳ ׳™׳×׳ ׳”׳™׳” ׳׳©׳׳•׳¨ ׳׳× ׳׳™׳© ׳”׳§׳©׳¨ ׳‘׳¨׳©׳™׳׳× ׳”׳׳§׳•׳— ג€” ׳”׳•׳ ׳ ׳©׳׳¨ ׳‘׳”׳¦׳¢׳” ׳–׳• ׳‘׳׳‘׳“");
     } else {
       await qc.invalidateQueries({ queryKey: ["client_contacts", form.client_id] });
       updateForm({ event_contact_id: id, event_contact_name: fullName, event_contact_phone: newContact.phone.trim() });
-      toast.success("איש הקשר נוסף לרשימת הלקוח");
+      toast.success("׳׳™׳© ׳”׳§׳©׳¨ ׳ ׳•׳¡׳£ ׳׳¨׳©׳™׳׳× ׳”׳׳§׳•׳—");
     }
     setContactDialogOpen(false);
     setNewContact({ full_name: "", phone: "", role: "", email: "" });
@@ -389,8 +400,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
   async function save(status: QuoteStatus) {
     setError(null);
-    if (!form.quote_number.trim()) { setError("נא להזין מספר הצעה."); return; }
-    if (!form.client_name.trim()) { setError("נא להזין שם לקוח."); return; }
+    if (!form.quote_number.trim()) { setError("׳ ׳ ׳׳”׳–׳™׳ ׳׳¡׳₪׳¨ ׳”׳¦׳¢׳”."); return; }
+    if (!form.client_name.trim()) { setError("׳ ׳ ׳׳”׳–׳™׳ ׳©׳ ׳׳§׳•׳—."); return; }
 
     let effItems = items;
     if (quickDraft.name.trim() || Number(quickDraft.unit_price) > 0) {
@@ -427,9 +438,9 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         discount_amount: effTotals.discountAmount, total_before_vat: effTotals.afterDiscount,
         vat_amount: effTotals.vatAmount, grand_total: effTotals.grandTotal,
       },
-      sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
+      sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "׳¡׳¢׳™׳£", sort_order: idx, show_section_totals: s.show_section_totals })),
       items: effItems.map((it, idx) => ({
-        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
+        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "׳₪׳¨׳™׳˜",
         description: it.description.trim() || null, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
         unit: it.unit.trim() || null, unit_price: Number(it.unit_price) || 0,
         line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
@@ -440,7 +451,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setSaving(false);
     if (!res.ok) {
       if (res.error === "event_has_quote" && res.existingId) {
-        toast.error("לאירוע זה כבר קיימת הצעת מחיר — נפתחת ההצעה הקיימת");
+        toast.error("׳׳׳™׳¨׳•׳¢ ׳–׳” ׳›׳‘׳¨ ׳§׳™׳™׳׳× ׳”׳¦׳¢׳× ׳׳—׳™׳¨ ג€” ׳ ׳₪׳×׳—׳× ׳”׳”׳¦׳¢׳” ׳”׳§׳™׳™׳׳×");
         navigate({ to: "/quotes/$id", params: { id: res.existingId }, replace: true });
         return;
       }
@@ -448,10 +459,20 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       return;
     }
     if (!savedId) setSavedId(id);
-    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id]]) {
+    if (pendingSpecs.length > 0) {
+      await flushPendingQuoteSpecs({
+        quoteId: id,
+        eventId: form.event_id || null,
+        pendingSpecs,
+        userId: user?.id ?? null,
+        userName: profile?.full_name ?? null,
+      });
+      setPendingSpecs([]);
+    }
+    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"]]) {
       qc.invalidateQueries({ queryKey: k });
     }
-    toast.success(savedId ? "ההצעה עודכנה — המצב הקודם נשמר בהיסטוריית הגרסאות" : "ההצעה נשמרה");
+    toast.success(savedId ? "׳”׳”׳¦׳¢׳” ׳¢׳•׳“׳›׳ ׳” ג€” ׳”׳׳¦׳‘ ׳”׳§׳•׳“׳ ׳ ׳©׳׳¨ ׳‘׳”׳™׳¡׳˜׳•׳¨׳™׳™׳× ׳”׳’׳¨׳¡׳׳•׳×" : "׳”׳”׳¦׳¢׳” ׳ ׳©׳׳¨׳”");
     navigate({ to: "/quotes/$id/print", params: { id } });
   }
 
@@ -474,7 +495,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       total_before_vat: totals.afterDiscount, vat_amount: totals.vatAmount, grand_total: totals.grandTotal,
       created_by: user?.id ?? null,
     });
-    if (qErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+    if (qErr) { setSaving(false); toast.error("׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳©׳›׳₪׳ ׳׳× ׳”׳”׳¦׳¢׳”"); return; }
     const secMap = new Map<string, string>();
     const newSec = sections.map((s, idx) => {
       const sid = crypto.randomUUID();
@@ -483,7 +504,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     });
     if (newSec.length) {
       const { error: sErr } = await db.from("quote_sections").insert(newSec);
-      if (sErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+      if (sErr) { setSaving(false); toast.error("׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳©׳›׳₪׳ ׳׳× ׳”׳”׳¦׳¢׳”"); return; }
     }
     const newItm = items.map((it, idx) => ({
       id: crypto.randomUUID(), quote_id: newId, section_id: it.section_id ? secMap.get(it.section_id) ?? null : null,
@@ -493,10 +514,10 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     }));
     if (newItm.length) {
       const { error: iErr } = await db.from("quote_items").insert(newItm);
-      if (iErr) { setSaving(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+      if (iErr) { setSaving(false); toast.error("׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳©׳›׳₪׳ ׳׳× ׳”׳”׳¦׳¢׳”"); return; }
     }
     setSaving(false);
-    toast.success("ההצעה שוכפלה כהצעה עצמאית ללא שיוך לאירוע");
+    toast.success("׳”׳”׳¦׳¢׳” ׳©׳•׳›׳₪׳׳” ׳›׳”׳¦׳¢׳” ׳¢׳¦׳׳׳™׳× ׳׳׳ ׳©׳™׳•׳ ׳׳׳™׳¨׳•׳¢");
     qc.invalidateQueries({ queryKey: ["quotes"] });
     navigate({ to: "/quotes/$id", params: { id: newId } });
   }
@@ -517,22 +538,22 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setPreviewVersion(null);
     setVersionsOpen(false);
     setInitialized(false);
-    toast.success("הגרסה שוחזרה — המצב הקודם נשמר כגרסה חדשה");
+    toast.success("׳”׳’׳¨׳¡׳” ׳©׳•׳—׳–׳¨׳” ג€” ׳”׳׳¦׳‘ ׳”׳§׳•׳“׳ ׳ ׳©׳׳¨ ׳›׳’׳¨׳¡׳” ׳—׳“׳©׳”");
   }
 
   return (
     <div className="space-y-3">
       <PageHeader
-        title={quoteId ? "עריכת הצעת מחיר" : "הצעת מחיר חדשה"}
-        description="לקוח, אירוע, פריטים ומחירים"
+        title={quoteId ? "׳¢׳¨׳™׳›׳× ׳”׳¦׳¢׳× ׳׳—׳™׳¨" : "׳”׳¦׳¢׳× ׳׳—׳™׳¨ ׳—׳“׳©׳”"}
+        description="׳׳§׳•׳—, ׳׳™׳¨׳•׳¢, ׳₪׳¨׳™׳˜׳™׳ ׳•׳׳—׳™׳¨׳™׳"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button asChild variant="outline" size="sm" className="h-9"><Link to="/quotes">חזרה להצעות</Link></Button>
-            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => navigate({ to: "/quotes/$id/print", params: { id: savedId } })}><Printer className="size-4" /> הדפסה / PDF</Button> : null}
-            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> גרסאות</Button> : null}
-            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> שכפול</Button> : null}
+            <Button asChild variant="outline" size="sm" className="h-9"><Link to="/quotes">׳—׳–׳¨׳” ׳׳”׳¦׳¢׳•׳×</Link></Button>
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => navigate({ to: "/quotes/$id/print", params: { id: savedId } })}><Printer className="size-4" /> ׳”׳“׳₪׳¡׳” / PDF</Button> : null}
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> ׳’׳¨׳¡׳׳•׳×</Button> : null}
+            {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> ׳©׳›׳₪׳•׳</Button> : null}
             <Button type="button" size="sm" className="h-9 px-4" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
-              <Save className="size-4" /> {saving ? "שומר…" : "עדכון"}
+              <Save className="size-4" /> {saving ? "׳©׳•׳׳¨ג€¦" : "׳¢׳“׳›׳•׳"}
             </Button>
           </div>
         }
@@ -541,89 +562,102 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
       {eventNotice ? <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{eventNotice}</p> : null}
 
+      <TechnicalSpecsAlertBanner
+        specs={specsQ.data ?? []}
+        pendingSpecs={pendingSpecs}
+        context="quote"
+        onJumpToManage={() => {
+          setSpecsOpen(true);
+          if (specsSectionRef.current) {
+            specsSectionRef.current.open = true;
+            specsSectionRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }}
+      />
+
       <div className="rounded-xl border border-border bg-card p-3 shadow-xs">
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
           <div className="lg:col-span-2">
-            <label htmlFor="quote-number" className="mb-1 block text-[11px] font-medium text-muted-foreground">מס׳ הצעה</label>
+            <label htmlFor="quote-number" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳׳¡׳³ ׳”׳¦׳¢׳”</label>
             <Input id="quote-number" value={form.quote_number} onChange={(e) => updateForm({ quote_number: e.target.value })} dir="ltr" className="num h-9 text-center text-sm font-bold" />
           </div>
           <div className="lg:col-span-3">
-            <label htmlFor="quote-client" className="mb-1 block text-[11px] font-medium text-muted-foreground">בחירה מרשימת לקוחות</label>
+            <label htmlFor="quote-client" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳‘׳—׳™׳¨׳” ׳׳¨׳©׳™׳׳× ׳׳§׳•׳—׳•׳×</label>
             <ClientPicker id="quote-client" clients={clients} value={form.client_id} onChange={onClientChange} emptyLabel={clientPickerCopy.manual} />
           </div>
           <div className="lg:col-span-3">
-            <label htmlFor="quote-client-name" className="mb-1 block text-[11px] font-medium text-muted-foreground">שם לקוח *</label>
-            <Input id="quote-client-name" value={form.client_name} onChange={(e) => updateForm({ client_name: e.target.value })} placeholder="שם הלקוח בהצעה" className="h-9 text-sm" />
+            <label htmlFor="quote-client-name" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳©׳ ׳׳§׳•׳— *</label>
+            <Input id="quote-client-name" value={form.client_name} onChange={(e) => updateForm({ client_name: e.target.value })} placeholder="׳©׳ ׳”׳׳§׳•׳— ׳‘׳”׳¦׳¢׳”" className="h-9 text-sm" />
           </div>
           <div className="lg:col-span-2">
-            <label htmlFor="quote-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">תאריך הצעה</label>
+            <label htmlFor="quote-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳×׳׳¨׳™׳ ׳”׳¦׳¢׳”</label>
             <Input id="quote-date" type="date" value={form.quote_date} onChange={(e) => updateForm({ quote_date: e.target.value })} className="h-9 text-sm" />
           </div>
           <div className="lg:col-span-2">
-            <label htmlFor="quote-valid-until" className="mb-1 block text-[11px] font-medium text-muted-foreground">תוקף הצעה</label>
+            <label htmlFor="quote-valid-until" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳×׳•׳§׳£ ׳”׳¦׳¢׳”</label>
             <Input id="quote-valid-until" type="date" value={form.valid_until} onChange={(e) => updateForm({ valid_until: e.target.value })} className="h-9 text-sm" />
           </div>
         </div>
 
         <div className="mt-2.5 grid gap-2.5 border-t border-border/60 pt-2.5 sm:grid-cols-2 lg:grid-cols-12">
           <div className="lg:col-span-3">
-            <label htmlFor="quote-venue" className="mb-1 block text-[11px] font-medium text-muted-foreground">מקום האירוע</label>
-            <Input id="quote-venue" value={form.venue} onChange={(e) => updateForm({ venue: e.target.value })} placeholder="אולם / מיקום" className="h-9 text-sm" />
+            <label htmlFor="quote-venue" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳׳§׳•׳ ׳”׳׳™׳¨׳•׳¢</label>
+            <Input id="quote-venue" value={form.venue} onChange={(e) => updateForm({ venue: e.target.value })} placeholder="׳׳•׳׳ / ׳׳™׳§׳•׳" className="h-9 text-sm" />
           </div>
           <div className="lg:col-span-2">
-            <label htmlFor="quote-event-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">תאריך האירוע</label>
+            <label htmlFor="quote-event-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳×׳׳¨׳™׳ ׳”׳׳™׳¨׳•׳¢</label>
             <Input id="quote-event-date" type="date" value={form.event_date} onChange={(e) => updateForm({ event_date: e.target.value })} className="h-9 text-sm" />
           </div>
           <div className="lg:col-span-3">
-            <label htmlFor="quote-event-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת האירוע</label>
-            <Input id="quote-event-address" value={form.event_address} onChange={(e) => updateForm({ event_address: e.target.value })} placeholder="עיר / רחוב" className="h-9 text-sm" />
+            <label htmlFor="quote-event-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳›׳×׳•׳‘׳× ׳”׳׳™׳¨׳•׳¢</label>
+            <Input id="quote-event-address" value={form.event_address} onChange={(e) => updateForm({ event_address: e.target.value })} placeholder="׳¢׳™׳¨ / ׳¨׳—׳•׳‘" className="h-9 text-sm" />
           </div>
           <div className="lg:col-span-2">
             <div className="mb-1 flex items-center justify-between gap-1">
-              <label htmlFor="quote-contact-name" className="text-[11px] font-medium text-muted-foreground">איש קשר בשטח</label>
+              <label htmlFor="quote-contact-name" className="text-[11px] font-medium text-muted-foreground">׳׳™׳© ׳§׳©׳¨ ׳‘׳©׳˜׳—</label>
               <button type="button" onClick={() => setContactDialogOpen(true)} className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline">
-                <UserPlus className="size-3" /> חדש
+                <UserPlus className="size-3" /> ׳—׳“׳©
               </button>
             </div>
             {form.client_id && contacts.length > 0 ? (
               <div className="space-y-1">
                 <SearchPicker
                   id="quote-contact-picker"
-                  options={contacts.map((c) => ({ id: c.id, label: c.full_name, sub: [c.role, c.phone].filter(Boolean).join(" · ") || null, search: c.email ?? "" }))}
+                  options={contacts.map((c) => ({ id: c.id, label: c.full_name, sub: [c.role, c.phone].filter(Boolean).join(" ֲ· ") || null, search: c.email ?? "" }))}
                   value={form.event_contact_id}
                   onChange={(cid) => {
                     const c = contacts.find((x) => x.id === cid);
                     if (!c) updateForm({ event_contact_id: "" });
                     else updateForm({ event_contact_id: c.id, event_contact_name: c.full_name, event_contact_phone: c.phone ?? "" });
                   }}
-                  placeholder={form.event_contact_name || "בחר או הקלד איש קשר"}
-                  emptyText="אין אנשי קשר תואמים"
-                  ariaLabel="בחירת איש קשר מרשימת הלקוח"
+                  placeholder={form.event_contact_name || "׳‘׳—׳¨ ׳׳• ׳”׳§׳׳“ ׳׳™׳© ׳§׳©׳¨"}
+                  emptyText="׳׳™׳ ׳׳ ׳©׳™ ׳§׳©׳¨ ׳×׳•׳׳׳™׳"
+                  ariaLabel="׳‘׳—׳™׳¨׳× ׳׳™׳© ׳§׳©׳¨ ׳׳¨׳©׳™׳׳× ׳”׳׳§׳•׳—"
                   displayValue={form.event_contact_id ? form.event_contact_name : ""}
                 />
                 {!form.event_contact_id ? (
-                  <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="או הקלד שם ידנית" className="h-8 text-xs" />
+                  <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="׳׳• ׳”׳§׳׳“ ׳©׳ ׳™׳“׳ ׳™׳×" className="h-8 text-xs" />
                 ) : null}
               </div>
             ) : (
-              <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="שם איש קשר" className="h-9 text-sm" />
+              <Input id="quote-contact-name" value={form.event_contact_name} onChange={(e) => updateForm({ event_contact_name: e.target.value, event_contact_id: "" })} placeholder="׳©׳ ׳׳™׳© ׳§׳©׳¨" className="h-9 text-sm" />
             )}
           </div>
           <div className="lg:col-span-2">
-            <label htmlFor="quote-contact-phone" className="mb-1 block text-[11px] font-medium text-muted-foreground">טלפון איש קשר</label>
+            <label htmlFor="quote-contact-phone" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳˜׳׳₪׳•׳ ׳׳™׳© ׳§׳©׳¨</label>
             <Input id="quote-contact-phone" type="tel" dir="ltr" inputMode="tel" value={form.event_contact_phone} onChange={(e) => updateForm({ event_contact_phone: e.target.value })} placeholder="050-0000000" className="h-9 text-start text-sm" />
           </div>
         </div>
 
         <details className="mt-2 border-t border-border/50 pt-2">
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (כתובת לקוח / נושא הצעה)</summary>
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">׳₪׳¨׳˜׳™׳ ׳ ׳•׳¡׳₪׳™׳ (׳›׳×׳•׳‘׳× ׳׳§׳•׳— / ׳ ׳•׳©׳ ׳”׳¦׳¢׳”)</summary>
           <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת הלקוח</label>
+              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳›׳×׳•׳‘׳× ׳”׳׳§׳•׳—</label>
               <Input id="quote-client-address" value={form.client_address} onChange={(e) => updateForm({ client_address: e.target.value })} className="h-9 text-sm" />
             </div>
             <div>
-              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">נושא ההצעה (אופציונלי)</label>
+              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">׳ ׳•׳©׳ ׳”׳”׳¦׳¢׳” (׳׳•׳₪׳¦׳™׳•׳ ׳׳™)</label>
               <Input id="quote-subject" value={form.subject} onChange={(e) => updateForm({ subject: e.target.value })} className="h-9 text-sm" />
             </div>
           </div>
@@ -633,18 +667,18 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       <div className="rounded-xl border border-border bg-card shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold text-foreground">פריטים בהצעה</h2>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">{items.length} שורות</span>
+            <h2 className="text-sm font-bold text-foreground">׳₪׳¨׳™׳˜׳™׳ ׳‘׳”׳¦׳¢׳”</h2>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">{items.length} ׳©׳•׳¨׳•׳×</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => { setCatalogSearch(""); setCatalogOpen(true); }}>
-              <BookOpen className="size-3.5" /> בחר מהמחירון
+              <BookOpen className="size-3.5" /> ׳‘׳—׳¨ ׳׳”׳׳—׳™׳¨׳•׳
             </Button>
             <Button type="button" variant={copyBarOpen ? "secondary" : "outline"} size="sm" className="h-8 text-xs" onClick={() => setCopyBarOpen((v) => !v)}>
-              <Copy className="size-3.5" /> העתקה מהצעה קיימת
+              <Copy className="size-3.5" /> ׳”׳¢׳×׳§׳” ׳׳”׳¦׳¢׳” ׳§׳™׳™׳׳×
             </Button>
             <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setItems((cur) => [...cur, { id: crypto.randomUUID(), section_id: defaultSectionId, name: "", description: "", qty: "1", unit: "", unit_price: "0", is_optional: false }])}>
-              <Plus className="size-3.5" /> שורה ריקה
+              <Plus className="size-3.5" /> ׳©׳•׳¨׳” ׳¨׳™׳§׳”
             </Button>
           </div>
         </div>
@@ -656,57 +690,57 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                 <SearchPicker
                   id="quote-copy-source"
                   options={copyableQuotes.map((it) => ({
-                    id: it.id, label: `${it.quote_number} · ${it.client_name}`,
-                    sub: `${it.event_date ? dateShort(it.event_date) : "—"} · ${money0(it.grand_total)}${it.venue ? ` · ${it.venue}` : ""}`,
+                    id: it.id, label: `${it.quote_number} ֲ· ${it.client_name}`,
+                    sub: `${it.event_date ? dateShort(it.event_date) : "ג€”"} ֲ· ${money0(it.grand_total)}${it.venue ? ` ֲ· ${it.venue}` : ""}`,
                     search: [it.subject, it.venue].filter(Boolean).join(" "),
                   }))}
                   value={copyPickerValue}
                   onChange={(id) => { setCopyPickerValue(id); setCopySourceId(id); }}
-                  placeholder="חיפוש הצעה להעתקה לפי מספר, לקוח או מקום…"
-                  emptyText="לא נמצאו הצעות"
-                  ariaLabel="בחירת הצעה להעתקה"
+                  placeholder="׳—׳™׳₪׳•׳© ׳”׳¦׳¢׳” ׳׳”׳¢׳×׳§׳” ׳׳₪׳™ ׳׳¡׳₪׳¨, ׳׳§׳•׳— ׳׳• ׳׳§׳•׳ג€¦"
+                  emptyText="׳׳ ׳ ׳׳¦׳׳• ׳”׳¦׳¢׳•׳×"
+                  ariaLabel="׳‘׳—׳™׳¨׳× ׳”׳¦׳¢׳” ׳׳”׳¢׳×׳§׳”"
                 />
               </div>
               <div className="flex items-center gap-1.5">
                 <Button type="button" size="sm" className="h-9" disabled={!copySourceId || copyBusy} onClick={requestCopy}>
-                  <Copy className="size-3.5" /> {copyBusy ? "מעתיק…" : "העתק פריטים"}
+                  <Copy className="size-3.5" /> {copyBusy ? "׳׳¢׳×׳™׳§ג€¦" : "׳”׳¢׳×׳§ ׳₪׳¨׳™׳˜׳™׳"}
                 </Button>
-                <Button type="button" variant="ghost" size="icon" className="size-8" onClick={() => setCopyBarOpen(false)} aria-label="סגירת העתקה"><X className="size-4" /></Button>
+                <Button type="button" variant="ghost" size="icon" className="size-8" onClick={() => setCopyBarOpen(false)} aria-label="׳¡׳’׳™׳¨׳× ׳”׳¢׳×׳§׳”"><X className="size-4" /></Button>
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">מועתקים הפריטים בלבד — פרטי הלקוח והאירוע למעלה אינם משתנים.</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">׳׳•׳¢׳×׳§׳™׳ ׳”׳₪׳¨׳™׳˜׳™׳ ׳‘׳׳‘׳“ ג€” ׳₪׳¨׳˜׳™ ׳”׳׳§׳•׳— ׳•׳”׳׳™׳¨׳•׳¢ ׳׳׳¢׳׳” ׳׳™׳ ׳ ׳׳©׳×׳ ׳™׳.</p>
           </div>
         ) : null}
 
         <div className="border-b border-indigo-200/70 bg-indigo-50/40 px-3 py-2">
           <div className="grid gap-2 sm:grid-cols-12 sm:items-center">
             <div className="sm:col-span-5">
-              <Input ref={quickNameRef} value={isolateLtrText(quickDraft.name)} onChange={(e) => setQuickDraft((d) => ({ ...d, name: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="הוספה מהירה: הקלד שם פריט ולחץ Enter…" className="h-9 bg-background text-sm" aria-label="שם פריט להוספה מהירה" />
+              <Input ref={quickNameRef} value={isolateLtrText(quickDraft.name)} onChange={(e) => setQuickDraft((d) => ({ ...d, name: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="׳”׳•׳¡׳₪׳” ׳׳”׳™׳¨׳”: ׳”׳§׳׳“ ׳©׳ ׳₪׳¨׳™׳˜ ׳•׳׳—׳¥ Enterג€¦" className="h-9 bg-background text-sm" aria-label="׳©׳ ׳₪׳¨׳™׳˜ ׳׳”׳•׳¡׳₪׳” ׳׳”׳™׳¨׳”" />
             </div>
             <div className="sm:col-span-3">
-              <Input value={isolateLtrText(quickDraft.description)} onChange={(e) => setQuickDraft((d) => ({ ...d, description: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="פירוט קצר (אופציונלי)" className="h-9 bg-background text-xs" aria-label="פירוט פריט להוספה מהירה" />
+              <Input value={isolateLtrText(quickDraft.description)} onChange={(e) => setQuickDraft((d) => ({ ...d, description: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="׳₪׳™׳¨׳•׳˜ ׳§׳¦׳¨ (׳׳•׳₪׳¦׳™׳•׳ ׳׳™)" className="h-9 bg-background text-xs" aria-label="׳₪׳™׳¨׳•׳˜ ׳₪׳¨׳™׳˜ ׳׳”׳•׳¡׳₪׳” ׳׳”׳™׳¨׳”" />
             </div>
             <div className="grid grid-cols-3 gap-2 sm:col-span-4 sm:flex sm:items-center">
-              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ₪" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
-              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.qty} onChange={(e) => setQuickDraft((d) => ({ ...d, qty: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="כמות" className="num h-9 bg-background text-center text-sm sm:w-20" aria-label="כמות להוספה מהירה" />
-              <Button type="button" size="sm" className="h-9 shrink-0 px-3" onClick={commitQuickDraft}><Plus className="size-4" /> הוסף</Button>
+              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="׳׳—׳™׳¨ ג‚×" className="num h-9 bg-background text-sm sm:w-28" aria-label="׳׳—׳™׳¨ ׳™׳—׳™׳“׳” ׳׳”׳•׳¡׳₪׳” ׳׳”׳™׳¨׳”" />
+              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.qty} onChange={(e) => setQuickDraft((d) => ({ ...d, qty: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="׳›׳׳•׳×" className="num h-9 bg-background text-center text-sm sm:w-20" aria-label="׳›׳׳•׳× ׳׳”׳•׳¡׳₪׳” ׳׳”׳™׳¨׳”" />
+              <Button type="button" size="sm" className="h-9 shrink-0 px-3" onClick={commitQuickDraft}><Plus className="size-4" /> ׳”׳•׳¡׳£</Button>
             </div>
           </div>
         </div>
 
         {!items.length ? (
-          <div className="px-4 py-8 text-center text-sm text-muted-foreground">אין עדיין פריטים בהצעה — הקלד פריט בשורת ההוספה המהירה למעלה או בחר מהמחירון.</div>
+          <div className="px-4 py-8 text-center text-sm text-muted-foreground">׳׳™׳ ׳¢׳“׳™׳™׳ ׳₪׳¨׳™׳˜׳™׳ ׳‘׳”׳¦׳¢׳” ג€” ׳”׳§׳׳“ ׳₪׳¨׳™׳˜ ׳‘׳©׳•׳¨׳× ׳”׳”׳•׳¡׳₪׳” ׳”׳׳”׳™׳¨׳” ׳׳׳¢׳׳” ׳׳• ׳‘׳—׳¨ ׳׳”׳׳—׳™׳¨׳•׳.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-xs font-semibold text-muted-foreground">
                   <th className="w-9 px-2 py-2 text-center">#</th>
-                  <th className="px-2 py-2 text-start">שם הפריט</th>
-                  <th className="w-32 px-2 py-2 text-start">מחיר יחידה (₪)</th>
-                  <th className="w-24 px-2 py-2 text-center">כמות</th>
-                  <th className="w-28 px-2 py-2 text-end">סה״כ שורה</th>
-                  <th className="w-28 px-2 py-2 text-center">פעולות</th>
+                  <th className="px-2 py-2 text-start">׳©׳ ׳”׳₪׳¨׳™׳˜</th>
+                  <th className="w-32 px-2 py-2 text-start">׳׳—׳™׳¨ ׳™׳—׳™׳“׳” (ג‚×)</th>
+                  <th className="w-24 px-2 py-2 text-center">׳›׳׳•׳×</th>
+                  <th className="w-28 px-2 py-2 text-end">׳¡׳”׳´׳› ׳©׳•׳¨׳”</th>
+                  <th className="w-28 px-2 py-2 text-center">׳₪׳¢׳•׳׳•׳×</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/70">
@@ -719,21 +753,21 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                       <tr className="group hover:bg-muted/25">
                         <td className="num px-2 py-1.5 text-center text-xs font-semibold text-muted-foreground">{idx + 1}</td>
                         <td className="px-2 py-1.5">
-                          <Input value={isolateLtrText(item.name)} onChange={(e) => updateItem(item.id, { name: stripBidiMarks(e.target.value).replace(/\s*\n+\s*/g, " ") })} placeholder="שם הפריט" className="h-8 border-transparent bg-transparent px-2 text-sm font-medium hover:border-border focus:border-border focus:bg-background" aria-label={`שם הפריט ${idx + 1}`} />
+                          <Input value={isolateLtrText(item.name)} onChange={(e) => updateItem(item.id, { name: stripBidiMarks(e.target.value).replace(/\s*\n+\s*/g, " ") })} placeholder="׳©׳ ׳”׳₪׳¨׳™׳˜" className="h-8 border-transparent bg-transparent px-2 text-sm font-medium hover:border-border focus:border-border focus:bg-background" aria-label={`׳©׳ ׳”׳₪׳¨׳™׳˜ ${idx + 1}`} />
                         </td>
                         <td className="px-2 py-1.5">
-                          <Input id={`price-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.unit_price} onChange={(e) => updateItem(item.id, { unit_price: e.target.value })} className="num h-8 px-2 text-sm" aria-label={`מחיר ליחידה שורה ${idx + 1}`} />
+                          <Input id={`price-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.unit_price} onChange={(e) => updateItem(item.id, { unit_price: e.target.value })} className="num h-8 px-2 text-sm" aria-label={`׳׳—׳™׳¨ ׳׳™׳—׳™׳“׳” ׳©׳•׳¨׳” ${idx + 1}`} />
                         </td>
                         <td className="px-2 py-1.5">
-                          <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`כמות שורה ${idx + 1}`} />
+                          <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`׳›׳׳•׳× ׳©׳•׳¨׳” ${idx + 1}`} />
                         </td>
                         <td className="num px-2 py-1.5 text-end text-sm font-semibold text-foreground">{money2(rowSum)}</td>
                         <td className="px-2 py-1.5">
                           <div className="flex items-center justify-center gap-0.5">
-                            <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="פירוט לשורה" aria-label={`פירוט שורה ${idx + 1}`}><FileText className="size-3.5" /></Button>
-                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, -1)} disabled={idx === 0} aria-label={`הזזת שורה ${idx + 1} למעלה`}><ChevronUp className="size-3.5" /></Button>
-                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, 1)} disabled={idx === items.length - 1} aria-label={`הזזת שורה ${idx + 1} למטה`}><ChevronDown className="size-3.5" /></Button>
-                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground hover:bg-red-50 hover:text-red-700" onClick={() => setItems((cur) => cur.filter((x) => x.id !== item.id))} aria-label={`מחיקת שורה ${idx + 1}`}><Trash2 className="size-3.5" /></Button>
+                            <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="׳₪׳™׳¨׳•׳˜ ׳׳©׳•׳¨׳”" aria-label={`׳₪׳™׳¨׳•׳˜ ׳©׳•׳¨׳” ${idx + 1}`}><FileText className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, -1)} disabled={idx === 0} aria-label={`׳”׳–׳–׳× ׳©׳•׳¨׳” ${idx + 1} ׳׳׳¢׳׳”`}><ChevronUp className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground" onClick={() => moveInList(setItems, item.id, 1)} disabled={idx === items.length - 1} aria-label={`׳”׳–׳–׳× ׳©׳•׳¨׳” ${idx + 1} ׳׳׳˜׳”`}><ChevronDown className="size-3.5" /></Button>
+                            <Button type="button" variant="ghost" size="icon" className="size-7 text-muted-foreground hover:bg-red-50 hover:text-red-700" onClick={() => setItems((cur) => cur.filter((x) => x.id !== item.id))} aria-label={`׳׳—׳™׳§׳× ׳©׳•׳¨׳” ${idx + 1}`}><Trash2 className="size-3.5" /></Button>
                           </div>
                         </td>
                       </tr>
@@ -741,7 +775,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                         <tr className="bg-muted/20">
                           <td />
                           <td colSpan={5} className="px-2 pb-2 pt-0.5">
-                            <Textarea value={isolateLtrText(item.description)} onChange={(e) => updateItem(item.id, { description: stripBidiMarks(e.target.value) })} placeholder="פירוט לפריט (לא חובה — כל שורה תודפס כנקודה מתחת לפריט)" rows={2} className="min-h-12 bg-background text-xs" aria-label={`פירוט פריט ${idx + 1}`} />
+                            <Textarea value={isolateLtrText(item.description)} onChange={(e) => updateItem(item.id, { description: stripBidiMarks(e.target.value) })} placeholder="׳₪׳™׳¨׳•׳˜ ׳׳₪׳¨׳™׳˜ (׳׳ ׳—׳•׳‘׳” ג€” ׳›׳ ׳©׳•׳¨׳” ׳×׳•׳“׳₪׳¡ ׳›׳ ׳§׳•׳“׳” ׳׳×׳—׳× ׳׳₪׳¨׳™׳˜)" rows={2} className="min-h-12 bg-background text-xs" aria-label={`׳₪׳™׳¨׳•׳˜ ׳₪׳¨׳™׳˜ ${idx + 1}`} />
                           </td>
                         </tr>
                       ) : null}
@@ -758,43 +792,82 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         <div className="space-y-2.5 lg:col-span-7">
           <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={Boolean(form.notes.trim())}>
             <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
-              <span>הערות ותנאים להדפסה בהצעה</span>
+              <span>׳”׳¢׳¨׳•׳× ׳•׳×׳ ׳׳™׳ ׳׳”׳“׳₪׳¡׳” ׳‘׳”׳¦׳¢׳”</span>
               <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <Field label="הערות להצעה" htmlFor="quote-notes" hint="כל שורה תודפס כנקודה"><Textarea id="quote-notes" value={form.notes} onChange={(e) => updateForm({ notes: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
-              <Field label="תנאים / הסכם" htmlFor="quote-terms" hint="שורה אחת לכל תנאי"><Textarea id="quote-terms" value={form.termsText} onChange={(e) => updateForm({ termsText: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
+              <Field label="׳”׳¢׳¨׳•׳× ׳׳”׳¦׳¢׳”" htmlFor="quote-notes" hint="׳›׳ ׳©׳•׳¨׳” ׳×׳•׳“׳₪׳¡ ׳›׳ ׳§׳•׳“׳”"><Textarea id="quote-notes" value={form.notes} onChange={(e) => updateForm({ notes: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
+              <Field label="׳×׳ ׳׳™׳ / ׳”׳¡׳›׳" htmlFor="quote-terms" hint="׳©׳•׳¨׳” ׳׳—׳× ׳׳›׳ ׳×׳ ׳׳™"><Textarea id="quote-terms" value={form.termsText} onChange={(e) => updateForm({ termsText: e.target.value })} rows={4} className="min-h-24 text-xs" /></Field>
             </div>
           </details>
 
           <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={Boolean(fieldNotes.trim())}>
             <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
-              <span>הערות פנימיות לצוות שטח ומחסנאי <span className="text-xs font-normal text-muted-foreground">(לא מודפס ללקוח)</span></span>
+              <span>׳”׳¢׳¨׳•׳× ׳₪׳ ׳™׳׳™׳•׳× ׳׳¦׳•׳•׳× ׳©׳˜׳— ׳•׳׳—׳¡׳ ׳׳™ <span className="text-xs font-normal text-muted-foreground">(׳׳ ׳׳•׳“׳₪׳¡ ׳׳׳§׳•׳—)</span></span>
               <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
             <div className="mt-3">
               {quoteId && !fieldNotesReady && fieldNotesQ.isError ? (
                 <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                  לא הצלחנו לטעון את ההערות הקיימות — הן לא יידרסו בשמירה.
-                  <Button type="button" variant="outline" size="sm" onClick={() => fieldNotesQ.refetch()}>נסה שוב</Button>
+                  ׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳”׳”׳¢׳¨׳•׳× ׳”׳§׳™׳™׳׳•׳× ג€” ׳”׳ ׳׳ ׳™׳™׳“׳¨׳¡׳• ׳‘׳©׳׳™׳¨׳”.
+                  <Button type="button" variant="outline" size="sm" onClick={() => fieldNotesQ.refetch()}>׳ ׳¡׳” ׳©׳•׳‘</Button>
                 </div>
               ) : null}
-              <Textarea id="quote-field-notes" value={fieldNotes} onChange={(e) => setFieldNotes(e.target.value)} disabled={!fieldNotesReady} placeholder={fieldNotesReady ? "לדוגמה: כניסה מהחניה האחורית, להביא כבל 30 מ׳, פריקה עד 14:00" : "טוען…"} rows={3} className="min-h-20 text-xs" />
+              <Textarea id="quote-field-notes" value={fieldNotes} onChange={(e) => setFieldNotes(e.target.value)} disabled={!fieldNotesReady} placeholder={fieldNotesReady ? "׳׳“׳•׳’׳׳”: ׳›׳ ׳™׳¡׳” ׳׳”׳—׳ ׳™׳” ׳”׳׳—׳•׳¨׳™׳×, ׳׳”׳‘׳™׳ ׳›׳‘׳ 30 ׳׳³, ׳₪׳¨׳™׳§׳” ׳¢׳“ 14:00" : "׳˜׳•׳¢׳ג€¦"} rows={3} className="min-h-20 text-xs" />
+            </div>
+          </details>
+
+          <details
+            ref={specsSectionRef}
+            className="group rounded-xl border border-indigo-200 bg-card px-3.5 py-2.5"
+            open={specsOpen || (specsQ.data?.length ?? 0) > 0 || pendingSpecs.length > 0}
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
+              <span>
+                ׳׳₪׳¨׳˜׳™׳ ׳˜׳›׳ ׳™׳™׳ ׳•׳¡׳§׳™׳¦׳•׳× ׳׳¦׳•׳¨׳₪׳™׳ (PDF / Excel / ׳×׳׳•׳ ׳”){" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  ({(specsQ.data?.length ?? 0) + pendingSpecs.length} ׳§׳‘׳¦׳™׳ ֲ· ׳׳×׳¨׳™׳¢ ׳‘׳“׳•׳— ׳”׳׳™׳¨׳•׳¢)
+                </span>
+              </span>
+              <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="mt-3">
+              <TechnicalSpecsManager
+                quoteId={savedId ?? quoteId}
+                eventId={form.event_id || undefined}
+                specs={specsQ.data ?? []}
+                pendingSpecs={pendingSpecs}
+                onPendingChange={setPendingSpecs}
+                canEdit={canEdit}
+                userId={user?.id}
+                userName={profile?.full_name}
+                onAppendQuoteNote={(line) => {
+                  updateForm({
+                    notes: form.notes.trim()
+                      ? form.notes.includes(line)
+                        ? form.notes
+                        : `${form.notes.trim()}
+${line}`
+                      : line,
+                  });
+                  toast.success("׳©׳•׳¨׳× ׳”׳׳–׳›׳•׳¨ ׳ ׳•׳¡׳₪׳” ׳׳”׳¢׳¨׳•׳× ׳”׳׳•׳“׳₪׳¡׳•׳× ׳׳׳§׳•׳—");
+                }}
+              />
             </div>
           </details>
 
           <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={images.length > 0}>
             <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
-              <span>תמונות מצורפות להצעה <span className="text-xs font-normal text-muted-foreground">({images.length}/{MAX_QUOTE_IMAGES})</span></span>
+              <span>׳×׳׳•׳ ׳•׳× ׳׳¦׳•׳¨׳₪׳•׳× ׳׳”׳¦׳¢׳” <span className="text-xs font-normal text-muted-foreground">({images.length}/{MAX_QUOTE_IMAGES})</span></span>
               <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
             <div className="mt-3 space-y-2.5">
               <input ref={imageInputRef} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { onImageFiles(e.target.files); e.target.value = ""; }} />
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="button" variant="outline" size="sm" onClick={() => imageInputRef.current?.click()} disabled={imageBusy || images.length >= MAX_QUOTE_IMAGES}>
-                  <ImagePlus className="size-4" /> {imageBusy ? "מעבד…" : "הוספת תמונות"}
+                  <ImagePlus className="size-4" /> {imageBusy ? "׳׳¢׳‘׳“ג€¦" : "׳”׳•׳¡׳₪׳× ׳×׳׳•׳ ׳•׳×"}
                 </Button>
-                {images.length >= MAX_QUOTE_IMAGES ? <span className="text-xs text-amber-700">הגעת למגבלת {MAX_QUOTE_IMAGES} התמונות.</span> : null}
+                {images.length >= MAX_QUOTE_IMAGES ? <span className="text-xs text-amber-700">׳”׳’׳¢׳× ׳׳׳’׳‘׳׳× {MAX_QUOTE_IMAGES} ׳”׳×׳׳•׳ ׳•׳×.</span> : null}
               </div>
               {imageError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{imageError}</p> : null}
               {images.length ? (
@@ -802,14 +875,14 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                   {images.map((img, idx) => (
                     <div key={img.id} className="rounded-lg border border-border bg-muted/30 p-2">
                       <div className="relative">
-                        <img src={img.data_url} alt={img.caption || `תמונה ${idx + 1}`} className="h-24 w-full rounded object-contain" />
-                        <Button type="button" variant="ghost" size="icon" className="absolute end-1 top-1 size-7 bg-background/80 text-red-700 hover:bg-red-50" onClick={() => setImages((cur) => cur.filter((x) => x.id !== img.id))} aria-label={`הסרת תמונה ${idx + 1}`}><X className="size-3.5" /></Button>
+                        <img src={img.data_url} alt={img.caption || `׳×׳׳•׳ ׳” ${idx + 1}`} className="h-24 w-full rounded object-contain" />
+                        <Button type="button" variant="ghost" size="icon" className="absolute end-1 top-1 size-7 bg-background/80 text-red-700 hover:bg-red-50" onClick={() => setImages((cur) => cur.filter((x) => x.id !== img.id))} aria-label={`׳”׳¡׳¨׳× ׳×׳׳•׳ ׳” ${idx + 1}`}><X className="size-3.5" /></Button>
                       </div>
-                      <Input value={img.caption} onChange={(e) => setImages((cur) => cur.map((x) => (x.id === img.id ? { ...x, caption: e.target.value } : x)))} placeholder="כיתוב (לא חובה)" className="mt-1.5 h-8 text-xs" aria-label={`כיתוב לתמונה ${idx + 1}`} />
+                      <Input value={img.caption} onChange={(e) => setImages((cur) => cur.map((x) => (x.id === img.id ? { ...x, caption: e.target.value } : x)))} placeholder="׳›׳™׳×׳•׳‘ (׳׳ ׳—׳•׳‘׳”)" className="mt-1.5 h-8 text-xs" aria-label={`׳›׳™׳×׳•׳‘ ׳׳×׳׳•׳ ׳” ${idx + 1}`} />
                       <div className="mt-1 flex items-center justify-between">
-                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, -1)} disabled={idx === 0} aria-label={`הזזת תמונה ${idx + 1} למעלה`}><ChevronUp className="size-3.5" /></Button>
+                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, -1)} disabled={idx === 0} aria-label={`׳”׳–׳–׳× ׳×׳׳•׳ ׳” ${idx + 1} ׳׳׳¢׳׳”`}><ChevronUp className="size-3.5" /></Button>
                         <span className="text-[10px] text-muted-foreground">{idx + 1}</span>
-                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, 1)} disabled={idx === images.length - 1} aria-label={`הזזת תמונה ${idx + 1} למטה`}><ChevronDown className="size-3.5" /></Button>
+                        <Button type="button" variant="ghost" size="icon" className="size-7" onClick={() => moveInList(setImages, img.id, 1)} disabled={idx === images.length - 1} aria-label={`׳”׳–׳–׳× ׳×׳׳•׳ ׳” ${idx + 1} ׳׳׳˜׳”`}><ChevronDown className="size-3.5" /></Button>
                       </div>
                     </div>
                   ))}
@@ -821,75 +894,75 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
         <div className="rounded-xl border border-border bg-card p-4 shadow-xs lg:col-span-5">
           <div className="space-y-2.5 text-sm">
-            <div className="flex items-center justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num font-medium">{money2(totals.subtotal)}</span></div>
+            <div className="flex items-center justify-between"><span className="text-muted-foreground">׳¡׳ ׳”׳›׳•׳ ׳׳₪׳ ׳™ ׳”׳ ׳—׳”</span><span className="num font-medium">{money2(totals.subtotal)}</span></div>
             <div className="flex items-center justify-between gap-2">
-              <span className="shrink-0 text-xs text-muted-foreground">הנחה</span>
+              <span className="shrink-0 text-xs text-muted-foreground">׳”׳ ׳—׳”</span>
               <div className="flex items-center gap-1.5">
-                <Select id="discount-type" value={form.discount_type} onChange={(e) => updateForm({ discount_type: e.target.value as DiscountType })} className="h-8 w-24 text-xs" aria-label="סוג הנחה">
-                  <option value="percent">אחוז %</option>
-                  <option value="amount">סכום ₪</option>
+                <Select id="discount-type" value={form.discount_type} onChange={(e) => updateForm({ discount_type: e.target.value as DiscountType })} className="h-8 w-24 text-xs" aria-label="׳¡׳•׳’ ׳”׳ ׳—׳”">
+                  <option value="percent">׳׳—׳•׳– %</option>
+                  <option value="amount">׳¡׳›׳•׳ ג‚×</option>
                 </Select>
-                <Input id="discount-value" type="number" min="0" step="any" inputMode="decimal" value={form.discount_value} onChange={(e) => updateForm({ discount_value: e.target.value })} className="num h-8 w-24 text-sm" aria-label="ערך הנחה" />
+                <Input id="discount-value" type="number" min="0" step="any" inputMode="decimal" value={form.discount_value} onChange={(e) => updateForm({ discount_value: e.target.value })} className="num h-8 w-24 text-sm" aria-label="׳¢׳¨׳ ׳”׳ ׳—׳”" />
               </div>
             </div>
-            {totals.discountAmount > 0 ? <div className="flex items-center justify-between text-xs text-amber-800"><span>סכום הנחה</span><span className="num font-medium">-{money2(totals.discountAmount)}</span></div> : null}
-            <div className="flex items-center justify-between border-t border-border/60 pt-2"><span className="text-muted-foreground">מחיר לפני מע״מ</span><span className="num font-medium">{money2(totals.afterDiscount)}</span></div>
+            {totals.discountAmount > 0 ? <div className="flex items-center justify-between text-xs text-amber-800"><span>׳¡׳›׳•׳ ׳”׳ ׳—׳”</span><span className="num font-medium">-{money2(totals.discountAmount)}</span></div> : null}
+            <div className="flex items-center justify-between border-t border-border/60 pt-2"><span className="text-muted-foreground">׳׳—׳™׳¨ ׳׳₪׳ ׳™ ׳׳¢׳´׳</span><span className="num font-medium">{money2(totals.afterDiscount)}</span></div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
-                <label htmlFor="vat-rate" className="text-xs text-muted-foreground">מע״מ %</label>
+                <label htmlFor="vat-rate" className="text-xs text-muted-foreground">׳׳¢׳´׳ %</label>
                 <Input id="vat-rate" type="number" min="0" step="any" inputMode="decimal" value={form.vat_rate} onChange={(e) => updateForm({ vat_rate: e.target.value })} className="num h-7 w-16 px-2 text-center text-xs" />
               </div>
               <span className="num font-medium">{money2(totals.vatAmount)}</span>
             </div>
             <div className="flex items-center justify-between border-t-2 border-border pt-2.5 text-base">
-              <span className="font-bold text-foreground">סה״כ לתשלום</span>
+              <span className="font-bold text-foreground">׳¡׳”׳´׳› ׳׳×׳©׳׳•׳</span>
               <span className="num text-lg font-bold text-primary">{money0(totals.grandTotal)}</span>
             </div>
           </div>
           <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
-            <Save className="size-4" /> {saving ? "שומר…" : "עדכון ושמירה"}
+            <Save className="size-4" /> {saving ? "׳©׳•׳׳¨ג€¦" : "׳¢׳“׳›׳•׳ ׳•׳©׳׳™׳¨׳”"}
           </Button>
         </div>
       </div>
 
-      <Dialog open={contactDialogOpen} onOpenChange={(o) => { if (!contactSaving) setContactDialogOpen(o); }} title="איש קשר חדש" description={form.client_id ? "יתווסף לרשימת אנשי הקשר של הלקוח וייבחר לאירוע" : "יישמר בהצעה זו (לא נבחר לקוח מהרשימה)"} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setContactDialogOpen(false)} disabled={contactSaving}>ביטול</Button><Button type="button" onClick={addContact} disabled={contactSaving}>{contactSaving ? "שומר…" : "הוספה"}</Button></div>}>
+      <Dialog open={contactDialogOpen} onOpenChange={(o) => { if (!contactSaving) setContactDialogOpen(o); }} title="׳׳™׳© ׳§׳©׳¨ ׳—׳“׳©" description={form.client_id ? "׳™׳×׳•׳•׳¡׳£ ׳׳¨׳©׳™׳׳× ׳׳ ׳©׳™ ׳”׳§׳©׳¨ ׳©׳ ׳”׳׳§׳•׳— ׳•׳™׳™׳‘׳—׳¨ ׳׳׳™׳¨׳•׳¢" : "׳™׳™׳©׳׳¨ ׳‘׳”׳¦׳¢׳” ׳–׳• (׳׳ ׳ ׳‘׳—׳¨ ׳׳§׳•׳— ׳׳”׳¨׳©׳™׳׳”)"} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setContactDialogOpen(false)} disabled={contactSaving}>׳‘׳™׳˜׳•׳</Button><Button type="button" onClick={addContact} disabled={contactSaving}>{contactSaving ? "׳©׳•׳׳¨ג€¦" : "׳”׳•׳¡׳₪׳”"}</Button></div>}>
         <div className="grid gap-3">
-          <Field label="שם מלא" htmlFor="new-contact-name"><Input id="new-contact-name" value={newContact.full_name} onChange={(e) => setNewContact((c) => ({ ...c, full_name: e.target.value }))} className="h-11" /></Field>
-          <Field label="טלפון" htmlFor="new-contact-phone"><Input id="new-contact-phone" type="tel" dir="ltr" inputMode="tel" value={newContact.phone} onChange={(e) => setNewContact((c) => ({ ...c, phone: e.target.value }))} className="h-11 text-start" /></Field>
-          <Field label="תפקיד" htmlFor="new-contact-role"><Input id="new-contact-role" value={newContact.role} onChange={(e) => setNewContact((c) => ({ ...c, role: e.target.value }))} placeholder="לדוגמה: מנהל שטח" className="h-11" /></Field>
-          <Field label="אימייל" htmlFor="new-contact-email"><Input id="new-contact-email" type="email" dir="ltr" value={newContact.email} onChange={(e) => setNewContact((c) => ({ ...c, email: e.target.value }))} className="h-11 text-start" /></Field>
+          <Field label="׳©׳ ׳׳׳" htmlFor="new-contact-name"><Input id="new-contact-name" value={newContact.full_name} onChange={(e) => setNewContact((c) => ({ ...c, full_name: e.target.value }))} className="h-11" /></Field>
+          <Field label="׳˜׳׳₪׳•׳" htmlFor="new-contact-phone"><Input id="new-contact-phone" type="tel" dir="ltr" inputMode="tel" value={newContact.phone} onChange={(e) => setNewContact((c) => ({ ...c, phone: e.target.value }))} className="h-11 text-start" /></Field>
+          <Field label="׳×׳₪׳§׳™׳“" htmlFor="new-contact-role"><Input id="new-contact-role" value={newContact.role} onChange={(e) => setNewContact((c) => ({ ...c, role: e.target.value }))} placeholder="׳׳“׳•׳’׳׳”: ׳׳ ׳”׳ ׳©׳˜׳—" className="h-11" /></Field>
+          <Field label="׳׳™׳׳™׳™׳" htmlFor="new-contact-email"><Input id="new-contact-email" type="email" dir="ltr" value={newContact.email} onChange={(e) => setNewContact((c) => ({ ...c, email: e.target.value }))} className="h-11 text-start" /></Field>
         </div>
       </Dialog>
 
-      <Dialog open={catalogOpen} onOpenChange={setCatalogOpen} title="בחירה מהמחירון" description="פריטים עם מחיר ברירת מחדל" size="lg">
+      <Dialog open={catalogOpen} onOpenChange={setCatalogOpen} title="׳‘׳—׳™׳¨׳” ׳׳”׳׳—׳™׳¨׳•׳" description="׳₪׳¨׳™׳˜׳™׳ ׳¢׳ ׳׳—׳™׳¨ ׳‘׳¨׳™׳¨׳× ׳׳—׳“׳" size="lg">
         <div className="space-y-3">
-          <Input value={catalogSearch} onChange={(e) => setCatalogSearch(e.target.value)} placeholder="חיפוש פריט, סעיף או תיאור" className="h-11" />
+          <Input value={catalogSearch} onChange={(e) => setCatalogSearch(e.target.value)} placeholder="׳—׳™׳₪׳•׳© ׳₪׳¨׳™׳˜, ׳¡׳¢׳™׳£ ׳׳• ׳×׳™׳׳•׳¨" className="h-11" />
           <div className="max-h-[50vh] space-y-2 overflow-y-auto">
             {filteredCatalog.map((it) => (
               <button key={it.id} type="button" onClick={() => insertCatalogItem(it)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
-                <div className="min-w-0"><p className="truncate text-sm font-medium text-foreground">{it.name}</p><p className="truncate text-xs text-muted-foreground">{it.section || "כללי"} · {it.unit || "יח׳"}</p></div>
+                <div className="min-w-0"><p className="truncate text-sm font-medium text-foreground">{it.name}</p><p className="truncate text-xs text-muted-foreground">{it.section || "׳›׳׳׳™"} ֲ· {it.unit || "׳™׳—׳³"}</p></div>
                 <span className="num shrink-0 text-sm font-semibold text-foreground">{money2(it.default_price)}</span>
               </button>
             ))}
-            {!filteredCatalog.length ? <p className="py-6 text-center text-sm text-muted-foreground">לא נמצאו פריטים במחירון.</p> : null}
+            {!filteredCatalog.length ? <p className="py-6 text-center text-sm text-muted-foreground">׳׳ ׳ ׳׳¦׳׳• ׳₪׳¨׳™׳˜׳™׳ ׳‘׳׳—׳™׳¨׳•׳.</p> : null}
           </div>
         </div>
       </Dialog>
 
-      <Dialog open={versionsOpen} onOpenChange={(o) => { setVersionsOpen(o); if (!o) setPreviewVersion(null); }} title="היסטוריית גרסאות" description="נשמרת אוטומטית לפני כל עדכון של ההצעה" size="lg">
+      <Dialog open={versionsOpen} onOpenChange={(o) => { setVersionsOpen(o); if (!o) setPreviewVersion(null); }} title="׳”׳™׳¡׳˜׳•׳¨׳™׳™׳× ׳’׳¨׳¡׳׳•׳×" description="׳ ׳©׳׳¨׳× ׳׳•׳˜׳•׳׳˜׳™׳× ׳׳₪׳ ׳™ ׳›׳ ׳¢׳“׳›׳•׳ ׳©׳ ׳”׳”׳¦׳¢׳”" size="lg">
         <div className="space-y-3">
-          {versionsQ.isLoading ? <p className="py-6 text-center text-sm text-muted-foreground">טוען גרסאות…</p> : versionsQ.error ? <p className="py-6 text-center text-sm text-red-700">לא הצלחנו לטעון את הגרסאות. נסה שוב.</p> : !(versionsQ.data ?? []).length ? (
+          {versionsQ.isLoading ? <p className="py-6 text-center text-sm text-muted-foreground">׳˜׳•׳¢׳ ׳’׳¨׳¡׳׳•׳×ג€¦</p> : versionsQ.error ? <p className="py-6 text-center text-sm text-red-700">׳׳ ׳”׳¦׳׳—׳ ׳• ׳׳˜׳¢׳•׳ ׳׳× ׳”׳’׳¨׳¡׳׳•׳×. ׳ ׳¡׳” ׳©׳•׳‘.</p> : !(versionsQ.data ?? []).length ? (
             <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
               <History className="mx-auto mb-2 size-6 text-muted-foreground" />
-              <p className="text-sm font-medium text-foreground">אין עדיין גרסאות</p>
-              <p className="mt-1 text-sm text-muted-foreground">ברגע שתעדכנו את ההצעה, המצב הקודם יישמר כאן אוטומטית.</p>
+              <p className="text-sm font-medium text-foreground">׳׳™׳ ׳¢׳“׳™׳™׳ ׳’׳¨׳¡׳׳•׳×</p>
+              <p className="mt-1 text-sm text-muted-foreground">׳‘׳¨׳’׳¢ ׳©׳×׳¢׳“׳›׳ ׳• ׳׳× ׳”׳”׳¦׳¢׳”, ׳”׳׳¦׳‘ ׳”׳§׳•׳“׳ ׳™׳™׳©׳׳¨ ׳›׳׳ ׳׳•׳˜׳•׳׳˜׳™׳×.</p>
             </div>
           ) : (
             <ul className="space-y-2">
               {(versionsQ.data ?? []).map((v) => (
                 <li key={v.id}>
                   <button type="button" onClick={() => setPreviewVersion(v)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
-                    <div className="min-w-0"><p className="text-sm font-medium text-foreground">גרסה {v.version_number}</p><p className="truncate text-xs text-muted-foreground">{dateTime(v.created_at)}{v.label ? ` · ${v.label}` : ""}</p></div>
+                    <div className="min-w-0"><p className="text-sm font-medium text-foreground">׳’׳¨׳¡׳” {v.version_number}</p><p className="truncate text-xs text-muted-foreground">{dateTime(v.created_at)}{v.label ? ` ֲ· ${v.label}` : ""}</p></div>
                     <span className="num shrink-0 text-sm font-semibold text-foreground">{money0(v.total)}</span>
                   </button>
                 </li>
@@ -899,12 +972,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         </div>
       </Dialog>
 
-      <Dialog open={!!previewVersion} onOpenChange={(o) => { if (!o) setPreviewVersion(null); }} title={previewVersion ? `גרסה ${previewVersion.version_number} — תצוגה מקדימה` : "תצוגה מקדימה"} description={previewVersion ? dateTime(previewVersion.created_at) : undefined} size="lg" footer={previewVersion ? <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setPreviewVersion(null)}>סגירה</Button><Button type="button" onClick={() => setRestoreTarget(previewVersion)}>שחזר גרסה זו</Button></div> : null}>
+      <Dialog open={!!previewVersion} onOpenChange={(o) => { if (!o) setPreviewVersion(null); }} title={previewVersion ? `׳’׳¨׳¡׳” ${previewVersion.version_number} ג€” ׳×׳¦׳•׳’׳” ׳׳§׳“׳™׳׳”` : "׳×׳¦׳•׳’׳” ׳׳§׳“׳™׳׳”"} description={previewVersion ? dateTime(previewVersion.created_at) : undefined} size="lg" footer={previewVersion ? <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setPreviewVersion(null)}>׳¡׳’׳™׳¨׳”</Button><Button type="button" onClick={() => setRestoreTarget(previewVersion)}>׳©׳—׳–׳¨ ׳’׳¨׳¡׳” ׳–׳•</Button></div> : null}>
         {previewVersion ? (
           <div className="space-y-4">
             <div className="rounded-lg border border-border p-3 text-sm">
-              <p className="font-medium text-foreground">{previewVersion.snapshot?.quote?.client_name || "ללא לקוח"}</p>
-              <p className="text-muted-foreground">הצעה {previewVersion.snapshot?.quote?.quote_number || "—"}{previewVersion.snapshot?.quote?.event_date ? ` · ${previewVersion.snapshot.quote.event_date}` : ""}</p>
+              <p className="font-medium text-foreground">{previewVersion.snapshot?.quote?.client_name || "׳׳׳ ׳׳§׳•׳—"}</p>
+              <p className="text-muted-foreground">׳”׳¦׳¢׳” {previewVersion.snapshot?.quote?.quote_number || "ג€”"}{previewVersion.snapshot?.quote?.event_date ? ` ֲ· ${previewVersion.snapshot.quote.event_date}` : ""}</p>
             </div>
             <div className="space-y-2">
               {(previewVersion.snapshot?.items ?? []).map((it) => (
@@ -912,33 +985,33 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                   <div className="min-w-0">
                     <p className="truncate font-medium text-foreground"><LtrText>{it.name}</LtrText></p>
                     {it.description ? <p className="truncate text-xs text-muted-foreground"><LtrText>{it.description}</LtrText></p> : null}
-                    <p className="text-xs text-muted-foreground">{it.qty} × {money2(it.unit_price)}</p>
+                    <p className="text-xs text-muted-foreground">{it.qty} ֳ— {money2(it.unit_price)}</p>
                   </div>
                   <span className="num shrink-0 font-medium text-foreground">{money2(it.line_total ?? it.qty * it.unit_price)}</span>
                 </div>
               ))}
-              {!(previewVersion.snapshot?.items ?? []).length ? <p className="py-4 text-center text-sm text-muted-foreground">אין פריטים בגרסה זו.</p> : null}
+              {!(previewVersion.snapshot?.items ?? []).length ? <p className="py-4 text-center text-sm text-muted-foreground">׳׳™׳ ׳₪׳¨׳™׳˜׳™׳ ׳‘׳’׳¨׳¡׳” ׳–׳•.</p> : null}
             </div>
             <div className="space-y-1.5 rounded-lg bg-muted/40 p-3 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.subtotal)}</span></div>
-              {Number(previewVersion.snapshot?.quote?.discount_amount) > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.discount_amount)}</span></div> : null}
-              <div className="flex justify-between"><span className="text-muted-foreground">מע״מ</span><span className="num">{money2(previewVersion.snapshot?.quote?.vat_amount)}</span></div>
-              <div className="flex justify-between border-t border-border pt-1.5 text-base"><span className="font-semibold">סה״כ לתשלום</span><span className="num font-bold text-primary">{money0(previewVersion.snapshot?.quote?.grand_total ?? previewVersion.total)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">׳¡׳ ׳”׳›׳•׳ ׳׳₪׳ ׳™ ׳”׳ ׳—׳”</span><span className="num">{money2(previewVersion.snapshot?.quote?.subtotal)}</span></div>
+              {Number(previewVersion.snapshot?.quote?.discount_amount) > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">׳”׳ ׳—׳”</span><span className="num">{money2(previewVersion.snapshot?.quote?.discount_amount)}</span></div> : null}
+              <div className="flex justify-between"><span className="text-muted-foreground">׳׳¢׳´׳</span><span className="num">{money2(previewVersion.snapshot?.quote?.vat_amount)}</span></div>
+              <div className="flex justify-between border-t border-border pt-1.5 text-base"><span className="font-semibold">׳¡׳”׳´׳› ׳׳×׳©׳׳•׳</span><span className="num font-bold text-primary">{money0(previewVersion.snapshot?.quote?.grand_total ?? previewVersion.total)}</span></div>
             </div>
           </div>
         ) : null}
       </Dialog>
 
-      <Dialog open={!!restoreTarget} onOpenChange={(o) => { if (!o && !restoring) setRestoreTarget(null); }} title="שחזור גרסה" description={restoreTarget ? `גרסה ${restoreTarget.version_number}` : undefined} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setRestoreTarget(null)} disabled={restoring}>ביטול</Button><Button type="button" onClick={confirmRestore} disabled={restoring}>{restoring ? "משחזר…" : "שחזר גרסה זו"}</Button></div>}>
-        <p className="text-sm text-foreground">המצב הנוכחי של ההצעה יישמר אוטומטית כגרסה חדשה, ואז תוחל הגרסה הנבחרת. הפעולה אינה מוחקת נתונים.</p>
+      <Dialog open={!!restoreTarget} onOpenChange={(o) => { if (!o && !restoring) setRestoreTarget(null); }} title="׳©׳—׳–׳•׳¨ ׳’׳¨׳¡׳”" description={restoreTarget ? `׳’׳¨׳¡׳” ${restoreTarget.version_number}` : undefined} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setRestoreTarget(null)} disabled={restoring}>׳‘׳™׳˜׳•׳</Button><Button type="button" onClick={confirmRestore} disabled={restoring}>{restoring ? "׳׳©׳—׳–׳¨ג€¦" : "׳©׳—׳–׳¨ ׳’׳¨׳¡׳” ׳–׳•"}</Button></div>}>
+        <p className="text-sm text-foreground">׳”׳׳¦׳‘ ׳”׳ ׳•׳›׳—׳™ ׳©׳ ׳”׳”׳¦׳¢׳” ׳™׳™׳©׳׳¨ ׳׳•׳˜׳•׳׳˜׳™׳× ׳›׳’׳¨׳¡׳” ׳—׳“׳©׳”, ׳•׳׳– ׳×׳•׳—׳ ׳”׳’׳¨׳¡׳” ׳”׳ ׳‘׳—׳¨׳×. ׳”׳₪׳¢׳•׳׳” ׳׳™׳ ׳” ׳׳•׳—׳§׳× ׳ ׳×׳•׳ ׳™׳.</p>
       </Dialog>
 
       <ConfirmDialog
         open={copyConfirmOpen}
         onOpenChange={(o) => { setCopyConfirmOpen(o); if (!o) setPendingCopyId(null); }}
-        title="להחליף את התוכן הקיים?"
-        description="בהצעה הזו כבר יש פריטים. ההעתקה תחליף אותם בפריטים של ההצעה הנבחרת. ההצעה המקורית לא משתנה."
-        confirmLabel="החלף תוכן"
+        title="׳׳”׳—׳׳™׳£ ׳׳× ׳”׳×׳•׳›׳ ׳”׳§׳™׳™׳?"
+        description="׳‘׳”׳¦׳¢׳” ׳”׳–׳• ׳›׳‘׳¨ ׳™׳© ׳₪׳¨׳™׳˜׳™׳. ׳”׳”׳¢׳×׳§׳” ׳×׳—׳׳™׳£ ׳׳•׳×׳ ׳‘׳₪׳¨׳™׳˜׳™׳ ׳©׳ ׳”׳”׳¦׳¢׳” ׳”׳ ׳‘׳—׳¨׳×. ׳”׳”׳¦׳¢׳” ׳”׳׳§׳•׳¨׳™׳× ׳׳ ׳׳©׳×׳ ׳”."
+        confirmLabel="׳”׳—׳׳£ ׳×׳•׳›׳"
         busy={copyBusy}
         onConfirm={() => {
           const sid = pendingCopyId;
@@ -950,4 +1023,4 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     </div>
   );
 }
-// END OF FILE
+// END OF FILE - src/components/quotes/quote-builder.tsx
