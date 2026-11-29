@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Copy, History, KeyRound, Mail, MailPlus, Search, Settings, Trash2, UserCog, X } from "lucide-react";
 import { toast } from "sonner";
@@ -23,6 +24,60 @@ import type { Invite, Module, Profile, Role, UserPermission } from "@/lib/types"
 export const Route = createFileRoute("/_app/users")({ component: UsersPage });
 
 const OWNER_EMAIL = "a0525092333@gmail.com";
+
+function NicknameField({
+  profile,
+  disabled,
+  onSave,
+}: {
+  profile: Profile;
+  disabled?: boolean;
+  onSave: (value: string | null) => Promise<void>;
+}) {
+  const [value, setValue] = useState(profile.nickname ?? "");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setValue(profile.nickname ?? "");
+  }, [profile.id, profile.nickname]);
+
+  async function save() {
+    setSaving(true);
+    const trimmed = value.trim();
+    await onSave(trimmed ? trimmed : null);
+    setSaving(false);
+  }
+
+  return (
+    <div>
+      <label htmlFor={`nick-${profile.id}`} className="mb-1 block text-xs font-medium text-muted-foreground">
+        כינוי לתצוגה בלוח שיבוץ (שם קצר)
+      </label>
+      <div className="flex gap-2">
+        <Input
+          id={`nick-${profile.id}`}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void save();
+            }
+          }}
+          placeholder="לדוגמה: ארזי / דודי צ׳"
+          disabled={disabled || saving}
+          className="h-11"
+        />
+        <Button type="button" variant="outline" className="h-11 shrink-0" onClick={save} disabled={disabled || saving}>
+          {saving ? "שומר…" : "שמירה"}
+        </Button>
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        יוצג בלוח התפעול ובסרגל הזמינות במקום השם המלא (דוחות ושכר ממשיכים להציג שם מלא).
+      </p>
+    </div>
+  );
+}
 
 function HourlyRateField({ profile, onSave }: { profile: Profile; onSave: (value: number | null) => Promise<void> }) {
   const [value, setValue] = useState(profile.hourly_rate != null ? String(profile.hourly_rate) : "");
@@ -113,6 +168,7 @@ function KmRateField({ profile, onSave }: { profile: Profile; onSave: (value: nu
 }
 
 function UsersPage() {
+  const qc = useQueryClient();
   const { user, isSuperAdmin, effectiveRole, can } = useSession();
   const canUsers = can("users", "view");
   const canManageUsers = can("users", "edit");
@@ -154,7 +210,7 @@ function UsersPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return profiles;
-    return profiles.filter((p) => `${p.full_name} ${p.email} ${ROLE_LABELS[p.role] ?? ""}`.toLowerCase().includes(q));
+    return profiles.filter((p) => `${p.full_name} ${p.nickname ?? ""} ${p.email} ${ROLE_LABELS[p.role] ?? ""}`.toLowerCase().includes(q));
   }, [profiles, search]);
 
   if (!canUsers) return <NoAccess moduleLabel="ניהול המשתמשים" />;
@@ -419,6 +475,19 @@ function UsersPage() {
     else toast.error(`${passwordResetContent.testFailed}: ${result.message}`);
   }
 
+  async function changeNickname(profile: Profile, value: string | null) {
+    const { error } = await db.from("profiles").update({ nickname: value }).eq("id", profile.id);
+    if (error) {
+      toast.error("לא הצלחנו לעדכן את הכינוי — ודא שהרצת את סקריפט ה-SQL ב-Neon ולחצת Refresh schema");
+      return;
+    }
+    await db.from("crew_members").update({ nickname: value }).eq("user_id", profile.id);
+    setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, nickname: value } : cur));
+    toast.success(value ? `הכינוי "${value}" נשמר ויוצג בלוח התפעול` : "הכינוי נוקה — יוצג שם מקוצר אוטומטי");
+    profilesQ.refetch();
+    qc.invalidateQueries({ queryKey: ["crew_members"] });
+  }
+
   async function changeHourlyRate(profile: Profile, value: number | null) {
     const { error } = await db.from("profiles").update({ hourly_rate: value }).eq("id", profile.id);
     if (error) {
@@ -494,7 +563,7 @@ function UsersPage() {
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="חיפוש לפי שם, אימייל או תפקיד"
+          placeholder="חיפוש לפי שם, כינוי, אימייל או תפקיד"
           className="h-11 pe-9"
           aria-label="חיפוש משתמשים"
         />
@@ -541,6 +610,7 @@ function UsersPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-foreground">
                     {profile.full_name}
+                    {profile.nickname ? <span className="ms-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">כינוי: {profile.nickname}</span> : null}
                     {isMe ? <span className="ms-1 text-[10px] text-muted-foreground">(אתה)</span> : null}
                   </p>
                   <p className="truncate text-xs text-muted-foreground" dir="ltr">{profile.email}</p>
@@ -730,6 +800,7 @@ function UsersPage() {
                       <option value="rejected">נדחה</option>
                     </Select>
                   </div>
+                  <NicknameField profile={profile} disabled={!canManageUsers} onSave={(value) => changeNickname(profile, value)} />
                   <HourlyRateField profile={profile} onSave={(value) => changeHourlyRate(profile, value)} />
                   <KmRateField profile={profile} onSave={(value) => changeKmRate(profile, value)} />
                   {profile.phone ? <p className="text-xs text-muted-foreground" dir="ltr">{profile.phone}</p> : null}
