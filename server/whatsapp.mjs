@@ -267,3 +267,18 @@ export async function handleWhatsappApi({ method, path, headers, json, env, db }
         });
       }
     }
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        sentCount,
+        failedCount,
+        results,
+      },
+    };
+  }
+
+  return { status: 404, body: { ok: false, message: "נתיב WhatsApp API לא נמצא" } };
+}
+// END OF FILE - server/whatsapp.mjs
