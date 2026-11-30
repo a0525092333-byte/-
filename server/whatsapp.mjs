@@ -2,6 +2,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function randomBetween(minMs, maxMs) {
+  return Math.floor(Math.random() * (maxMs - minMs + 1)) + minMs;
+}
+
 function normalizePhoneDigits(phone) {
   const digits = String(phone ?? "").replace(/\D/g, "");
   if (!digits) return null;
@@ -110,6 +114,66 @@ async function verifyWhatsappCaller(headers, env) {
   }
 }
 
+let queueRunning = false;
+const pendingQueue = [];
+
+async function processWhatsappQueue(activeCfg, db) {
+  if (queueRunning) return;
+  queueRunning = true;
+
+  try {
+    let isFirstInBatch = true;
+    while (pendingQueue.length > 0) {
+      const job = pendingQueue.shift();
+      if (!job) continue;
+
+      if (!isFirstInBatch) {
+        // המתנה אקראית אנושית של 14–28 שניות בין הודעה להודעה למניעת חסימת ספאם
+        await sleep(randomBetween(14_000, 28_000));
+      }
+      isFirstInBatch = false;
+
+      const chatId = `${job.digits}@c.us`;
+
+      // שליחת חיווי הקלדה אנושי קצר (אם נתמך בגרסת ה-Instance)
+      await callGreenApi(activeCfg, "POST", "sendTyping", {
+        chatId,
+        typingTime: randomBetween(2000, 4000),
+      }).catch(() => {});
+      await sleep(randomBetween(1800, 3200));
+
+      const stamp = new Intl.DateTimeFormat("he-IL", {
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Asia/Jerusalem",
+      }).format(new Date());
+      const humanizedMessage = `${job.message}\n\n— נס מולטימדיה (${stamp})`;
+
+      const sendRes = await callGreenApi(activeCfg, "POST", "sendMessage", {
+        chatId,
+        message: humanizedMessage,
+        linkPreview: false,
+      });
+
+      if (sendRes.ok && sendRes.data?.idMessage && job.memberId && job.taskIds.length > 0 && db?.query) {
+        await db
+          .query(
+            `UPDATE public.dispatch_task_crew
+             SET whatsapp_sent_at = now()
+             WHERE crew_member_id::text = $1
+               AND task_id::text = ANY($2::text[])`,
+            [job.memberId, job.taskIds],
+          )
+          .catch((err) => console.error("[whatsapp] failed updating whatsapp_sent_at:", err?.message));
+      } else if (!sendRes.ok) {
+        console.error(`[whatsapp] send failed for ${job.memberName}:`, sendRes.error);
+      }
+    }
+  } finally {
+    queueRunning = false;
+  }
+}
+
 export async function handleWhatsappApi({ method, path, headers, json, env, db }) {
   const caller = await verifyWhatsappCaller(headers, env);
   if (!caller.ok) {
@@ -147,6 +211,7 @@ export async function handleWhatsappApi({ method, path, headers, json, env, db }
     }
 
     const state = stateRes.data?.stateInstance || "unknown";
+    const queueSuffix = pendingQueue.length > 0 ? ` · בתור לשליחה: ${pendingQueue.length}` : "";
     return {
       status: 200,
       body: {
@@ -156,10 +221,12 @@ export async function handleWhatsappApi({ method, path, headers, json, env, db }
         state,
         message:
           state === "authorized"
-            ? "מחובר ל-Green-API ומוכן לשליחה אוטומטית"
-            : state === "notAuthorized"
-              ? "החשבון ב-Green-API ממתין לסריקת ברקוד QR מהוואטסאפ של המשרד"
-              : `סטטוס Green-API: ${state}`,
+            ? `מחובר ל-Green-API (מצב שליחה בטוח נגד חסימות פעיל)${queueSuffix}`
+            : state === "blocked"
+              ? "המספר חסום כרגע בוואטסאפ — המתן לשחרור הבדיקה לפני חיבור מחדש"
+              : state === "notAuthorized"
+                ? "החשבון ב-Green-API ממתין לסריקת ברקוד QR"
+                : `סטטוס Green-API: ${state}`,
       },
     };
   }
@@ -196,25 +263,87 @@ export async function handleWhatsappApi({ method, path, headers, json, env, db }
         status: 400,
         body: {
           ok: false,
-          message: "מכשיר הוואטסאפ אינו מחובר ב-Green-API — היכנס לחשבון Green-API וסרוק QR",
+          message:
+            stateCheck.data.stateInstance === "blocked"
+              ? "המספר חסום כרגע בוואטסאפ — המתן לשחרור הבדיקה"
+              : "מכשיר הוואטסאפ אינו מחובר ב-Green-API — היכנס ל-Green-API וסרוק QR",
         },
       };
     }
 
     const activeCfg = stateCheck.ok && stateCheck.baseUrl ? { ...cfg, urls: [stateCheck.baseUrl] } : cfg;
-    const results = [];
-    let sentCount = 0;
-    let failedCount = 0;
 
-    for (let i = 0; i < recipients.length; i++) {
-      const r = recipients[i] || {};
+    // אם נשלח עובד בודד — שולח מיד ומחזיר תשובה; אם נשלחת קבוצה — מכניס לתור איטי ובטוח ברקע!
+    if (recipients.length === 1) {
+      const r = recipients[0] || {};
+      const digits = normalizePhoneDigits(r.phone);
+      const message = String(r.message || "").trim();
       const memberId = String(r.member_id || "").trim();
       const memberName = String(r.member_name || "").trim();
-      const message = String(r.message || "").trim();
-      const digits = normalizePhoneDigits(r.phone);
-      const taskIds = Array.isArray(r.task_ids)
-        ? r.task_ids.map((x) => String(x || "").trim()).filter(Boolean)
-        : [];
+      const taskIds = Array.isArray(r.task_ids) ? r.task_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
+
+      if (!digits || !message) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            sentCount: 0,
+            failedCount: 1,
+            results: [{ member_id: memberId, member_name: memberName, ok: false, error: "חסר טלפון תקין" }],
+          },
+        };
+      }
+
+      const sendRes = await callGreenApi(activeCfg, "POST", "sendMessage", {
+        chatId: `${digits}@c.us`,
+        message,
+        linkPreview: false,
+      });
+
+      if (sendRes.ok && sendRes.data?.idMessage) {
+        if (memberId && taskIds.length > 0 && db?.query) {
+          await db
+            .query(
+              `UPDATE public.dispatch_task_crew
+               SET whatsapp_sent_at = now()
+               WHERE crew_member_id::text = $1
+                 AND task_id::text = ANY($2::text[])`,
+              [memberId, taskIds],
+            )
+            .catch(() => {});
+        }
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            sentCount: 1,
+            failedCount: 0,
+            results: [{ member_id: memberId, member_name: memberName, ok: true }],
+          },
+        };
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          sentCount: 0,
+          failedCount: 1,
+          results: [{ member_id: memberId, member_name: memberName, ok: false, error: sendRes.error || "שליחה נכשלה" }],
+        },
+      };
+    }
+
+    const results = [];
+    let queuedCount = 0;
+    let failedCount = 0;
+
+    for (const r of recipients) {
+      const memberId = String(r?.member_id || "").trim();
+      const memberName = String(r?.member_name || "").trim();
+      const message = String(r?.message || "").trim();
+      const digits = normalizePhoneDigits(r?.phone);
+      const taskIds = Array.isArray(r?.task_ids) ? r.task_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
 
       if (!digits || !message) {
         failedCount++;
@@ -227,52 +356,21 @@ export async function handleWhatsappApi({ method, path, headers, json, env, db }
         continue;
       }
 
-      if (i > 0) {
-        await sleep(750);
-      }
+      pendingQueue.push({ memberId, memberName, digits, message, taskIds });
+      queuedCount++;
+      results.push({ member_id: memberId, member_name: memberName, ok: true });
+    }
 
-      const sendRes = await callGreenApi(activeCfg, "POST", "sendMessage", {
-        chatId: `${digits}@c.us`,
-        message,
-        linkPreview: false,
-      });
-
-      if (sendRes.ok && sendRes.data?.idMessage) {
-        sentCount++;
-        results.push({
-          member_id: memberId,
-          member_name: memberName,
-          ok: true,
-          id_message: sendRes.data.idMessage,
-        });
-
-        if (memberId && taskIds.length > 0 && db?.query) {
-          await db
-            .query(
-              `UPDATE public.dispatch_task_crew
-               SET whatsapp_sent_at = now()
-               WHERE crew_member_id::text = $1
-                 AND task_id::text = ANY($2::text[])`,
-              [memberId, taskIds],
-            )
-            .catch((err) => console.error("[whatsapp] failed updating whatsapp_sent_at:", err?.message));
-        }
-      } else {
-        failedCount++;
-        results.push({
-          member_id: memberId,
-          member_name: memberName,
-          ok: false,
-          error: sendRes.error || "שליחה נכשלה",
-        });
-      }
+    if (queuedCount > 0) {
+      void processWhatsappQueue(activeCfg, db);
     }
 
     return {
       status: 200,
       body: {
         ok: true,
-        sentCount,
+        queued: true,
+        sentCount: queuedCount,
         failedCount,
         results,
       },
