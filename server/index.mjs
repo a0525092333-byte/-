@@ -29,7 +29,8 @@ for (const envFile of [".env.local", ".env"]) {
 
 process.env.NEON_DATA_API_URL = process.env.NEON_DATA_API_URL || process.env.VITE_NEON_DATA_API_URL || "";
 
-for (const oid of [1082, 1083, 1114, 1184]) {
+// משאירים רק date (1082) ו-time (1083) כמחרוזות; timestamp/timestamptz חוזרים כ-Date תקני עבור מנוע הגיבוי
+for (const oid of [1082, 1083]) {
   pg.types.setTypeParser(oid, (val) => val);
 }
 
@@ -38,9 +39,42 @@ const pool = new pg.Pool({
   ssl: { rejectUnauthorized: false },
 });
 
+function normalizeBackupRow(table, row) {
+  const r = { ...row };
+  if (table === "events") {
+    if (r.total_amount == null) r.total_amount = 0;
+    if (!r.event_type) r.event_type = "אחר";
+    if (!["ממתין לסגירה", "נסגר", "ממתין לתשלום", "שולם"].includes(r.status)) r.status = "ממתין לסגירה";
+  } else if (table === "crew_members") {
+    if (r.role_title == null) r.role_title = "";
+    if (!Array.isArray(r.crew_roles)) r.crew_roles = [];
+    if (r.is_active == null) r.is_active = true;
+  } else if (table === "company_settings") {
+    if (!Array.isArray(r.default_terms)) r.default_terms = [];
+    if (r.quote_number_prefix == null) r.quote_number_prefix = "";
+    if (r.default_vat_rate == null) r.default_vat_rate = 18;
+  } else if (table === "quotes") {
+    if (!Array.isArray(r.terms)) r.terms = [];
+    if (r.discount_value == null) r.discount_value = 0;
+    if (r.vat_rate == null) r.vat_rate = 18;
+    if (!r.currency) r.currency = "ILS";
+  } else if (table === "profiles") {
+    if (!r.full_name) r.full_name = r.email || "משתמש";
+  }
+  return r;
+}
+
 const db = {
   async query(text, params = []) {
     const res = await pool.query(text, params);
+    const snapMatch =
+      params.length === 0 && typeof text === "string"
+        ? text.match(/^SELECT "[^"]+".*FROM public\."([a-z_]+)"$/)
+        : null;
+    if (snapMatch) {
+      const tbl = snapMatch[1];
+      return res.rows.map((row) => normalizeBackupRow(tbl, row));
+    }
     return res.rows;
   },
   async transaction(statements) {
