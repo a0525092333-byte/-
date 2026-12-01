@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { addMonths, format, subMonths } from "date-fns";
-import { ChevronLeft, ChevronRight, Clock, MapPin, Plus, Printer, Trash2, Users } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock, MapPin, Plus, Printer, Star, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useCrewMembers, useEventDayCrew, useEventDays, useEvents, useMeetings, useProfiles, useShifts } from "@/hooks/use-data";
@@ -13,7 +13,7 @@ import { calendarContent } from "@/content/calendar";
 import { isFullScope } from "@/lib/scope";
 import { calendarScopeForRole } from "@/lib/calendar-scope";
 import { getHebrewDate, getHebrewMonthLabel, getHolidays, type HolidayCategory } from "@/lib/hebrew-calendar";
-import { ErrorState, PageHeader, PageSkeleton, StatusPill } from "@/components/shared";
+import { ErrorState, NoAccess, PageHeader, PageSkeleton, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, Sheet } from "@/components/ui/overlay";
 import { Field, Select, Switch, Textarea } from "@/components/ui/controls";
@@ -51,7 +51,10 @@ const HOLIDAY_LABEL: Record<HolidayCategory, string> = {
   rosh_chodesh: "ראש חודש",
 };
 
-type CalItem = MonthGridItem;
+type CalItem = MonthGridItem & {
+  isMyAssignment?: boolean;
+  myTaskSummary?: string | null;
+};
 
 function enumerateRange(start: string, end: string | null | undefined, cap = 60): string[] {
   if (!start) return [];
@@ -73,27 +76,41 @@ function enumerateRange(start: string, end: string | null | undefined, cap = 60)
 }
 
 function CalendarPage() {
-  const { user, profile, can, isAdmin } = useSession();
+  const { user, profile, can, isAdmin, isSuperAdmin } = useSession();
   const { new: newParam } = Route.useSearch();
-  const fullScope = isFullScope(profile, isAdmin);
-  const canEditCalendar = can("calendar", "edit");
-  const scope = isAdmin ? "all" : calendarScopeForRole(profile?.role);
-  const needsAssignments = scope === "assigned";
   const navigate = useNavigate();
 
-  const eventsQ = useEvents(can("calendar") || can("clients") || scope === "all" || scope === "assigned" || scope === "own");
-  const meetingsQ = useMeetings(can("calendar"));
-  const profilesQ = useProfiles(can("finance") || can("clients"));
-  const clientsQ = useClients(can("clients") || can("calendar") || can("finance") || can("crew") || can("equipment"));
-  const eventDaysQ = useEventDays(undefined, can("calendar") || can("clients") || scope === "all" || scope === "assigned" || scope === "own");
-  const crewQ = useCrewMembers(needsAssignments);
-  const shiftsQ = useShifts(needsAssignments);
-  const eventDayCrewQ = useEventDayCrew(needsAssignments);
+  const canViewCalendar = isSuperAdmin || can("calendar", "view");
+  const canEditCalendar = isSuperAdmin || can("calendar", "edit");
+  const fullScope = isFullScope(profile, isSuperAdmin);
+  const hasDeptFullAccess = Boolean(profile?.full_calendar_access) || can("office", "edit");
+  const scope = isSuperAdmin ? "all" : calendarScopeForRole(profile?.role, hasDeptFullAccess);
 
-  // משיכה ישירה מלוח התפעול והשיבוץ עבור יומן אישי של עובד שטח (זהה ל"המשמרות שלי")
+  const isFieldOrDeptViewer =
+    Boolean(profile?.full_calendar_access) ||
+    profile?.role === "crew" ||
+    profile?.role === "warehouse";
+  const trackMyAssignments = canViewCalendar && (scope === "assigned" || isFieldOrDeptViewer);
+
+  const canOpenManagementEvent =
+    isSuperAdmin ||
+    can("clients", "view") ||
+    can("quotes", "view") ||
+    can("finance", "view") ||
+    canEditCalendar;
+
+  const eventsQ = useEvents(canViewCalendar);
+  const meetingsQ = useMeetings(canViewCalendar);
+  const profilesQ = useProfiles(canViewCalendar && (can("finance") || can("clients") || isSuperAdmin));
+  const clientsQ = useClients(canViewCalendar && (can("clients") || scope === "all"));
+  const eventDaysQ = useEventDays(undefined, canViewCalendar);
+  const crewQ = useCrewMembers(trackMyAssignments);
+  const shiftsQ = useShifts(trackMyAssignments);
+  const eventDayCrewQ = useEventDayCrew(trackMyAssignments);
+
   const dispatchTasksQ = useQuery({
-    queryKey: ["calendar_dispatch_tasks", user?.id],
-    enabled: needsAssignments && Boolean(user?.id),
+    queryKey: ["calendar_dispatch_tasks", user?.id, scope],
+    enabled: trackMyAssignments && Boolean(user?.id),
     queryFn: async () => {
       const { data, error } = await db
         .from<DispatchTask[]>("dispatch_tasks")
@@ -106,8 +123,8 @@ function CalendarPage() {
   });
 
   const dispatchCrewQ = useQuery({
-    queryKey: ["calendar_dispatch_task_crew", user?.id],
-    enabled: needsAssignments && Boolean(user?.id),
+    queryKey: ["calendar_dispatch_task_crew", user?.id, scope],
+    enabled: trackMyAssignments && Boolean(user?.id),
     queryFn: async () => {
       const { data, error } = await db.from<DispatchTaskCrew[]>("dispatch_task_crew").select("*");
       if (error) return [];
@@ -116,18 +133,26 @@ function CalendarPage() {
   });
 
   const accountingAccess = useAccountingAccess();
-  const accountingQ = useAccountingSummaries((eventsQ.data ?? []).map((event) => event.id), accountingAccess.canView, accountingAccess.userId);
+  const accountingQ = useAccountingSummaries(
+    (eventsQ.data ?? []).map((event) => event.id),
+    canViewCalendar && accountingAccess.canView,
+    accountingAccess.userId,
+  );
   const accountingByEvent = new Map<string, string>();
   if (accountingAccess.canView && accountingQ.isSuccess) {
     for (const row of accountingQ.data ?? []) {
       if (!accountingByEvent.has(row.event_id)) {
-        accountingByEvent.set(row.event_id, accountingSummaryText((accountingQ.data ?? []).filter((item) => item.event_id === row.event_id)));
+        accountingByEvent.set(
+          row.event_id,
+          accountingSummaryText((accountingQ.data ?? []).filter((item) => item.event_id === row.event_id)),
+        );
       }
     }
   }
 
   const [cursor, setCursor] = useState(new Date());
   const [repFilter, setRepFilter] = useState("all");
+  const [assignmentFilter, setAssignmentFilter] = useState<"all" | "mine">("all");
   const [daySheet, setDaySheet] = useState<Date | null>(null);
   const [meetingOpen, setMeetingOpen] = useState(false);
   const [meetingDate, setMeetingDate] = useState(todayISO());
@@ -149,17 +174,17 @@ function CalendarPage() {
   });
 
   useEffect(() => {
-    if (newParam === "meeting") {
+    if (newParam === "meeting" && canEditCalendar) {
       setMeetingDate(todayISO());
       setMeetingOpen(true);
     }
-  }, [newParam]);
+  }, [newParam, canEditCalendar]);
 
   useEffect(() => {
     try {
       localStorage.setItem("calendar.showHebrewDate", showHebrewDate ? "1" : "0");
     } catch {
-      /* storage may be unavailable */
+      /* ignore */
     }
   }, [showHebrewDate]);
 
@@ -167,7 +192,7 @@ function CalendarPage() {
     try {
       localStorage.setItem("calendar.showHolidays", showHolidays ? "1" : "0");
     } catch {
-      /* storage may be unavailable */
+      /* ignore */
     }
   }, [showHolidays]);
 
@@ -196,20 +221,58 @@ function CalendarPage() {
     );
   }, [crewQ.data, user?.id, profile?.email, profile?.full_name]);
 
-  const assignedEventIds = useMemo(() => {
-    const ids = new Set<string>();
+  const { assignedEventIds, mySummaryByEventDay, mySummaryByEvent } = useMemo(() => {
+    const evIds = new Set<string>();
+    const byEvDay = new Map<string, string[]>();
+    const byEv = new Map<string, string[]>();
+
     const taskMap = new Map((dispatchTasksQ.data ?? []).map((t) => [t.id, t]));
     for (const row of dispatchCrewQ.data ?? []) {
       if (!myCrewIds.has(row.crew_member_id)) continue;
       const t = taskMap.get(row.task_id);
-      if (t?.event_id) ids.add(t.event_id);
-      if (t?.rollover_to_event_id) ids.add(t.rollover_to_event_id);
+      if (!t) continue;
+      const typeLabel = TASK_TYPE_META[t.task_type]?.label ?? "משמרת";
+      const hm = timeShort(t.warehouse_time || t.start_time);
+      const roles = row.task_roles?.length ? ` (${row.task_roles.join(" · ")})` : "";
+      const summary = `${typeLabel}${hm ? ` ${hm}` : ""}${roles}`;
+
+      if (t.event_id) {
+        evIds.add(t.event_id);
+        const dayKeyStr = `${t.event_id}:${t.task_date}`;
+        byEvDay.set(dayKeyStr, [...(byEvDay.get(dayKeyStr) ?? []), summary]);
+        byEv.set(t.event_id, [...(byEv.get(t.event_id) ?? []), `${dateShort(t.task_date).slice(0, 5)} ${summary}`]);
+      }
+      if (t.rollover_to_event_id) {
+        evIds.add(t.rollover_to_event_id);
+      }
     }
+
     for (const s of shiftsQ.data ?? []) {
-      if (myCrewIds.has(s.crew_member_id) && s.event_id) ids.add(s.event_id);
+      if (!myCrewIds.has(s.crew_member_id) || !s.event_id) continue;
+      evIds.add(s.event_id);
+      const dKey = String(s.starts_at ?? "").slice(0, 10);
+      const label = s.role_title || "משובץ";
+      if (dKey) {
+        const dayKeyStr = `${s.event_id}:${dKey}`;
+        if (!byEvDay.has(dayKeyStr)) byEvDay.set(dayKeyStr, [label]);
+      }
+      if (!byEv.has(s.event_id)) byEv.set(s.event_id, [label]);
     }
-    return ids;
-  }, [dispatchTasksQ.data, dispatchCrewQ.data, shiftsQ.data, myCrewIds]);
+
+    const dayIdToEvent = new Map((eventDaysQ.data ?? []).map((d) => [d.id, d]));
+    for (const dc of eventDayCrewQ.data ?? []) {
+      if (!myCrewIds.has(dc.crew_member_id)) continue;
+      const ed = dayIdToEvent.get(dc.event_day_id);
+      if (!ed) continue;
+      evIds.add(ed.event_id);
+      const dayKeyStr = `${ed.event_id}:${ed.day_date}`;
+      const label = dc.role_text || "משובץ";
+      if (!byEvDay.has(dayKeyStr)) byEvDay.set(dayKeyStr, [label]);
+      if (!byEv.has(ed.event_id)) byEv.set(ed.event_id, [label]);
+    }
+
+    return { assignedEventIds: evIds, mySummaryByEventDay: byEvDay, mySummaryByEvent: byEv };
+  }, [dispatchTasksQ.data, dispatchCrewQ.data, shiftsQ.data, eventDaysQ.data, eventDayCrewQ.data, myCrewIds]);
 
   const daySpanByEvent = useMemo(() => {
     const map = new Map<string, { min: string; max: string }>();
@@ -224,21 +287,17 @@ function CalendarPage() {
     return map;
   }, [eventDaysQ.data]);
 
-  const loading =
-    eventsQ.isLoading ||
-    meetingsQ.isLoading ||
-    (needsAssignments && (crewQ.isLoading || dispatchTasksQ.isLoading || dispatchCrewQ.isLoading));
-  const error = eventsQ.error || meetingsQ.error;
+  const showDeptAssignmentControls = scope === "all" && (isFieldOrDeptViewer || assignedEventIds.size > 0);
+  const effectivePersonalOnly = scope === "assigned" || (showDeptAssignmentControls && assignmentFilter === "mine");
 
   const items = useMemo<CalItem[]>(() => {
     const meetings = (meetingsQ.data ?? []).filter((m) => {
-      if (scope === "assigned") return m.user_id === user?.id;
+      if (effectivePersonalOnly) return m.user_id === user?.id;
       if (repFilter !== "all") return m.user_id === repFilter;
       return true;
     });
 
-    // מצב עובד שטח: מציג בלוח השנה אך ורק משימות וימים שהעובד שובץ אליהם בלוח התפעול
-    if (scope === "assigned") {
+    if (effectivePersonalOnly) {
       const crewByTask = new Map<string, DispatchTaskCrew[]>();
       for (const row of dispatchCrewQ.data ?? []) {
         const list = crewByTask.get(row.task_id) ?? [];
@@ -275,13 +334,15 @@ function CalendarPage() {
         personalItems.push({
           id: `dispatch-cal:${task.id}`,
           kind: "event" as const,
-          title: `${typeLabel} · ${baseTitle}`,
+          title: `★ ${typeLabel} · ${baseTitle}`,
           date: task.task_date,
           time: task.warehouse_time || task.start_time || null,
           status: ev?.status ?? "נסגר",
           eventId: task.event_id ?? undefined,
           location: locParts.join(" · ") || null,
           clientName: null,
+          isMyAssignment: true,
+          myTaskSummary: `${typeLabel}${mine.task_roles?.length ? ` · ${mine.task_roles.join(" · ")}` : ""}`,
         });
       }
 
@@ -295,13 +356,15 @@ function CalendarPage() {
         personalItems.push({
           id: `shift-cal:${s.id}`,
           kind: "event" as const,
-          title: `${s.role_title ? `${s.role_title} · ` : ""}${ev.title}`,
+          title: `★ ${s.role_title ? `${s.role_title} · ` : ""}${ev.title}`,
           date: dKey,
           time: timeShort(s.starts_at),
           status: ev.status,
           eventId: ev.id,
           location: ev.venue,
           clientName: null,
+          isMyAssignment: true,
+          myTaskSummary: s.role_title || "משובץ לאירוע",
         });
       }
 
@@ -321,10 +384,8 @@ function CalendarPage() {
       return list.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
     }
 
-    // מצב משרד / מנהלים / מכירות
     const events = (eventsQ.data ?? []).filter((e) => {
       if (repFilter !== "all") return e.sales_rep_id === repFilter;
-      if (scope === "own") return Boolean(user?.id && e.sales_rep_id === user.id);
       return true;
     });
 
@@ -333,24 +394,40 @@ function CalendarPage() {
       const start = e.start_date ?? span?.min ?? e.event_date;
       const end = e.end_date && e.end_date >= start ? e.end_date : span ? span.max : start;
       const clientName = e.client_id ? clientById.get(e.client_id) ?? null : null;
-      return enumerateRange(start, end).map((date) => ({
-        id: `${e.id}:${date}`,
-        kind: "event" as const,
-        title: e.title,
-        date,
-        time: e.start_time,
-        status: e.status,
-        eventId: e.id,
-        location: e.venue,
-        clientName,
-        accountingSummary: accountingAccess.canView
-          ? accountingQ.isError
-            ? accountingCopy.unavailable
-            : !accountingQ.isSuccess
-              ? accountingCopy.loading
-              : accountingByEvent.get(e.id) ?? accountingCopy.empty
-          : undefined,
-      }));
+      const isMyEv = assignedEventIds.has(e.id);
+
+      return enumerateRange(start, end).map((date) => {
+        const dayTasks = mySummaryByEventDay.get(`${e.id}:${date}`);
+        const overallTasks = mySummaryByEvent.get(e.id);
+        const isMyDayOrEvent = Boolean(dayTasks?.length) || isMyEv;
+        const summaryText = dayTasks?.join(" | ") || overallTasks?.join(" | ") || null;
+
+        const gridTitle =
+          showDeptAssignmentControls && isMyDayOrEvent
+            ? `★ משובץ · ${e.title}`
+            : e.title;
+
+        return {
+          id: `${e.id}:${date}`,
+          kind: "event" as const,
+          title: gridTitle,
+          date,
+          time: e.start_time,
+          status: e.status,
+          eventId: e.id,
+          location: e.venue,
+          clientName,
+          isMyAssignment: isMyDayOrEvent,
+          myTaskSummary: summaryText,
+          accountingSummary: accountingAccess.canView
+            ? accountingQ.isError
+              ? accountingCopy.unavailable
+              : !accountingQ.isSuccess
+                ? accountingCopy.loading
+                : accountingByEvent.get(e.id) ?? accountingCopy.empty
+            : undefined,
+        };
+      });
     });
 
     const list: CalItem[] = [
@@ -368,13 +445,17 @@ function CalendarPage() {
     ];
     return list.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
   }, [
-    scope,
+    effectivePersonalOnly,
+    showDeptAssignmentControls,
     eventsQ.data,
     meetingsQ.data,
     dispatchTasksQ.data,
     dispatchCrewQ.data,
     shiftsQ.data,
     myCrewIds,
+    assignedEventIds,
+    mySummaryByEventDay,
+    mySummaryByEvent,
     eventsById,
     repFilter,
     clientById,
@@ -395,6 +476,29 @@ function CalendarPage() {
     }
     return map;
   }, [items]);
+
+  const monthPrefix = format(cursor, "yyyy-MM");
+  const myMonthCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const t of dispatchTasksQ.data ?? []) {
+      if (!t.task_date.startsWith(monthPrefix)) continue;
+      const hasMe = (dispatchCrewQ.data ?? []).some((c) => c.task_id === t.id && myCrewIds.has(c.crew_member_id));
+      if (hasMe) seen.add(`${t.event_id ?? t.id}:${t.task_date}`);
+    }
+    for (const s of shiftsQ.data ?? []) {
+      const d = String(s.starts_at ?? "").slice(0, 10);
+      if (d.startsWith(monthPrefix) && myCrewIds.has(s.crew_member_id)) seen.add(`${s.event_id}:${d}`);
+    }
+    return seen.size;
+  }, [dispatchTasksQ.data, dispatchCrewQ.data, shiftsQ.data, myCrewIds, monthPrefix]);
+
+  if (!canViewCalendar) return <NoAccess moduleLabel="היומן" />;
+
+  const loading =
+    eventsQ.isLoading ||
+    meetingsQ.isLoading ||
+    (scope === "assigned" && (crewQ.isLoading || dispatchTasksQ.isLoading || dispatchCrewQ.isLoading));
+  const error = eventsQ.error || meetingsQ.error;
 
   const reps = (profilesQ.data ?? []).filter((p) => p.role === "sales" || p.role === "admin");
 
@@ -427,6 +531,14 @@ function CalendarPage() {
     setEventOpen(true);
   }
 
+  function handleNavigateEvent(eventId: string) {
+    if (canOpenManagementEvent) {
+      navigate({ to: "/events/$id", params: { id: eventId } });
+    } else {
+      navigate({ to: "/events/$id/crew-sheet", params: { id: eventId } });
+    }
+  }
+
   return (
     <div>
       <PageHeader
@@ -434,14 +546,14 @@ function CalendarPage() {
         description={
           scope === "assigned"
             ? "המשמרות והאירועים ששובצת אליהם בלוח התפעול"
-            : !isAdmin && profile?.role === "sales"
-              ? calendarContent.descriptionSales
+            : showDeptAssignmentControls
+              ? "תצוגת כלל האירועים לחלוקת ציוד ומלאי — האירועים שבהם אתה משובץ בפועל מסומנים ב-★"
               : calendarContent.descriptionAll
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <QuoteImportButton />
-            {can("calendar", "edit") ? (
+            {can("quotes", "edit") ? <QuoteImportButton /> : null}
+            {canEditCalendar ? (
               <Button size="sm" onClick={() => openMeeting()}>
                 <Plus className="size-4" />
                 {calendarContent.newMeeting}
@@ -450,6 +562,45 @@ function CalendarPage() {
           </div>
         }
       />
+
+      {showDeptAssignmentControls ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2">
+          <div className="inline-flex rounded-lg border border-border bg-background p-0.5 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setAssignmentFilter("all")}
+              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+                assignmentFilter === "all"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              כל אירועי החברה והמחסן
+            </button>
+            <button
+              type="button"
+              onClick={() => setAssignmentFilter("mine")}
+              className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+                assignmentFilter === "mine"
+                  ? "bg-amber-500 text-amber-950"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Star className="size-3.5 fill-current" />
+              רק השיבוצים שלי בשטח ({myMonthCount})
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-950">
+              ★ משובץ · אירוע שאתה משובץ אליו בפועל
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
+              ללא ★ · אירוע מחסן כללי (לחלוקת ציוד)
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-1.5">
@@ -481,7 +632,7 @@ function CalendarPage() {
           </label>
         </div>
 
-        {can("finance") || can("clients") ? (
+        {(can("finance") || can("clients") || isSuperAdmin) && reps.length > 0 ? (
           <div className="flex items-center gap-1.5">
             <Users className="size-4 text-muted-foreground" aria-hidden="true" />
             <Select
@@ -521,7 +672,7 @@ function CalendarPage() {
         month={cursor}
         items={items}
         onDayClick={setDaySheet}
-        onEventClick={(id) => navigate({ to: "/events/$id", params: { id } })}
+        onEventClick={handleNavigateEvent}
         onAccountingClick={(id) => navigate({ to: "/events/$id/accounting", params: { id } })}
         labels={{
           weekdays: calendarContent.weekdays,
@@ -549,7 +700,7 @@ function CalendarPage() {
         footer={
           daySheet ? (
             <div className="flex flex-col gap-2">
-              {can("calendar", "edit") ? (
+              {canEditCalendar ? (
                 <Button type="button" className="w-full" onClick={() => openMeeting(format(daySheet, "yyyy-MM-dd"))}>
                   <Plus className="size-4" />
                   {calendarContent.addMeetingOnDay}
@@ -588,17 +739,20 @@ function CalendarPage() {
           <DayAgenda
             items={byDate.get(format(daySheet, "yyyy-MM-dd")) ?? []}
             restrictedStatusColors={!canEditCalendar}
+            showAssignmentBadges={showDeptAssignmentControls}
+            canOpenManagementEvent={canOpenManagementEvent}
             canCreateQuote={can("quotes", "edit")}
-            canViewReport={(eventId) => {
-              if (isAdmin) return true;
-              if (profile?.role === "warehouse") return true;
-              if (profile?.role === "sales") return true;
-              if (profile?.role === "crew") return assignedEventIds.has(eventId);
-              return false;
-            }}
+            canViewReport={(eventId) =>
+              isSuperAdmin ||
+              hasDeptFullAccess ||
+              can("office", "view") ||
+              can("clients", "view") ||
+              can("quotes", "view") ||
+              assignedEventIds.has(eventId)
+            }
             onEvent={(id) => {
               setDaySheet(null);
-              navigate({ to: "/events/$id", params: { id } });
+              handleNavigateEvent(id);
             }}
             onDeleteMeeting={async (id) => {
               const { error } = await db.from("meetings").delete().eq("id", id);
@@ -647,6 +801,8 @@ function CalendarPage() {
 function DayAgenda({
   items,
   restrictedStatusColors = false,
+  showAssignmentBadges = false,
+  canOpenManagementEvent,
   canCreateQuote,
   canViewReport,
   onEvent,
@@ -654,6 +810,8 @@ function DayAgenda({
 }: {
   items: CalItem[];
   restrictedStatusColors?: boolean;
+  showAssignmentBadges?: boolean;
+  canOpenManagementEvent: boolean;
   canCreateQuote: boolean;
   canViewReport: (eventId: string) => boolean;
   onEvent: (id: string) => void;
@@ -664,82 +822,119 @@ function DayAgenda({
   }
   return (
     <ul className="space-y-2">
-      {items.map((item) => (
-        <li key={`${item.kind}-${item.id}`} className={`rounded-xl border p-3 ${item.kind === "event" ? EVENT_STATUS_CARD[restrictedStatusColors ? (item.status === "נסגר" ? "נסגר" : "ממתין לסגירה") : item.status] ?? "border-border bg-card" : "border-border bg-card"}`}>
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              {item.kind === "event" ? (
-                <>
-                  <p className="truncate text-sm font-semibold text-foreground">{item.title}</p>
-                  {item.clientName && !sameDisplayName(item.title, item.clientName) ? (
-                    <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.clientName}</p>
-                  ) : null}
-                  {item.location ? (
-                    <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.location}</p>
-                  ) : null}
-                  {item.accountingSummary && item.eventId ? (
-                    <Link to="/events/$id/accounting" params={{ id: item.eventId }} className="mt-1 block min-h-11 max-w-full break-words py-2 text-xs font-medium underline underline-offset-2">
-                      {item.accountingSummary}
-                    </Link>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <p className="text-sm font-semibold text-foreground">{item.title}</p>
-                  <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="size-3" />
-                      {item.time ? timeShort(item.time) : calendarContent.allDay}
-                    </span>
-                    {item.location ? (
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin className="size-3" />
-                        {item.location}
-                      </span>
-                    ) : null}
-                  </p>
-                </>
-              )}
-            </div>
-            {restrictedStatusColors ? (
-              <span className="text-xs font-medium text-foreground">{formatStatusLabel(item.status)}</span>
-            ) : (
-              <StatusPill status={item.status} />
-            )}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            {item.kind === "event" && item.eventId ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => onEvent(item.eventId!)}>
-                  {calendarContent.openEvent}
-                </Button>
-                <EventQuoteButton eventId={item.eventId} canCreate={canCreateQuote} />
-                {canViewReport(item.eventId) ? (
-                  <Button asChild type="button" size="sm" variant="outline">
-                    <Link to="/events/$id/crew-sheet" params={{ id: item.eventId }}>
-                      <Printer className="size-4" />
-                      דוח אירוע
-                    </Link>
-                  </Button>
-                ) : null}
-                <EventAccountingButton eventId={item.eventId} />
+      {items.map((item) => {
+        const baseCardClass =
+          item.kind === "event"
+            ? EVENT_STATUS_CARD[
+                restrictedStatusColors ? (item.status === "נסגר" ? "נסגר" : "ממתין לסגירה") : item.status
+              ] ?? "border-border bg-card"
+            : "border-border bg-card";
+        const assignmentRing =
+          showAssignmentBadges && item.kind === "event"
+            ? item.isMyAssignment
+              ? "ring-2 ring-amber-500/80 shadow-xs"
+              : "opacity-90"
+            : "";
+
+        return (
+          <li key={`${item.kind}-${item.id}`} className={`rounded-xl border p-3 ${baseCardClass} ${assignmentRing}`}>
+            {showAssignmentBadges && item.kind === "event" ? (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                {item.isMyAssignment ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-200/90 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
+                    <Star className="size-3 fill-current" /> משובץ בפועל{item.myTaskSummary ? ` · ${item.myTaskSummary}` : ""}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-background/85 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                    אירוע מחסן / כללי (ללא שיבוץ אישי)
+                  </span>
+                )}
               </div>
             ) : null}
-            {item.kind === "meeting" ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                onClick={() => onDeleteMeeting(item.id)}
-              >
-                <Trash2 className="size-4" />
-                {calendarContent.deleteMeeting}
-              </Button>
-            ) : null}
-          </div>
-        </li>
-      ))}
+
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                {item.kind === "event" ? (
+                  <>
+                    <p className="truncate text-sm font-semibold text-foreground">
+                      {item.title.replace(/^★\s*משובץ\s*·\s*/, "")}
+                    </p>
+                    {item.clientName && !sameDisplayName(item.title, item.clientName) ? (
+                      <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.clientName}</p>
+                    ) : null}
+                    {item.location ? (
+                      <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.location}</p>
+                    ) : null}
+                    {item.accountingSummary && item.eventId ? (
+                      <Link
+                        to="/events/$id/accounting"
+                        params={{ id: item.eventId }}
+                        className="mt-1 block min-h-11 max-w-full break-words py-2 text-xs font-medium underline underline-offset-2"
+                      >
+                        {item.accountingSummary}
+                      </Link>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-semibold text-foreground">{item.title}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="size-3" />
+                        {item.time ? timeShort(item.time) : calendarContent.allDay}
+                      </span>
+                      {item.location ? (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="size-3" />
+                          {item.location}
+                        </span>
+                      ) : null}
+                    </p>
+                  </>
+                )}
+              </div>
+              {restrictedStatusColors ? (
+                <span className="text-xs font-medium text-foreground">{formatStatusLabel(item.status)}</span>
+              ) : (
+                <StatusPill status={item.status} />
+              )}
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              {item.kind === "event" && item.eventId ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {canOpenManagementEvent ? (
+                    <Button type="button" size="sm" variant="outline" onClick={() => onEvent(item.eventId!)}>
+                      {calendarContent.openEvent}
+                    </Button>
+                  ) : null}
+                  <EventQuoteButton eventId={item.eventId} canCreate={canCreateQuote} />
+                  {canViewReport(item.eventId) ? (
+                    <Button asChild type="button" size="sm" variant="outline">
+                      <Link to="/events/$id/crew-sheet" params={{ id: item.eventId }}>
+                        <Printer className="size-4" />
+                        דוח אירוע ומפרט ציוד
+                      </Link>
+                    </Button>
+                  ) : null}
+                  <EventAccountingButton eventId={item.eventId} />
+                </div>
+              ) : null}
+              {item.kind === "meeting" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => onDeleteMeeting(item.id)}
+                >
+                  <Trash2 className="size-4" />
+                  {calendarContent.deleteMeeting}
+                </Button>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
