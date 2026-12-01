@@ -3,23 +3,21 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { addMonths, format, subMonths } from "date-fns";
-import { ChevronLeft, ChevronRight, Clock, MapPin, Plus, Printer, Star, Trash2, Users } from "lucide-react";
-import { toast } from "sonner";
+import { BarChart3, ChevronLeft, ChevronRight, LayoutGrid, Plus, Printer, Star } from "lucide-react";
 import { useSession } from "@/hooks/use-session";
-import { useClients, useCrewMembers, useEventDayCrew, useEventDays, useEvents, useMeetings, useProfiles, useShifts } from "@/hooks/use-data";
+import { useClients, useCrewMembers, useEventDayCrew, useEventDays, useEvents, useProfiles, useShifts } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
-import { dateKey, dateLong, dateShort, monthLabel, sameDisplayName, timeShort, todayISO } from "@/lib/format";
+import { dateLong, dateShort, monthLabel, sameDisplayName, timeShort, todayISO } from "@/lib/format";
 import { calendarContent } from "@/content/calendar";
 import { isFullScope } from "@/lib/scope";
 import { calendarScopeForRole } from "@/lib/calendar-scope";
 import { getHebrewDate, getHebrewMonthLabel, getHolidays, type HolidayCategory } from "@/lib/hebrew-calendar";
-import { ErrorState, NoAccess, PageHeader, PageSkeleton, StatusPill } from "@/components/shared";
+import { ErrorState, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
-import { Dialog, Sheet } from "@/components/ui/overlay";
-import { Field, Select, Switch, Textarea } from "@/components/ui/controls";
-import { Input } from "@/components/ui/input";
+import { Sheet } from "@/components/ui/overlay";
+import { Switch } from "@/components/ui/controls";
 import { EVENT_STATUS_CARD, formatStatusLabel } from "@/lib/status-labels";
-import { calendarItemColor, MonthGrid, type MonthGridItem } from "@/components/calendar/month-grid";
+import { calendarItemColor, MonthGrid, type CalendarViewMode, type MonthGridItem } from "@/components/calendar/month-grid";
 import { EventForm } from "@/components/event-form";
 import { EventAccountingButton } from "@/components/events/event-accounting-button";
 import { accountingCopy } from "@/content/event-accounting";
@@ -27,12 +25,9 @@ import { accountingSummaryText, useAccountingAccess, useAccountingSummaries } fr
 import { EventQuoteButton } from "@/components/events/event-quotes";
 import { QuoteImportButton } from "@/components/quotes/quote-import-window";
 import { TASK_TYPE_META } from "@/components/office/office-window";
-import type { DispatchTask, DispatchTaskCrew, EventRow } from "@/lib/types";
+import type { DispatchTask, DispatchTaskCrew } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/calendar")({
-  validateSearch: (search: Record<string, unknown>) => ({
-    new: typeof search.new === "string" ? search.new : undefined,
-  }),
   component: CalendarPage,
 });
 
@@ -77,7 +72,6 @@ function enumerateRange(start: string, end: string | null | undefined, cap = 60)
 
 function CalendarPage() {
   const { user, profile, can, isAdmin, isSuperAdmin } = useSession();
-  const { new: newParam } = Route.useSearch();
   const navigate = useNavigate();
 
   const canViewCalendar = isSuperAdmin || can("calendar", "view");
@@ -100,7 +94,6 @@ function CalendarPage() {
     canEditCalendar;
 
   const eventsQ = useEvents(canViewCalendar);
-  const meetingsQ = useMeetings(canViewCalendar);
   const profilesQ = useProfiles(canViewCalendar && (can("finance") || can("clients") || isSuperAdmin));
   const clientsQ = useClients(canViewCalendar && (can("clients") || scope === "all"));
   const eventDaysQ = useEventDays(undefined, canViewCalendar);
@@ -151,11 +144,15 @@ function CalendarPage() {
   }
 
   const [cursor, setCursor] = useState(new Date());
-  const [repFilter, setRepFilter] = useState("all");
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(() => {
+    try {
+      return localStorage.getItem("calendar.viewMode") === "summary" ? "summary" : "detailed";
+    } catch {
+      return "detailed";
+    }
+  });
   const [assignmentFilter, setAssignmentFilter] = useState<"all" | "mine">("all");
   const [daySheet, setDaySheet] = useState<Date | null>(null);
-  const [meetingOpen, setMeetingOpen] = useState(false);
-  const [meetingDate, setMeetingDate] = useState(todayISO());
   const [eventOpen, setEventOpen] = useState(false);
   const [eventDate, setEventDate] = useState(todayISO());
   const [showHebrewDate, setShowHebrewDate] = useState(() => {
@@ -174,11 +171,12 @@ function CalendarPage() {
   });
 
   useEffect(() => {
-    if (newParam === "meeting" && canEditCalendar) {
-      setMeetingDate(todayISO());
-      setMeetingOpen(true);
+    try {
+      localStorage.setItem("calendar.viewMode", viewMode);
+    } catch {
+      /* ignore */
     }
-  }, [newParam, canEditCalendar]);
+  }, [viewMode]);
 
   useEffect(() => {
     try {
@@ -291,12 +289,6 @@ function CalendarPage() {
   const effectivePersonalOnly = scope === "assigned" || (showDeptAssignmentControls && assignmentFilter === "mine");
 
   const items = useMemo<CalItem[]>(() => {
-    const meetings = (meetingsQ.data ?? []).filter((m) => {
-      if (effectivePersonalOnly) return m.user_id === user?.id;
-      if (repFilter !== "all") return m.user_id === repFilter;
-      return true;
-    });
-
     if (effectivePersonalOnly) {
       const crewByTask = new Map<string, DispatchTaskCrew[]>();
       for (const row of dispatchCrewQ.data ?? []) {
@@ -368,28 +360,10 @@ function CalendarPage() {
         });
       }
 
-      const list: CalItem[] = [
-        ...personalItems,
-        ...meetings.map((m) => ({
-          id: m.id,
-          kind: "meeting" as const,
-          title: m.title,
-          date: dateKey(m.starts_at),
-          time: timeShort(m.starts_at),
-          status: m.kind,
-          eventId: m.event_id ?? undefined,
-          location: m.location,
-        })),
-      ];
-      return list.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
+      return personalItems.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
     }
 
-    const events = (eventsQ.data ?? []).filter((e) => {
-      if (repFilter !== "all") return e.sales_rep_id === repFilter;
-      return true;
-    });
-
-    const eventItems: CalItem[] = events.flatMap((e) => {
+    const eventItems: CalItem[] = (eventsQ.data ?? []).flatMap((e) => {
       const span = daySpanByEvent.get(e.id);
       const start = e.start_date ?? span?.min ?? e.event_date;
       const end = e.end_date && e.end_date >= start ? e.end_date : span ? span.max : start;
@@ -415,8 +389,8 @@ function CalendarPage() {
           time: e.start_time,
           status: e.status,
           eventId: e.id,
-          location: e.venue,
-          clientName,
+          location: showDeptAssignmentControls && isMyDayOrEvent ? `★ ${e.venue || "משובץ"}` : e.venue,
+          clientName: showDeptAssignmentControls && isMyDayOrEvent && clientName ? `★ ${clientName}` : clientName,
           isMyAssignment: isMyDayOrEvent,
           myTaskSummary: summaryText,
           accountingSummary: accountingAccess.canView
@@ -430,25 +404,11 @@ function CalendarPage() {
       });
     });
 
-    const list: CalItem[] = [
-      ...eventItems,
-      ...meetings.map((m) => ({
-        id: m.id,
-        kind: "meeting" as const,
-        title: m.title,
-        date: dateKey(m.starts_at),
-        time: timeShort(m.starts_at),
-        status: m.kind,
-        eventId: m.event_id ?? undefined,
-        location: m.location,
-      })),
-    ];
-    return list.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
+    return eventItems.sort((a, b) => `${a.date}${a.time ?? ""}`.localeCompare(`${b.date}${b.time ?? ""}`));
   }, [
     effectivePersonalOnly,
     showDeptAssignmentControls,
     eventsQ.data,
-    meetingsQ.data,
     dispatchTasksQ.data,
     dispatchCrewQ.data,
     shiftsQ.data,
@@ -457,10 +417,8 @@ function CalendarPage() {
     mySummaryByEventDay,
     mySummaryByEvent,
     eventsById,
-    repFilter,
     clientById,
     daySpanByEvent,
-    user?.id,
     accountingAccess.canView,
     accountingQ.data,
     accountingQ.isSuccess,
@@ -496,11 +454,8 @@ function CalendarPage() {
 
   const loading =
     eventsQ.isLoading ||
-    meetingsQ.isLoading ||
     (scope === "assigned" && (crewQ.isLoading || dispatchTasksQ.isLoading || dispatchCrewQ.isLoading));
-  const error = eventsQ.error || meetingsQ.error;
-
-  const reps = (profilesQ.data ?? []).filter((p) => p.role === "sales" || p.role === "admin");
+  const error = eventsQ.error;
 
   if (loading) return <PageSkeleton />;
   if (error) {
@@ -509,7 +464,6 @@ function CalendarPage() {
         message={(error as Error).message}
         onRetry={() => {
           eventsQ.refetch();
-          meetingsQ.refetch();
           dispatchTasksQ.refetch();
           dispatchCrewQ.refetch();
         }}
@@ -519,11 +473,6 @@ function CalendarPage() {
 
   function shift(direction: -1 | 1) {
     setCursor((c) => (direction === 1 ? addMonths(c, 1) : subMonths(c, 1)));
-  }
-
-  function openMeeting(date?: string) {
-    setMeetingDate(date ?? todayISO());
-    setMeetingOpen(true);
   }
 
   function openEvent(date?: string) {
@@ -539,138 +488,129 @@ function CalendarPage() {
     }
   }
 
+  const selectedDateKey = daySheet ? format(daySheet, "yyyy-MM-dd") : null;
+
   return (
-    <div>
-      <PageHeader
-        title={scope === "assigned" ? "היומן שלי" : calendarContent.title}
-        description={
-          scope === "assigned"
-            ? "המשמרות והאירועים ששובצת אליהם בלוח התפעול"
-            : showDeptAssignmentControls
-              ? "תצוגת כלל האירועים לחלוקת ציוד ומלאי — האירועים שבהם אתה משובץ בפועל מסומנים ב-★"
-              : calendarContent.descriptionAll
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {can("quotes", "edit") ? <QuoteImportButton /> : null}
-            {canEditCalendar ? (
-              <Button size="sm" onClick={() => openMeeting()}>
-                <Plus className="size-4" />
-                {calendarContent.newMeeting}
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-1.5 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h1 className="me-1 text-base font-extrabold text-foreground">
+            {scope === "assigned" ? "היומן שלי" : calendarContent.title}
+          </h1>
 
-      {showDeptAssignmentControls ? (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/40 px-3 py-2">
-          <div className="inline-flex rounded-lg border border-border bg-background p-0.5 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setAssignmentFilter("all")}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-                assignmentFilter === "all"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              כל אירועי החברה והמחסן
-            </button>
-            <button
-              type="button"
-              onClick={() => setAssignmentFilter("mine")}
-              className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-                assignmentFilter === "mine"
-                  ? "bg-amber-500 text-amber-950"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Star className="size-3.5 fill-current" />
-              רק השיבוצים שלי בשטח ({myMonthCount})
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-950">
-              ★ משובץ · אירוע שאתה משובץ אליו בפועל
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 font-medium text-muted-foreground">
-              ללא ★ · אירוע מחסן כללי (לחלוקת ציוד)
-            </span>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-1.5">
-          <Button type="button" variant="outline" size="icon" onClick={() => shift(-1)} aria-label={calendarContent.prevMonth}>
+          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => shift(-1)} aria-label={calendarContent.prevMonth}>
             <ChevronRight className="size-4" />
           </Button>
-          <Button type="button" variant="outline" size="sm" onClick={() => setCursor(new Date())}>
+          <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => setCursor(new Date())}>
             {calendarContent.today}
           </Button>
-          <Button type="button" variant="outline" size="icon" onClick={() => shift(1)} aria-label={calendarContent.nextMonth}>
+          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => shift(1)} aria-label={calendarContent.nextMonth}>
             <ChevronLeft className="size-4" />
           </Button>
-          <div className="ms-2">
-            <h2 className="text-lg font-semibold text-foreground">{monthLabel(cursor)}</h2>
+
+          <div className="ms-1 flex items-baseline gap-2">
+            <h2 className="text-sm font-bold text-foreground sm:text-base">{monthLabel(cursor)}</h2>
             {showHebrewDate ? (
-              <p className="text-xs text-muted-foreground">{getHebrewMonthLabel(cursor)}</p>
+              <span className="text-[11px] font-medium text-muted-foreground">{getHebrewMonthLabel(cursor)}</span>
             ) : null}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <Switch checked={showHebrewDate} onCheckedChange={setShowHebrewDate} label="הצגת תאריך עברי" />
-            תאריך עברי
-          </label>
-          <label className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <Switch checked={showHolidays} onCheckedChange={setShowHolidays} label="הצגת חגי ישראל" />
-            חגי ישראל
-          </label>
-        </div>
-
-        {(can("finance") || can("clients") || isSuperAdmin) && reps.length > 0 ? (
-          <div className="flex items-center gap-1.5">
-            <Users className="size-4 text-muted-foreground" aria-hidden="true" />
-            <Select
-              aria-label={calendarContent.repFilterLabel}
-              value={repFilter}
-              onChange={(e) => setRepFilter(e.target.value)}
-              className="h-11 w-44 text-xs"
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("detailed")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
+                viewMode === "detailed" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
             >
-              <option value="all">{calendarContent.allReps}</option>
-              {reps.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.full_name}
-                </option>
-              ))}
-            </Select>
+              <LayoutGrid className="size-3.5" />
+              תצוגה מפורטת
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("summary")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
+                viewMode === "summary" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <BarChart3 className="size-3.5" />
+              סיכום יומי (מספרים)
+            </button>
           </div>
-        ) : null}
+
+          {can("quotes", "edit") ? <QuoteImportButton /> : null}
+          {fullScope && can("clients", "edit") ? (
+            <Button type="button" size="sm" className="h-8 text-xs" onClick={() => openEvent()}>
+              <Plus className="size-3.5" /> אירוע חדש
+            </Button>
+          ) : null}
+        </div>
       </div>
 
-      <div className="mb-3 space-y-1.5">
-        <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(canEditCalendar
             ? calendarContent.colorLegend
             : calendarContent.colorLegend.filter((entry) => entry.status === "ממתין לסגירה" || entry.status === "נסגר")
           ).map((entry) => (
-            <span key={entry.label} className={cn("rounded-full border px-2.5 py-1 text-xs font-medium", calendarItemColor({ kind: "event", status: entry.status }))}>
+            <span
+              key={entry.label}
+              className={cn(
+                "rounded-full border px-2 py-0.5 text-[10.5px] font-semibold",
+                calendarItemColor({ kind: "event", status: entry.status }),
+              )}
+            >
               {entry.label}
             </span>
           ))}
+
+          {showDeptAssignmentControls ? (
+            <div className="ms-1 inline-flex rounded-lg border border-indigo-200 bg-indigo-50/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => setAssignmentFilter("all")}
+                className={cn(
+                  "rounded px-2 py-0.5 text-[11px] font-bold transition-colors",
+                  assignmentFilter === "all" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                כל אירועי החברה
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssignmentFilter("mine")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold transition-colors",
+                  assignmentFilter === "mine" ? "bg-amber-500 text-amber-950" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Star className="size-3 fill-current" /> רק השיבוצים שלי ({myMonthCount})
+              </button>
+            </div>
+          ) : null}
         </div>
-        <p className="text-xs text-muted-foreground" role="status">
-          {calendarContent.colorNote}
-        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Switch checked={showHebrewDate} onCheckedChange={setShowHebrewDate} label="הצגת תאריך עברי" />
+            תאריך עברי
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Switch checked={showHolidays} onCheckedChange={setShowHolidays} label="הצגת חגי ישראל" />
+            חגי ישראל
+          </label>
+        </div>
       </div>
 
       <MonthGrid
         month={cursor}
         items={items}
+        viewMode={viewMode}
+        selectedDateKey={selectedDateKey}
         onDayClick={setDaySheet}
         onEventClick={handleNavigateEvent}
         onAccountingClick={(id) => navigate({ to: "/events/$id/accounting", params: { id } })}
@@ -679,7 +619,6 @@ function CalendarPage() {
           more: calendarContent.more,
           allDay: calendarContent.allDay,
           event: calendarContent.event,
-          meeting: calendarContent.meeting,
         }}
         dayLabel={dateLong}
         ariaLabel={calendarContent.dayAria}
@@ -694,40 +633,29 @@ function CalendarPage() {
         title={daySheet ? dateLong(daySheet) : ""}
         description={
           daySheet
-            ? calendarContent.dayItemsLabel((byDate.get(format(daySheet, "yyyy-MM-dd")) ?? []).length)
+            ? `${(byDate.get(format(daySheet, "yyyy-MM-dd")) ?? []).length} אירועים ביום זה`
             : ""
         }
         footer={
-          daySheet ? (
-            <div className="flex flex-col gap-2">
-              {canEditCalendar ? (
-                <Button type="button" className="w-full" onClick={() => openMeeting(format(daySheet, "yyyy-MM-dd"))}>
-                  <Plus className="size-4" />
-                  {calendarContent.addMeetingOnDay}
-                </Button>
-              ) : null}
-              {fullScope && can("clients", "edit") ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  onClick={() => openEvent(format(daySheet, "yyyy-MM-dd"))}
-                >
-                  <Plus className="size-4" />
-                  {calendarContent.addEventOnDay}
-                </Button>
-              ) : null}
-            </div>
+          daySheet && fullScope && can("clients", "edit") ? (
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => openEvent(format(daySheet, "yyyy-MM-dd"))}
+            >
+              <Plus className="size-4" />
+              {calendarContent.addEventOnDay}
+            </Button>
           ) : null
         }
       >
         {daySheet ? (
-          <div className="mb-3 rounded-lg border border-border bg-muted/30 p-3">
-            <p className="text-sm font-semibold text-foreground">{getHebrewDate(daySheet).formatted}</p>
+          <div className="mb-3 rounded-lg border border-border bg-muted/30 px-3 py-2">
+            <p className="text-xs font-semibold text-foreground">{getHebrewDate(daySheet).formatted}</p>
             {getHolidays(daySheet).length ? (
-              <ul className="mt-1 space-y-0.5">
+              <ul className="mt-0.5 space-y-0.5">
                 {getHolidays(daySheet).map((holiday, index) => (
-                  <li key={`${holiday.name}-${index}`} className={`text-xs ${HOLIDAY_TEXT[holiday.category]}`}>
+                  <li key={`${holiday.name}-${index}`} className={`text-[11px] ${HOLIDAY_TEXT[holiday.category]}`}>
                     {holiday.name} <span className="text-muted-foreground">· {HOLIDAY_LABEL[holiday.category]}</span>
                   </li>
                 ))}
@@ -754,30 +682,9 @@ function CalendarPage() {
               setDaySheet(null);
               handleNavigateEvent(id);
             }}
-            onDeleteMeeting={async (id) => {
-              const { error } = await db.from("meetings").delete().eq("id", id);
-              if (error) {
-                toast.error(calendarContent.meetingDeleteError);
-                return;
-              }
-              toast.success(calendarContent.meetingDeleted);
-              meetingsQ.refetch();
-            }}
           />
         ) : null}
       </Sheet>
-
-      <MeetingDialog
-        open={meetingOpen}
-        onOpenChange={setMeetingOpen}
-        defaultDate={meetingDate}
-        events={eventsQ.data ?? []}
-        userId={user?.id}
-        onSaved={() => {
-          meetingsQ.refetch();
-          setMeetingOpen(false);
-        }}
-      />
 
       <EventForm
         open={eventOpen}
@@ -806,7 +713,6 @@ function DayAgenda({
   canCreateQuote,
   canViewReport,
   onEvent,
-  onDeleteMeeting,
 }: {
   items: CalItem[];
   restrictedStatusColors?: boolean;
@@ -815,22 +721,22 @@ function DayAgenda({
   canCreateQuote: boolean;
   canViewReport: (eventId: string) => boolean;
   onEvent: (id: string) => void;
-  onDeleteMeeting: (id: string) => void;
 }) {
   if (!items.length) {
-    return <p className="py-8 text-center text-sm text-muted-foreground">{calendarContent.noItemsInDay}</p>;
+    return <p className="py-8 text-center text-sm text-muted-foreground">אין אירועים ביום זה.</p>;
   }
   return (
     <ul className="space-y-2">
       {items.map((item) => {
+        const cleanTitle = item.title.replace(/^★\s*משובץ\s*·\s*/, "");
+        const cleanClient = item.clientName ? item.clientName.replace(/^★\s*/, "") : null;
+        const cleanLocation = item.location ? item.location.replace(/^★\s*/, "") : null;
         const baseCardClass =
-          item.kind === "event"
-            ? EVENT_STATUS_CARD[
-                restrictedStatusColors ? (item.status === "נסגר" ? "נסגר" : "ממתין לסגירה") : item.status
-              ] ?? "border-border bg-card"
-            : "border-border bg-card";
+          EVENT_STATUS_CARD[
+            restrictedStatusColors ? (item.status === "נסגר" ? "נסגר" : "ממתין לסגירה") : item.status
+          ] ?? "border-border bg-card";
         const assignmentRing =
-          showAssignmentBadges && item.kind === "event"
+          showAssignmentBadges
             ? item.isMyAssignment
               ? "ring-2 ring-amber-500/80 shadow-xs"
               : "opacity-90"
@@ -838,7 +744,7 @@ function DayAgenda({
 
         return (
           <li key={`${item.kind}-${item.id}`} className={`rounded-xl border p-3 ${baseCardClass} ${assignmentRing}`}>
-            {showAssignmentBadges && item.kind === "event" ? (
+            {showAssignmentBadges ? (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                 {item.isMyAssignment ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-amber-200/90 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
@@ -854,44 +760,22 @@ function DayAgenda({
 
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                {item.kind === "event" ? (
-                  <>
-                    <p className="truncate text-sm font-semibold text-foreground">
-                      {item.title.replace(/^★\s*משובץ\s*·\s*/, "")}
-                    </p>
-                    {item.clientName && !sameDisplayName(item.title, item.clientName) ? (
-                      <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.clientName}</p>
-                    ) : null}
-                    {item.location ? (
-                      <p className="mt-0.5 truncate text-xs text-current opacity-80">{item.location}</p>
-                    ) : null}
-                    {item.accountingSummary && item.eventId ? (
-                      <Link
-                        to="/events/$id/accounting"
-                        params={{ id: item.eventId }}
-                        className="mt-1 block min-h-11 max-w-full break-words py-2 text-xs font-medium underline underline-offset-2"
-                      >
-                        {item.accountingSummary}
-                      </Link>
-                    ) : null}
-                  </>
-                ) : (
-                  <>
-                    <p className="text-sm font-semibold text-foreground">{item.title}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="size-3" />
-                        {item.time ? timeShort(item.time) : calendarContent.allDay}
-                      </span>
-                      {item.location ? (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin className="size-3" />
-                          {item.location}
-                        </span>
-                      ) : null}
-                    </p>
-                  </>
-                )}
+                <p className="truncate text-sm font-semibold text-foreground">{cleanTitle}</p>
+                {cleanClient && !sameDisplayName(cleanTitle, cleanClient) ? (
+                  <p className="mt-0.5 truncate text-xs text-current opacity-80">{cleanClient}</p>
+                ) : null}
+                {cleanLocation ? (
+                  <p className="mt-0.5 truncate text-xs text-current opacity-80">{cleanLocation}</p>
+                ) : null}
+                {item.accountingSummary && item.eventId ? (
+                  <Link
+                    to="/events/$id/accounting"
+                    params={{ id: item.eventId }}
+                    className="mt-1 block max-w-full break-words py-1 text-xs font-medium underline underline-offset-2"
+                  >
+                    {item.accountingSummary}
+                  </Link>
+                ) : null}
               </div>
               {restrictedStatusColors ? (
                 <span className="text-xs font-medium text-foreground">{formatStatusLabel(item.status)}</span>
@@ -899,201 +783,29 @@ function DayAgenda({
                 <StatusPill status={item.status} />
               )}
             </div>
-            <div className="mt-2 flex items-center gap-2">
-              {item.kind === "event" && item.eventId ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  {canOpenManagementEvent ? (
-                    <Button type="button" size="sm" variant="outline" onClick={() => onEvent(item.eventId!)}>
-                      {calendarContent.openEvent}
-                    </Button>
-                  ) : null}
-                  <EventQuoteButton eventId={item.eventId} canCreate={canCreateQuote} />
-                  {canViewReport(item.eventId) ? (
-                    <Button asChild type="button" size="sm" variant="outline">
-                      <Link to="/events/$id/crew-sheet" params={{ id: item.eventId }}>
-                        <Printer className="size-4" />
-                        דוח אירוע ומפרט ציוד
-                      </Link>
-                    </Button>
-                  ) : null}
-                  <EventAccountingButton eventId={item.eventId} />
-                </div>
-              ) : null}
-              {item.kind === "meeting" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="text-destructive hover:text-destructive"
-                  onClick={() => onDeleteMeeting(item.id)}
-                >
-                  <Trash2 className="size-4" />
-                  {calendarContent.deleteMeeting}
-                </Button>
-              ) : null}
-            </div>
+            {item.eventId ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {canOpenManagementEvent ? (
+                  <Button type="button" size="sm" variant="outline" onClick={() => onEvent(item.eventId!)}>
+                    {calendarContent.openEvent}
+                  </Button>
+                ) : null}
+                <EventQuoteButton eventId={item.eventId} canCreate={canCreateQuote} />
+                {canViewReport(item.eventId) ? (
+                  <Button asChild type="button" size="sm" variant="outline">
+                    <Link to="/events/$id/crew-sheet" params={{ id: item.eventId }}>
+                      <Printer className="size-4" />
+                      דוח אירוע ומפרט ציוד
+                    </Link>
+                  </Button>
+                ) : null}
+                <EventAccountingButton eventId={item.eventId} />
+              </div>
+            ) : null}
           </li>
         );
       })}
     </ul>
-  );
-}
-
-function MeetingDialog({
-  open,
-  onOpenChange,
-  defaultDate,
-  events,
-  userId,
-  onSaved,
-}: {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  defaultDate: string;
-  events: EventRow[];
-  userId?: string;
-  onSaved: () => void;
-}) {
-  const [title, setTitle] = useState("");
-  const [date, setDate] = useState(defaultDate);
-  const [start, setStart] = useState("10:00");
-  const [end, setEnd] = useState("11:00");
-  const [kind, setKind] = useState<string>(calendarContent.meetingKinds[0]);
-  const [location, setLocation] = useState("");
-  const [eventId, setEventId] = useState("");
-  const [notes, setNotes] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const [lastDefault, setLastDefault] = useState(defaultDate);
-  if (open && defaultDate !== lastDefault) {
-    setLastDefault(defaultDate);
-    setDate(defaultDate);
-  }
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!title.trim()) {
-      setError(calendarContent.titleRequired);
-      return;
-    }
-    if (!date || !start) {
-      setError(calendarContent.dateRequired);
-      return;
-    }
-    if (!userId) {
-      setError(calendarContent.userRequired);
-      return;
-    }
-    setBusy(true);
-    const { error: dbError } = await db.from("meetings").insert({
-      title: title.trim(),
-      user_id: userId,
-      starts_at: new Date(`${date}T${start}:00`).toISOString(),
-      ends_at: end ? new Date(`${date}T${end}:00`).toISOString() : null,
-      location: location.trim() || null,
-      kind,
-      event_id: eventId || null,
-      notes: notes.trim() || null,
-      done: false,
-    });
-    setBusy(false);
-    if (dbError) {
-      setError(calendarContent.meetingSaveError);
-      return;
-    }
-    toast.success(calendarContent.meetingSaved);
-    setTitle("");
-    setLocation("");
-    setNotes("");
-    setEventId("");
-    onSaved();
-  }
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={calendarContent.meetingDialogTitle}
-      description={calendarContent.meetingDialogDescription}
-      footer={
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            {calendarContent.cancel}
-          </Button>
-          <Button type="submit" form="meeting-form" disabled={busy}>
-            {busy ? calendarContent.saving : calendarContent.save}
-          </Button>
-        </div>
-      }
-    >
-      <form id="meeting-form" onSubmit={save} className="space-y-4">
-        <Field label={calendarContent.titleLabel} htmlFor="meeting-title">
-          <Input
-            id="meeting-title"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={calendarContent.titlePlaceholder}
-            className="h-11"
-          />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label={calendarContent.dateLabel} htmlFor="meeting-date">
-            <Input id="meeting-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-11" />
-          </Field>
-          <Field label={calendarContent.typeLabel} htmlFor="meeting-kind">
-            <Select id="meeting-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
-              {calendarContent.meetingKinds.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label={calendarContent.startLabel} htmlFor="meeting-start">
-            <Input id="meeting-start" type="time" value={start} onChange={(e) => setStart(e.target.value)} className="h-11" />
-          </Field>
-          <Field label={calendarContent.endLabel} htmlFor="meeting-end">
-            <Input id="meeting-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} className="h-11" />
-          </Field>
-        </div>
-        <Field label={calendarContent.locationLabel} htmlFor="meeting-location">
-          <Input
-            id="meeting-location"
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            placeholder={calendarContent.locationPlaceholder}
-            className="h-11"
-          />
-        </Field>
-        <Field label={calendarContent.linkedEventLabel} htmlFor="meeting-event">
-          <Select id="meeting-event" value={eventId} onChange={(e) => setEventId(e.target.value)}>
-            <option value="">{calendarContent.noLinkedEvent}</option>
-            {events.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.title} · {dateShort(ev.event_date)}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label={calendarContent.notesLabel} htmlFor="meeting-notes">
-          <Textarea
-            id="meeting-notes"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder={calendarContent.notesPlaceholder}
-          />
-        </Field>
-        {error ? (
-          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
-          </p>
-        ) : null}
-      </form>
-    </Dialog>
   );
 }
 // END OF FILE - src/routes/_app.calendar.tsx
