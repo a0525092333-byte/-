@@ -137,6 +137,7 @@ export type CrewMember = {
   is_active: boolean;
   user_id: string | null;
   email: string | null;
+  no_smartphone?: boolean;
 };
 
 export type CrewDocType = "id_card" | "driver_license" | "height_license";
