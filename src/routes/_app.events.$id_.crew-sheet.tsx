@@ -1,20 +1,22 @@
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, Camera, PackagePlus, Paperclip, Printer, X } from "lucide-react";
+import { ArrowRight, Camera, PackagePlus, Paperclip, PhoneOff, Printer, Truck, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useCompanySettings } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
+import { subscribeDataChanged } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/overlay";
 import { ErrorState, LtrText, NoAccess, PageSkeleton } from "@/components/shared";
-import { dateLong, num, sameDisplayName, timeShort, weekdayShort } from "@/lib/format";
+import { dateLong, dateShort, num, sameDisplayName, timeShort, weekdayShort } from "@/lib/format";
 import {
   CHANGE_STATUS_META,
   CHANGE_TYPE_META,
   compressFieldPhoto,
   fetchEventReport,
+  type EventReport,
   type EventReportImage,
 } from "@/lib/event-report";
 import { EquipmentChangeDialog } from "@/components/office/office-window";
@@ -27,6 +29,50 @@ import { isMultiDayEvent } from "@/lib/events";
 import type { EventEquipmentChange, EventFieldPhoto } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/events/$id_/crew-sheet")({ component: EventReportPage });
+
+type DispatchReportCrewItem = {
+  member_id: string;
+  name: string;
+  phone?: string | null;
+  no_smartphone?: boolean;
+  role: string | null;
+  ride?: string | null;
+  personal_note?: string | null;
+};
+
+type DispatchReportTask = {
+  id: string;
+  task_date: string;
+  task_type: string;
+  task_type_label: string;
+  sub_location: string | null;
+  title_override: string | null;
+  warehouse_time: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  vehicles: string[];
+  equipment_notes: string | null;
+  ops_notes: string | null;
+  crew: DispatchReportCrewItem[];
+};
+
+type ExtendedEventReport = EventReport & {
+  images?: EventReportImage[];
+  dispatch_tasks?: DispatchReportTask[];
+  crew: Array<{
+    name: string;
+    role: string | null;
+    phone?: string | null;
+    no_smartphone?: boolean;
+  }>;
+};
+
+function isSectionHeaderItem(name: string, quantity: number): boolean {
+  if (quantity !== 0) return false;
+  const clean = String(name || "").trim();
+  if (!clean) return false;
+  return clean.endsWith(":") || /^(אולם|חדר|זירה|מתחם|איזור|אזור)\b/.test(clean);
+}
 
 function EventReportPage() {
   const { id } = Route.useParams();
@@ -48,10 +94,26 @@ function EventReportPage() {
         error.status = result.status;
         throw error;
       }
-      return result.report;
+      return result.report as ExtendedEventReport;
     },
     retry: 0,
   });
+
+  useEffect(() => {
+    return subscribeDataChanged((scopes) => {
+      if (
+        scopes.includes("all") ||
+        scopes.includes("office") ||
+        scopes.includes("events") ||
+        scopes.includes("quotes") ||
+        scopes.includes("crew")
+      ) {
+        void qc.invalidateQueries({ queryKey: ["event_report", id] });
+        void qc.invalidateQueries({ queryKey: ["event_equipment_changes", id] });
+        void qc.invalidateQueries({ queryKey: ["event_field_photos", id] });
+      }
+    });
+  }, [id, qc]);
 
   const specsQ = useEventTechnicalSpecs(id, Boolean(user?.id));
 
@@ -94,6 +156,7 @@ function EventReportPage() {
 
   const event = report.event;
   const days = report.days ?? [];
+  const dispatchTasks = report.dispatch_tasks ?? [];
   const sections = report.sections ?? [];
   const crew = report.crew ?? [];
   const images = report.images ?? [];
@@ -102,14 +165,14 @@ function EventReportPage() {
   const fieldPhotos = fieldPhotosQ.data ?? [];
   const settings = settingsQ.data;
   const canCreateQuote = can("quotes", "edit");
+  const canOpenEventCard = isSuperAdmin || can("clients", "view") || can("quotes", "view") || can("finance", "view");
   const canManageSpecs =
     isSuperAdmin ||
     isAdmin ||
-    profile?.role === "warehouse" ||
-    profile?.role === "sales" ||
     can("quotes", "edit") ||
     can("clients", "edit") ||
     can("office", "edit");
+
   const multiDay = isMultiDayEvent(event, days);
   const scheduleDays = days.length
     ? days
@@ -122,6 +185,7 @@ function EventReportPage() {
           end_time: event.end_time,
           notes: null,
           sort_order: 0,
+          crew: [],
         },
       ];
   const itemCount = sections.reduce((total, section) => total + section.items.length, 0);
@@ -152,6 +216,8 @@ function EventReportPage() {
     }
   }
 
+  let runningItemNumber = 0;
+
   return (
     <div>
       <input
@@ -167,11 +233,19 @@ function EventReportPage() {
       />
 
       <div className="print-hidden mb-4 flex flex-wrap items-center justify-between gap-2">
-        <Button asChild variant="outline">
-          <Link to="/events/$id" params={{ id }}>
-            <ArrowRight className="size-4" /> חזרה לאירוע
-          </Link>
-        </Button>
+        {canOpenEventCard ? (
+          <Button asChild variant="outline">
+            <Link to="/events/$id" params={{ id }}>
+              <ArrowRight className="size-4" /> חזרה לאירוע
+            </Link>
+          </Button>
+        ) : (
+          <Button asChild variant="outline">
+            <Link to="/calendar">
+              <ArrowRight className="size-4" /> חזרה ליומן
+            </Link>
+          </Button>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           {(canManageSpecs || specs.length > 0) ? (
             <Button
@@ -216,7 +290,7 @@ function EventReportPage() {
           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div className="text-start">
               <h1 className="text-xl font-bold">{settings?.company_name || "נס מולטימדיה"}</h1>
-              <p className="mt-1 text-sm font-semibold">דוח אירוע</p>
+              <p className="mt-1 text-sm font-semibold">דוח אירוע ומפרט ביצוע</p>
             </div>
             <div className="text-start sm:text-end">
               <p className="text-lg font-bold">{event.title}</p>
@@ -229,26 +303,34 @@ function EventReportPage() {
           </div>
         </div>
 
-        {/* באנר התראה בולט למפרט טכני מצורף (במסך ובהדפסה) */}
         <TechnicalSpecsAlertBanner specs={specs} context="event-report" />
 
-        {event.address ? (
-          <p className="mt-3 text-sm"><span className="font-semibold">כתובת האירוע:</span> {event.address}</p>
-        ) : null}
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {event.contact_name ? (
+        <div className="mt-4 grid gap-3 rounded border border-gray-300 bg-gray-50/60 p-3 sm:grid-cols-2 print:bg-white">
+          <div>
+            <p className="text-xs font-semibold text-gray-600">מקום / אולם</p>
+            <p className="text-sm font-bold">{event.venue || "—"}</p>
+          </div>
+          <div>
+            <p className="text-xs font-semibold text-gray-600">כתובת האירוע (ניווט)</p>
+            <p className="text-sm font-semibold">{event.address || "—"}</p>
+          </div>
+          {event.contact_name || event.contact_phone ? (
             <div>
-              <p className="text-xs font-semibold text-gray-600">איש קשר באירוע</p>
-              <p className="text-sm">
-                {event.contact_name}
-                {event.contact_phone ? <> · <span dir="ltr">{event.contact_phone}</span></> : null}
+              <p className="text-xs font-semibold text-gray-600">איש קשר בשטח</p>
+              <p className="text-sm font-medium">
+                {event.contact_name || "—"}
+                {event.contact_phone ? (
+                  <>
+                    {" · "}
+                    <span dir="ltr" className="font-semibold">{event.contact_phone}</span>
+                  </>
+                ) : null}
               </p>
             </div>
           ) : null}
           {event.client_name && !sameDisplayName(event.client_name, event.title) ? (
             <div>
-              <p className="text-xs font-semibold text-gray-600">לקוח</p>
+              <p className="text-xs font-semibold text-gray-600">לקוח מזמין</p>
               <p className="text-sm">{event.client_name}</p>
             </div>
           ) : null}
@@ -256,14 +338,12 @@ function EventReportPage() {
             <p className="text-xs font-semibold text-gray-600">סוג אירוע</p>
             <p className="text-sm">{event.event_type || "—"}</p>
           </div>
-          <div>
-            <p className="text-xs font-semibold text-gray-600">מקום</p>
-            <p className="text-sm">{event.venue || "—"}</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold text-gray-600">מספר משתתפים</p>
-            <p className="text-sm">{event.guest_count ? num(event.guest_count) : "—"}</p>
-          </div>
+          {event.guest_count ? (
+            <div>
+              <p className="text-xs font-semibold text-gray-600">מספר משתתפים</p>
+              <p className="text-sm">{num(event.guest_count)}</p>
+            </div>
+          ) : null}
         </div>
 
         <div className="mt-5">
@@ -278,32 +358,91 @@ function EventReportPage() {
                   <tbody>
                     <tr className="border-b border-gray-200">
                       <td className="py-1 font-medium">שעת הגעה למחסן</td>
-                      <td className="py-1 text-end">{timeShort(day.warehouse_time)}</td>
+                      <td className="py-1 text-end font-semibold">{day.warehouse_time ? timeShort(day.warehouse_time) : "—"}</td>
                     </tr>
-                    <tr className="border-b border-gray-200">
-                      <td className="py-1 font-medium">שעת מוכנות האירוע</td>
-                      <td className="py-1 text-end">{timeShort(day.ready_time)}</td>
-                    </tr>
+                    {day.ready_time ? (
+                      <tr className="border-b border-gray-200">
+                        <td className="py-1 font-medium">שעת מוכנות האירוע</td>
+                        <td className="py-1 text-end font-semibold">{timeShort(day.ready_time)}</td>
+                      </tr>
+                    ) : null}
                     <tr className="border-b border-gray-200">
                       <td className="py-1 font-medium">שעת התחלה</td>
-                      <td className="py-1 text-end">{timeShort(day.start_time)}</td>
+                      <td className="py-1 text-end font-semibold">{day.start_time ? timeShort(day.start_time) : "—"}</td>
                     </tr>
                     <tr className="border-b border-gray-200">
-                      <td className="py-1 font-medium">שעת סיום</td>
-                      <td className="py-1 text-end">{timeShort(day.end_time)}</td>
+                      <td className="py-1 font-medium">שעת סיום משוערת</td>
+                      <td className="py-1 text-end font-semibold">{day.end_time ? timeShort(day.end_time) : "—"}</td>
                     </tr>
                   </tbody>
                 </table>
-                {day.crew?.length ? (
-                  <p className="mt-1 text-sm">
-                    צוות: {day.crew.map((member) => (member.role ? `${member.name} (${member.role})` : member.name)).join(", ")}
-                  </p>
-                ) : null}
-                {day.notes ? <p className="mt-1 text-sm text-gray-700">הערה: {day.notes}</p> : null}
               </div>
             ))}
           </div>
         </div>
+
+        {dispatchTasks.length > 0 ? (
+          <div className="mt-5">
+            <h2 className="mb-2 text-base font-bold">סבבי תפעול, רכבים ושיבוץ צוות</h2>
+            <div className="space-y-2.5">
+              {dispatchTasks.map((dt) => {
+                const timeParts = [
+                  dt.warehouse_time ? `מחסן: ${timeShort(dt.warehouse_time)}` : null,
+                  dt.start_time ? `התחלה: ${timeShort(dt.start_time)}` : null,
+                  dt.end_time ? `סיום: ${timeShort(dt.end_time)}` : null,
+                ].filter(Boolean);
+
+                return (
+                  <div key={dt.id} className="break-inside-avoid rounded border border-gray-300 p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-gray-900 px-2 py-0.5 text-xs font-bold text-white print:border print:border-black print:bg-gray-100 print:text-black">
+                          {dt.task_type_label}
+                        </span>
+                        <span className="font-bold">
+                          {weekdayShort(dt.task_date)} {dateShort(dt.task_date)}
+                        </span>
+                        {dt.sub_location ? (
+                          <span className="font-semibold text-gray-700">· {dt.sub_location}</span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                        {timeParts.length > 0 ? <span>{timeParts.join(" | ")}</span> : null}
+                        {dt.vehicles.length > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5">
+                            <Truck className="size-3.5" /> {dt.vehicles.join(" + ")}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {dt.crew.length > 0 ? (
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                        {dt.crew.map((c, idx) => (
+                          <span key={`${c.member_id}-${idx}`} className="inline-flex items-center gap-1">
+                            <strong className="text-sm">{c.name}</strong>
+                            {c.role ? <span className="text-gray-700">({c.role})</span> : null}
+                            {c.ride ? <span className="text-gray-600">· {c.ride}</span> : null}
+                            {c.personal_note ? <span className="font-semibold text-gray-900">[{c.personal_note}]</span> : null}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-1.5 text-xs text-gray-500">טרם שובצו עובדים לסבב זה</p>
+                    )}
+
+                    {dt.equipment_notes ? (
+                      <p className="mt-1.5 text-xs font-medium text-gray-800">ציוד / תצורה: {dt.equipment_notes}</p>
+                    ) : null}
+                    {dt.ops_notes ? (
+                      <p className="mt-1 text-xs text-gray-700">דגשים תפעוליים: {dt.ops_notes}</p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         <div className="mt-5">
           <h2 className="mb-2 text-base font-bold">פריטים לאירוע</h2>
@@ -320,21 +459,36 @@ function EventReportPage() {
               <tbody>
                 {sections.map((section, sectionIndex) => (
                   <Fragment key={`${section.name ?? "all"}-${sectionIndex}`}>
-                    {sections.length > 1 ? (
+                    {sections.length > 1 || section.name ? (
                       <tr className="bg-gray-100">
-                        <td colSpan={4} className="py-1.5 font-semibold">
+                        <td colSpan={4} className="px-2 py-1.5 font-bold">
                           {section.name || "כללי"}
                         </td>
                       </tr>
                     ) : null}
                     {section.items.map((item, itemIndex) => {
-                      const itemNumber =
-                        sections.slice(0, sectionIndex).reduce((total, group) => total + group.items.length, 0) +
-                        itemIndex +
-                        1;
+                      if (isSectionHeaderItem(item.name, item.quantity)) {
+                        return (
+                          <tr
+                            key={`${sectionIndex}-hdr-${item.sort_order}-${itemIndex}`}
+                            className="border-b border-gray-300 bg-gray-100/85"
+                          >
+                            <td colSpan={4} className="px-2 py-1.5 font-bold text-gray-900">
+                              <LtrText>{item.name}</LtrText>
+                              {item.description ? (
+                                <span className="ms-1.5 text-xs font-semibold text-gray-700">
+                                  <LtrText>{item.description}</LtrText>
+                                </span>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      runningItemNumber += 1;
                       return (
                         <tr key={`${sectionIndex}-${item.sort_order}-${item.name}-${itemIndex}`} className="border-b border-gray-200">
-                          <td className="py-1.5">{itemNumber}</td>
+                          <td className="py-1.5">{runningItemNumber}</td>
                           <td className="py-1.5">
                             <span className="font-semibold"><LtrText>{item.name}</LtrText></span>
                             {item.is_optional ? (
@@ -344,7 +498,7 @@ function EventReportPage() {
                               <p className="mt-0.5 text-xs text-gray-600"><LtrText>{item.description}</LtrText></p>
                             ) : null}
                           </td>
-                          <td className="py-1.5">{num(item.quantity)}</td>
+                          <td className="py-1.5 font-semibold">{item.quantity > 0 ? num(item.quantity) : "—"}</td>
                           <td className="py-1.5">{item.unit || "—"}</td>
                         </tr>
                       );
@@ -408,6 +562,32 @@ function EventReportPage() {
           </div>
         ) : null}
 
+        {fieldPhotos.length > 0 ? (
+          <div className="mt-5">
+            <h2 className="mb-2 text-base font-bold">תיעוד וצילומים מהשטח ({fieldPhotos.length})</h2>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {fieldPhotos.map((photo, idx) => (
+                <figure key={photo.id} className="break-inside-avoid rounded border border-gray-300 p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setZoomImage({ id: idx, data_url: photo.data_url, caption: photo.caption ?? photo.uploaded_by_name ?? null, mime: photo.mime })}
+                    className="block w-full cursor-zoom-in print:cursor-default"
+                  >
+                    <img
+                      src={photo.data_url}
+                      alt={photo.caption || `צילום שטח ${idx + 1}`}
+                      className="max-h-48 w-full rounded object-cover"
+                    />
+                  </button>
+                  {photo.uploaded_by_name ? (
+                    <figcaption className="mt-1 text-center text-[11px] text-gray-600">צולם ע״י {photo.uploaded_by_name}</figcaption>
+                  ) : null}
+                </figure>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
         {event.field_notes ? (
           <div className="mt-5 rounded border-2 border-gray-800 p-3">
             <h2 className="mb-2 text-base font-bold">הערות לצוות שטח ומחסנאי</h2>
@@ -423,13 +603,23 @@ function EventReportPage() {
         ) : null}
 
         <div className="mt-5">
-          <h2 className="mb-2 text-base font-bold">צוות מאושר לאירוע</h2>
+          <h2 className="mb-2 text-base font-bold">צוות משובץ לאירוע ({crew.length})</h2>
           {crew.length ? (
-            <ul className="grid gap-1 text-sm sm:grid-cols-2">
+            <ul className="grid gap-1.5 text-sm sm:grid-cols-2">
               {crew.map((member, index) => (
-                <li key={`${member.name}-${index}`} className="border-b border-gray-200 py-1">
-                  {member.name}
-                  {member.role ? <span className="text-gray-600"> · {member.role}</span> : null}
+                <li key={`${member.name}-${index}`} className="flex flex-wrap items-center justify-between gap-1 border-b border-gray-200 py-1.5">
+                  <div>
+                    <span className="font-bold">{member.name}</span>
+                    {member.role ? <span className="text-gray-700"> · {member.role}</span> : null}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-gray-600">
+                    {member.no_smartphone ? (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 print:border print:border-gray-400 print:bg-white print:text-black">
+                        <PhoneOff className="size-3" /> ללא וואטסאפ
+                      </span>
+                    ) : null}
+                    {member.phone ? <span dir="ltr">{member.phone}</span> : null}
+                  </div>
                 </li>
               ))}
             </ul>
