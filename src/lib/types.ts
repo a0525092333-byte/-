@@ -9,6 +9,7 @@ export type Profile = {
   phone: string | null;
   role: Role;
   is_active: boolean;
+  full_calendar_access?: boolean;
   hourly_rate: number | null;
   km_rate?: number | null;
   created_at: string;
