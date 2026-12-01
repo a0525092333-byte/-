@@ -62,6 +62,43 @@ const db = {
   },
 };
 
+// ערוץ סנכרון חי בזמן אמת בין כל המחשבים ומסך הטאץ' במשרד (SSE)
+const sseClients = new Set();
+let liveSyncSeq = 1;
+let lastSyncPayload = { seq: liveSyncSeq, scopes: ["all"], senderId: "boot", ts: Date.now() };
+
+function broadcastLiveSync(scopes, senderId) {
+  liveSyncSeq += 1;
+  const cleanScopes = Array.isArray(scopes) && scopes.length
+    ? scopes.map((s) => String(s || "all").slice(0, 32)).slice(0, 12)
+    : ["all"];
+  lastSyncPayload = {
+    seq: liveSyncSeq,
+    scopes: cleanScopes,
+    senderId: String(senderId || "").slice(0, 64),
+    ts: Date.now(),
+  };
+  const frame = `data: ${JSON.stringify(lastSyncPayload)}\n\n`;
+  for (const clientRes of sseClients) {
+    try {
+      clientRes.write(frame);
+    } catch {
+      sseClients.delete(clientRes);
+    }
+  }
+}
+
+setInterval(() => {
+  if (!sseClients.size) return;
+  for (const clientRes of sseClients) {
+    try {
+      clientRes.write(`: ping ${Date.now()}\n\n`);
+    } catch {
+      sseClients.delete(clientRes);
+    }
+  }
+}, 20_000).unref();
+
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -81,11 +118,48 @@ const server = http.createServer(async (req, res) => {
   const host = req.headers.host || "localhost:3000";
   const url = new URL(req.url || "/", `${proto}://${host}`);
 
+  if (req.method === "GET" && url.pathname === "/api/live-sync/stream") {
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.write(`data: ${JSON.stringify({ type: "hello", seq: liveSyncSeq, ts: Date.now() })}\n\n`);
+    sseClients.add(res);
+    req.on("close", () => {
+      sseClients.delete(res);
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/live-sync/state") {
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(JSON.stringify(lastSyncPayload));
+    return;
+  }
+
   if (url.pathname.startsWith("/api/")) {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const rawBody = Buffer.concat(chunks);
     const json = () => (rawBody.length ? JSON.parse(rawBody.toString("utf8")) : {});
+
+    if (req.method === "POST" && url.pathname === "/api/live-sync/notify") {
+      let body = {};
+      try {
+        body = json() || {};
+      } catch {
+        body = {};
+      }
+      broadcastLiveSync(body.scopes, body.senderId);
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true, seq: liveSyncSeq }));
+      return;
+    }
 
     const result = url.pathname.startsWith("/api/whatsapp/")
       ? await handleWhatsappApi({
@@ -108,6 +182,10 @@ const server = http.createServer(async (req, res) => {
           env: process.env,
           db,
         });
+
+    if (req.method === "POST" && (result.status || 200) < 400 && url.pathname.startsWith("/api/whatsapp/send")) {
+      broadcastLiveSync(["office"], "server-wa");
+    }
 
     const outHeaders = { ...(result.headers || {}) };
     const isRaw = typeof result.body === "string" || Buffer.isBuffer(result.body);
