@@ -39,7 +39,7 @@ const BACKUP_REQUIRED: Record<string, string[]> = {
   profiles: ["email", "full_name"], clients: ["name"], price_catalog: ["name"], crew_members: ["full_name"], equipment_items: ["name"],
   events: ["title", "event_date"], event_days: ["event_id", "day_date"], event_day_crew: ["event_day_id", "crew_member_id"], meetings: ["title", "starts_at"],
   quotes: ["quote_number", "client_name"], quote_sections: ["quote_id", "name"], quote_items: ["quote_id", "name"], shifts: ["event_id", "crew_member_id", "starts_at"],
-  equipment_assignments: ["equipment_item_id", "event_id", "quantity"], finance_entries: ["event_id", "kind"], time_entries: ["user_id", "work_date"],
+  equipment_assignments: ["equipment_item_id", "event_id", "quantity"], finance_entries: ["kind"], time_entries: ["user_id", "work_date"],
   time_entry_additions: ["entry_id", "add_type"], paperless_documents: ["doc_type"], documents: ["event_id", "name", "url"], crew_documents: ["crew_member_id", "doc_type", "file_url"],
 };
 const BACKUP_NOT_NULL: Record<string, string[]> = {
@@ -170,7 +170,6 @@ export function sanitizeBackupData(data: unknown): Record<string, Record<string,
         const field = Object.getOwnPropertyDescriptor(row, column);
         if (!field) continue;
         if (!("value" in field)) throw new Error("invalid_schema");
-        // Validate/copy only allowlisted values; unknown secret fields are never read.
         backupCanonicalJson(field.value);
         if (!backupValueValid(table, column, field.value)) throw new Error("invalid_schema");
         out[column] = JSON.parse(backupCanonicalJson(field.value));
