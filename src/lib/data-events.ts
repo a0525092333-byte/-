@@ -1,12 +1,6 @@
-/**
- * App-wide "data changed" signal. Every successful write goes through the
- * shared data client (or one of the server-route helpers), which calls
- * notifyDataChanged(scope). Screens that need live data (office mode) subscribe
- * and refetch in place — no page reload, no lost UI state.
- */
-
 export type DataScope =
   | "events"
+  | "office"
   | "crew"
   | "clients"
   | "quotes"
@@ -22,27 +16,171 @@ export type DataScope =
 const CHANNEL = "nes-data";
 const DATA_EVENT = "nes:data-changed";
 const EDITING_EVENT = "nes:editing-changed";
+const LIVE_STATUS_EVENT = "nes:live-status";
+
+const TAB_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2)}`;
 
 const editing = new Set<string>();
+let liveConnected = false;
+let lastSeenSeq = 0;
+let sseStarted = false;
+let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingRemoteScopes = new Set<DataScope>();
 
-export function notifyDataChanged(scope: DataScope | DataScope[] = "all") {
-  const scopes = Array.isArray(scope) ? scope : [scope];
-  const detail = { scopes };
+function emitLocalOnly(scopes: DataScope[]) {
   try {
-    window.dispatchEvent(new CustomEvent(DATA_EVENT, { detail }));
+    window.dispatchEvent(new CustomEvent(DATA_EVENT, { detail: { scopes } }));
   } catch {
     /* window unavailable */
   }
+}
+
+function setLiveConnected(next: boolean) {
+  if (liveConnected === next) return;
+  liveConnected = next;
+  try {
+    window.dispatchEvent(new CustomEvent(LIVE_STATUS_EVENT, { detail: { connected: next } }));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function isLiveSyncConnected(): boolean {
+  return liveConnected;
+}
+
+export function subscribeLiveStatus(handler: (connected: boolean) => void): () => void {
+  ensureServerLiveStream();
+  const onStatus = (e: Event) => {
+    const detail = (e as CustomEvent<{ connected?: boolean }>).detail;
+    handler(Boolean(detail?.connected));
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener(LIVE_STATUS_EVENT, onStatus);
+  }
+  return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener(LIVE_STATUS_EVENT, onStatus);
+    }
+  };
+}
+
+function scheduleRemoteBroadcast(scopes: DataScope[]) {
+  if (typeof window === "undefined") return;
+  for (const s of scopes) pendingRemoteScopes.add(s);
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    const batch = Array.from(pendingRemoteScopes);
+    pendingRemoteScopes.clear();
+    fetch("/api/live-sync/notify", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ scopes: batch, senderId: TAB_ID }),
+    }).catch(() => {});
+  }, 120);
+}
+
+function ensureServerLiveStream() {
+  if (sseStarted || typeof window === "undefined" || typeof EventSource === "undefined") return;
+  sseStarted = true;
+
+  let es: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    try {
+      es = new EventSource("/api/live-sync/stream");
+      es.onopen = () => {
+        setLiveConnected(true);
+      };
+      es.onmessage = (ev) => {
+        setLiveConnected(true);
+        try {
+          const data = JSON.parse(ev.data || "{}");
+          if (typeof data.seq === "number") {
+            if (data.type === "hello") {
+              if (lastSeenSeq === 0) lastSeenSeq = data.seq;
+              else if (data.seq > lastSeenSeq) {
+                lastSeenSeq = data.seq;
+                emitLocalOnly(["all"]);
+              }
+              return;
+            }
+            if (data.seq <= lastSeenSeq) return;
+            lastSeenSeq = data.seq;
+          }
+          if (data.senderId && data.senderId === TAB_ID) return;
+          const scopes: DataScope[] =
+            Array.isArray(data.scopes) && data.scopes.length ? data.scopes : ["all"];
+          emitLocalOnly(scopes);
+        } catch {
+          /* ignore malformed frame */
+        }
+      };
+      es.onerror = () => {
+        setLiveConnected(false);
+        try {
+          es?.close();
+        } catch {
+          /* ignore */
+        }
+        es = null;
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 4000);
+        }
+      };
+    } catch {
+      setLiveConnected(false);
+    }
+  };
+
+  connect();
+
+  setInterval(async () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    try {
+      const res = await fetch("/api/live-sync/state", { cache: "no-store", credentials: "include" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (typeof data?.seq === "number") {
+        if (lastSeenSeq === 0) {
+          lastSeenSeq = data.seq;
+        } else if (data.seq > lastSeenSeq) {
+          lastSeenSeq = data.seq;
+          if (data.senderId !== TAB_ID) {
+            emitLocalOnly(Array.isArray(data.scopes) && data.scopes.length ? data.scopes : ["all"]);
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }, 25_000);
+}
+
+export function notifyDataChanged(scope: DataScope | DataScope[] = "all") {
+  const scopes = Array.isArray(scope) ? scope : [scope];
+  emitLocalOnly(scopes);
   try {
     const channel = new BroadcastChannel(CHANNEL);
-    channel.postMessage(detail);
+    channel.postMessage({ scopes, senderId: TAB_ID });
     channel.close();
   } catch {
     /* BroadcastChannel unavailable */
   }
+  scheduleRemoteBroadcast(scopes);
 }
 
 export function subscribeDataChanged(handler: (scopes: DataScope[]) => void): () => void {
+  ensureServerLiveStream();
   const onLocal = (event: Event) => {
     const detail = (event as CustomEvent<{ scopes?: DataScope[] }>).detail;
     handler(detail?.scopes?.length ? detail.scopes : ["all"]);
@@ -51,7 +189,8 @@ export function subscribeDataChanged(handler: (scopes: DataScope[]) => void): ()
   let channel: BroadcastChannel | null = null;
   try {
     channel = new BroadcastChannel(CHANNEL);
-    channel.onmessage = (event: MessageEvent<{ scopes?: DataScope[] }>) => {
+    channel.onmessage = (event: MessageEvent<{ scopes?: DataScope[]; senderId?: string }>) => {
+      if (event.data?.senderId === TAB_ID) return;
       handler(event.data?.scopes?.length ? event.data.scopes : ["all"]);
     };
   } catch {
@@ -63,7 +202,6 @@ export function subscribeDataChanged(handler: (scopes: DataScope[]) => void): ()
   };
 }
 
-/** Mark a form/dialog with unsaved state so background refreshes are queued. */
 export function setEditingActive(id: string, active: boolean) {
   if (active) editing.add(id);
   else editing.delete(id);
@@ -87,18 +225,41 @@ export function subscribeEditing(handler: (active: boolean) => void): () => void
   return () => window.removeEventListener(EDITING_EVENT, onLocal);
 }
 
-/** Map a table name to the scope its writes affect. */
 export function scopeForTable(table: string): DataScope {
+  if (
+    table === "dispatch_tasks" ||
+    table === "dispatch_task_crew" ||
+    table === "crew_unavailability" ||
+    table === "company_vehicles" ||
+    table === "event_equipment_changes" ||
+    table === "event_field_photos"
+  ) {
+    return "office";
+  }
   if (table === "events" || table === "event_days" || table === "event_day_crew") return "events";
   if (table === "shifts" || table === "crew_members" || table === "crew_documents") return "crew";
   if (table === "clients" || table === "client_contacts") return "clients";
-  if (table === "quotes" || table === "quote_items" || table === "quote_sections" || table === "quote_versions") return "quotes";
+  if (
+    table === "quotes" ||
+    table === "quote_items" ||
+    table === "quote_sections" ||
+    table === "quote_versions" ||
+    table === "quote_images" ||
+    table === "technical_specs"
+  ) {
+    return "quotes";
+  }
   if (table === "equipment_items" || table === "equipment_assignments") return "equipment";
   if (table === "time_entries" || table === "time_entry_additions") return "attendance";
-  if (table === "finance_entries") return "finance";
+  if (table === "finance_entries" || table === "paperless_documents" || table === "event_accounting_references") {
+    return "finance";
+  }
   if (table === "meetings") return "meetings";
   if (table === "documents") return "documents";
   if (table === "price_catalog") return "catalog";
-  if (table === "profiles" || table === "user_permissions" || table === "invites") return "users";
+  if (table === "profiles" || table === "user_permissions" || table === "invites" || table === "user_documents") {
+    return "users";
+  }
   return "all";
 }
+// END OF FILE - src/lib/data-events.ts
