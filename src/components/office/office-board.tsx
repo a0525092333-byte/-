@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, Ban, Car, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   Clock, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
-  PanelLeftClose, PanelLeftOpen, Plus, Trash2, Truck,
+  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Trash2, Truck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
-import { useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
+import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
+import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
@@ -138,6 +139,7 @@ function emptyTaskForm(date: string, event?: EventRow | null, type: DispatchTask
 export function OfficeBoard() {
   const { can, isSuperAdmin, profile, user } = useSession();
   const qc = useQueryClient();
+  ensureLiveQuerySync(qc);
 
   const canAccess = isSuperAdmin || can("office", "view");
   const canEditBoard = isSuperAdmin || can("office", "edit");
@@ -168,6 +170,8 @@ export function OfficeBoard() {
   const [onlyUnscheduled, setOnlyUnscheduled] = useState(false);
   const [highlightEventDate, setHighlightEventDate] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(() => isLiveSyncConnected());
+  const [manualSpin, setManualSpin] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [form, setForm] = useState<TaskForm>(() => emptyTaskForm(todayISO()));
   const [saving, setSaving] = useState(false);
@@ -177,6 +181,16 @@ export function OfficeBoard() {
   const [unavailMemberId, setUnavailMemberId] = useState<string | null>(null);
   const [inspectMember, setInspectMember] = useState<CrewMember | null>(null);
   const [eqChangeEvent, setEqChangeEvent] = useState<{ id: string; title: string } | null>(null);
+
+  useEffect(() => {
+    setEditingActive("office-board-modal", editorOpen || waDialogOpen || unavailOpen || Boolean(eqChangeEvent));
+    return () => setEditingActive("office-board-modal", false);
+  }, [editorOpen, waDialogOpen, unavailOpen, eqChangeEvent]);
+
+  useEffect(() => {
+    setLiveConnected(isLiveSyncConnected());
+    return subscribeLiveStatus(setLiveConnected);
+  }, []);
 
   function switchViewMode(next: BoardViewMode) {
     setViewMode(next);
@@ -212,8 +226,9 @@ export function OfficeBoard() {
   const profilesQ = useProfiles(canAccess && isBoardViewer && (isSuperAdmin || can("users", "view") || can("crew", "view") || fullScope));
 
   const vehiclesQ = useQuery({
-    queryKey: ["company_vehicles"],
+    queryKey: ["company_vehicles", user?.id ?? "authed"],
     enabled: canAccess,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.from<CompanyVehicle[]>("company_vehicles").select("*").eq("is_active", true).order("sort_order", { ascending: true });
       if (error) throw new Error(error.message);
@@ -222,8 +237,9 @@ export function OfficeBoard() {
   });
 
   const tasksQ = useQuery({
-    queryKey: ["dispatch_tasks", isBoardViewer ? rangeStart : "crew"],
+    queryKey: ["dispatch_tasks", isBoardViewer ? rangeStart : "crew", user?.id ?? "authed"],
     enabled: canAccess,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       let q = db.from<DispatchTask[]>("dispatch_tasks").select("*").order("task_date", { ascending: true }).order("sort_order", { ascending: true });
       q = isBoardViewer ? q.gte("task_date", dateKey(addDays(weekStart, -7))).lte("task_date", bankEnd) : q.gte("task_date", todayISO());
@@ -234,8 +250,9 @@ export function OfficeBoard() {
   });
 
   const taskCrewQ = useQuery({
-    queryKey: ["dispatch_task_crew"],
+    queryKey: ["dispatch_task_crew", user?.id ?? "authed"],
     enabled: canAccess,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.from<DispatchTaskCrew[]>("dispatch_task_crew").select("*");
       if (error) throw new Error(error.message);
@@ -244,8 +261,9 @@ export function OfficeBoard() {
   });
 
   const unavailQ = useQuery({
-    queryKey: ["crew_unavailability"],
+    queryKey: ["crew_unavailability", user?.id ?? "authed"],
     enabled: canAccess,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.from<CrewUnavailability[]>("crew_unavailability").select("*").gte("unavailable_date", dateKey(addDays(weekStart, -2)));
       if (error) throw new Error(error.message);
@@ -254,15 +272,59 @@ export function OfficeBoard() {
   });
 
   const refreshAll = () => {
-    for (const k of [["dispatch_tasks"], ["dispatch_task_crew"], ["crew_unavailability"], ["company_vehicles"], ["pending_equipment_changes"], ["event_equipment_changes"]]) {
-      qc.invalidateQueries({ queryKey: k });
+    for (const k of [
+      ["dispatch_tasks"],
+      ["dispatch_task_crew"],
+      ["crew_unavailability"],
+      ["company_vehicles"],
+      ["events"],
+      ["clients"],
+      ["crew_members"],
+      ["pending_equipment_changes"],
+      ["event_equipment_changes"],
+    ]) {
+      void qc.invalidateQueries({ queryKey: k });
     }
   };
 
+  function handleManualRefresh() {
+    setManualSpin(true);
+    refreshAll();
+    setTimeout(() => setManualSpin(false), 700);
+  }
+
+  useEffect(() => {
+    const onWake = () => {
+      if (document.visibilityState === "visible" && !editorOpen) {
+        refreshAll();
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [editorOpen]);
+
+  const initialLoading =
+    (!eventsQ.data && eventsQ.isLoading) ||
+    (!crewQ.data && crewQ.isLoading) ||
+    (!vehiclesQ.data && vehiclesQ.isLoading) ||
+    (!tasksQ.data && tasksQ.isLoading) ||
+    (!taskCrewQ.data && taskCrewQ.isLoading);
+
+  const backgroundSyncing =
+    manualSpin ||
+    tasksQ.isFetching ||
+    taskCrewQ.isFetching ||
+    eventsQ.isFetching ||
+    clientsQ.isFetching;
+
   if (!canAccess) return <NoAccess moduleLabel="לוח תפעול ושיבוץ" />;
-  if (eventsQ.isLoading || crewQ.isLoading || vehiclesQ.isLoading || tasksQ.isLoading || taskCrewQ.isLoading) return <PageSkeleton />;
-  if (vehiclesQ.error || tasksQ.error) {
-    return <ErrorState message="לא הצלחנו לטעון את לוח התפעול — ודא שהרצת את סקריפט ה-SQL ב-Neon." onRetry={refreshAll} />;
+  if (initialLoading) return <PageSkeleton />;
+  if ((vehiclesQ.error && !vehiclesQ.data) || (tasksQ.error && !tasksQ.data)) {
+    return <ErrorState message="לא הצלחנו לטעון את לוח התפעול — בדוק את החיבור ולחץ נסה שוב." onRetry={refreshAll} />;
   }
 
   const allEvents = eventsQ.data ?? [];
@@ -489,7 +551,17 @@ export function OfficeBoard() {
     <div className="space-y-2">
       <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-xs ${fullscreen ? "lg:ps-24" : ""}`}>
         <div className="flex flex-wrap items-center gap-1.5">
-          <h1 className="me-2 text-base font-extrabold text-foreground">לוח תפעול ושיבוץ</h1>
+          <h1 className="me-1 text-base font-extrabold text-foreground">לוח תפעול ושיבוץ</h1>
+          <span
+            title={liveConnected ? "מסונכרן חי אוטומטית בין כל המחשבים ומסך הטאץ׳" : "מתחבר לסנכרון חי…"}
+            className={`me-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              liveConnected ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"
+            }`}
+          >
+            <span className={`size-1.5 rounded-full ${liveConnected ? "bg-emerald-600" : "animate-pulse bg-amber-500"}`} />
+            {liveConnected ? "חי" : "מסנכרן"}
+          </span>
+
           {viewMode === "four_days" ? (
             <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, -4))} title="4 ימים אחורה" aria-label="4 ימים אחורה">
               <ChevronsRight className="size-4" />
@@ -514,7 +586,7 @@ export function OfficeBoard() {
               <ChevronsLeft className="size-4" />
             </Button>
           ) : null}
-          <span className="px-1.5 text-xs font-semibold text-muted-foreground" dir="ltr">
+          <span className="px-1 text-xs font-semibold text-muted-foreground" dir="ltr">
             {dateShort(boardDays[0])} – {dateShort(boardDays[boardDays.length - 1])}
           </span>
         </div>
@@ -531,6 +603,18 @@ export function OfficeBoard() {
               תצוגת שבועיים
             </button>
           </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={handleManualRefresh}
+            title="רענון מיידי של הנתונים (גם במסך מלא)"
+          >
+            <RefreshCw className={`size-3.5 ${backgroundSyncing ? "animate-spin" : ""}`} />
+            רענן
+          </Button>
 
           <Button type="button" variant="outline" size="sm" className="hidden h-8 text-xs lg:inline-flex" onClick={toggleFullscreen}>
             {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
