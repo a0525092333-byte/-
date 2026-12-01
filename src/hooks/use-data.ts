@@ -1,43 +1,156 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { db } from "@/integrations/neon/client";
+import { currentUser } from "@/integrations/neon/auth";
+import { DataScope, isEditingActive, subscribeDataChanged, subscribeEditing } from "@/lib/data-events";
 import type {
   Client,
-  CrewMember,
+  CompanySettings,
   CrewDocument,
-  DispatchTask,
-  DispatchTaskCrew,
+  CrewMember,
   DocumentRow,
   EquipmentAssignment,
   EquipmentItem,
-  EventRow,
-  EventWithBudget,
   EventDay,
   EventDayCrew,
+  EventRow,
+  EventWithBudget,
   FinanceEntry,
-  Meeting,
-  Profile,
-  Shift,
-  UserPermission,
   Invite,
-  TimeEntry,
-  TimeEntryAddition,
+  Meeting,
+  PaperlessDocument,
+  PriceCatalogItem,
+  Profile,
   Quote,
-  QuoteSection,
   QuoteImage,
   QuoteItem,
+  QuoteSection,
   QuoteVersion,
-  PriceCatalogItem,
-  CompanySettings,
-  PaperlessDocument,
+  Shift,
+  TimeEntry,
+  TimeEntryAddition,
+  UserPermission,
 } from "@/lib/types";
 
-const DISPATCH_ROLE_FALLBACK: Record<string, string> = {
-  setup: "הקמה",
-  operation: "הפעלה",
-  sub_zone: "תת-זירה",
-  teardown: "פירוק",
-  rollover: "גלגול ציוד",
+const SCOPE_TO_QUERY_KEYS: Record<Exclude<DataScope, "all">, string[][]> = {
+  office: [
+    ["dispatch_tasks"],
+    ["dispatch_task_crew"],
+    ["crew_unavailability"],
+    ["company_vehicles"],
+    ["event_equipment_changes"],
+    ["pending_equipment_changes"],
+    ["event_field_photos"],
+    ["calendar_dispatch_tasks"],
+    ["calendar_dispatch_task_crew"],
+    ["event_crew_sheet"],
+  ],
+  events: [
+    ["events"],
+    ["event_days"],
+    ["event_day_crew"],
+    ["event_day_crew_names"],
+    ["event_crew_sheet"],
+  ],
+  crew: [
+    ["crew_members"],
+    ["crew_documents"],
+    ["shifts"],
+    ["user_linked_crew"],
+    ["event_crew_sheet"],
+  ],
+  clients: [
+    ["clients"],
+    ["client_contacts"],
+  ],
+  quotes: [
+    ["quotes"],
+    ["quote"],
+    ["quote_sections"],
+    ["quote_items"],
+    ["quote_items_all"],
+    ["quote_versions"],
+    ["quote_images"],
+    ["technical_specs"],
+    ["events", "with-budget"],
+    ["event_crew_sheet"],
+  ],
+  equipment: [
+    ["equipment_items"],
+    ["equipment_assignments"],
+  ],
+  attendance: [
+    ["time_entries"],
+    ["time_entry_additions"],
+  ],
+  finance: [
+    ["finance_entries"],
+    ["paperless_documents"],
+    ["event_accounting"],
+  ],
+  meetings: [
+    ["meetings"],
+  ],
+  documents: [
+    ["documents"],
+  ],
+  catalog: [
+    ["price_catalog"],
+  ],
+  users: [
+    ["profiles"],
+    ["all_permissions"],
+    ["invites"],
+    ["user_documents"],
+  ],
 };
+
+const wiredClients = new WeakSet<QueryClient>();
+
+function invalidateScopesOnClient(qc: QueryClient, scopes: DataScope[]) {
+  if (scopes.includes("all")) {
+    void qc.invalidateQueries();
+    return;
+  }
+  const seen = new Set<string>();
+  for (const s of scopes) {
+    const keys = SCOPE_TO_QUERY_KEYS[s as Exclude<DataScope, "all">] ?? [];
+    for (const k of keys) {
+      const sig = k.join("::");
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      void qc.invalidateQueries({ queryKey: k });
+    }
+  }
+}
+
+export function ensureLiveQuerySync(qc: QueryClient) {
+  if (typeof window === "undefined" || wiredClients.has(qc)) return;
+  wiredClients.add(qc);
+
+  const deferred = new Set<DataScope>();
+
+  subscribeDataChanged((scopes) => {
+    if (isEditingActive()) {
+      for (const s of scopes) deferred.add(s);
+      return;
+    }
+    invalidateScopesOnClient(qc, scopes);
+  });
+
+  subscribeEditing((active) => {
+    if (!active && deferred.size > 0) {
+      const batch = Array.from(deferred);
+      deferred.clear();
+      invalidateScopesOnClient(qc, batch);
+    }
+  });
+}
+
+function useLiveSyncBinding() {
+  const qc = useQueryClient();
+  ensureLiveQuerySync(qc);
+  return currentUser()?.id ?? "authed";
+}
 
 function rows<T>(data: T[] | null, error: { message: string } | null): T[] {
   if (error) throw new Error(error.message);
@@ -73,9 +186,11 @@ async function withSchemaCacheRetry<T>(
 }
 
 export function useEvents(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["events"],
+    queryKey: ["events", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventRow[]>("events")
@@ -87,9 +202,11 @@ export function useEvents(enabled = true) {
 }
 
 export function useEventsWithBudget(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["events", "with-budget"],
+    queryKey: ["events", "with-budget", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventWithBudget[]>("events")
@@ -101,9 +218,11 @@ export function useEventsWithBudget(enabled = true) {
 }
 
 export function useEventsRange(startDate: string, endDate: string, enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["events", "range", startDate, endDate],
+    queryKey: ["events", "range", startDate, endDate, uid],
     enabled: enabled && Boolean(startDate && endDate),
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventRow[]>("events")
@@ -117,9 +236,12 @@ export function useEventsRange(startDate: string, endDate: string, enabled = tru
 }
 
 export function useClients(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["clients"],
+    queryKey: ["clients", uid],
     enabled,
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
     queryFn: async () => {
       const pageSize = 1000;
       const all: Client[] = [];
@@ -141,9 +263,11 @@ export function useClients(enabled = true) {
 }
 
 export function useMeetings(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["meetings"],
+    queryKey: ["meetings", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<Meeting[]>("meetings")
@@ -155,9 +279,11 @@ export function useMeetings(enabled = true) {
 }
 
 export function useFinance(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["finance_entries"],
+    queryKey: ["finance_entries", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<FinanceEntry[]>("finance_entries")
@@ -169,9 +295,12 @@ export function useFinance(enabled = true) {
 }
 
 export function useCrewMembers(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["crew_members"],
+    queryKey: ["crew_members", uid],
     enabled,
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
     queryFn: async () => {
       const { data, error } = await db
         .from<CrewMember[]>("crew_members")
@@ -183,6 +312,7 @@ export function useCrewMembers(enabled = true) {
 }
 
 export function useCrewDocuments(crewMemberId?: string | null, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["crew_documents", crewMemberId ?? "all"],
     enabled,
@@ -199,71 +329,36 @@ export function useCrewDocuments(crewMemberId?: string | null, enabled = true) {
 }
 
 export function useShifts(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["shifts"],
+    queryKey: ["shifts", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
-      const [legacyRes, tasksRes, taskCrewRes] = await Promise.all([
-        db.from<Shift[]>("shifts").select("*").order("starts_at", { ascending: true }),
-        db.from<DispatchTask[]>("dispatch_tasks").select("*"),
-        db.from<DispatchTaskCrew[]>("dispatch_task_crew").select("*"),
-      ]);
-      const legacy = rows(legacyRes.data, legacyRes.error);
-      if (tasksRes.error || taskCrewRes.error) {
-        return legacy;
-      }
-      const taskMap = new Map((tasksRes.data ?? []).map((t) => [t.id, t]));
-      const fromDispatch: Shift[] = [];
-      for (const dtc of taskCrewRes.data ?? []) {
-        const task = taskMap.get(dtc.task_id);
-        if (!task) continue;
-        const startHm = (task.warehouse_time || task.start_time || "08:00").slice(0, 5);
-        const endHm = task.end_time ? task.end_time.slice(0, 5) : null;
-        const startsAt = `${task.task_date}T${startHm}:00`;
-        const endsAt = endHm ? `${task.task_date}T${endHm}:00` : null;
-        const roleTitle = dtc.task_roles?.length
-          ? dtc.task_roles.join(" · ")
-          : (DISPATCH_ROLE_FALLBACK[task.task_type] ?? "צוות");
-        const notes = dtc.personal_note ?? task.ops_notes ?? null;
-
-        if (task.event_id) {
-          fromDispatch.push({
-            id: `dispatch:${dtc.id}`,
-            event_id: task.event_id,
-            crew_member_id: dtc.crew_member_id,
-            role_title: roleTitle,
-            starts_at: startsAt,
-            ends_at: endsAt,
-            status: "משובץ",
-            notes,
-          });
-        }
-        if (task.rollover_to_event_id && task.rollover_to_event_id !== task.event_id) {
-          fromDispatch.push({
-            id: `dispatch-rollover:${dtc.id}`,
-            event_id: task.rollover_to_event_id,
-            crew_member_id: dtc.crew_member_id,
-            role_title: roleTitle,
-            starts_at: startsAt,
-            ends_at: endsAt,
-            status: "משובץ",
-            notes,
-          });
-        }
-      }
-      return [...legacy, ...fromDispatch].sort((a, b) =>
-        String(a.starts_at ?? "").localeCompare(String(b.starts_at ?? "")),
-      );
+      const { data, error } = await db
+        .from<Shift[]>("shifts")
+        .select("*")
+        .order("starts_at", { ascending: true });
+      return rows(data, error);
     },
   });
 }
 
 export type EventCrewSheetData = {
-  items: { section_name: string | null; description: string; quantity: number; sort_order: number }[];
+  items: {
+    section_name: string | null;
+    name?: string;
+    description: string;
+    quantity: number;
+    unit?: string | null;
+    is_optional?: boolean;
+    sort_order: number;
+  }[];
   crew: string[];
 };
 
 export function useEventCrewSheet(eventId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["event_crew_sheet", eventId],
     enabled: enabled && Boolean(eventId),
@@ -276,9 +371,11 @@ export function useEventCrewSheet(eventId: string | undefined, enabled = true) {
 }
 
 export function useEquipment(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["equipment_items"],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EquipmentItem[]>("equipment_items")
@@ -290,9 +387,11 @@ export function useEquipment(enabled = true) {
 }
 
 export function useAssignments(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["equipment_assignments"],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EquipmentAssignment[]>("equipment_assignments")
@@ -304,6 +403,7 @@ export function useAssignments(enabled = true) {
 }
 
 export function useDocuments(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["documents"],
     enabled,
@@ -318,9 +418,11 @@ export function useDocuments(enabled = true) {
 }
 
 export function useProfiles(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["profiles"],
+    queryKey: ["profiles", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.from<Profile[]>("profiles").select("*").order("full_name", { ascending: true });
       return rows(data, error);
@@ -329,6 +431,7 @@ export function useProfiles(enabled = true) {
 }
 
 export function useAllPermissions(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["all_permissions"],
     enabled,
@@ -340,6 +443,7 @@ export function useAllPermissions(enabled = true) {
 }
 
 export function useInvites(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["invites"],
     enabled,
@@ -359,6 +463,7 @@ export function useTimeEntries(
   range?: { from: string; to: string },
   userId?: string | null,
 ) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["time_entries", range?.from ?? "all", range?.to ?? "all", userId ?? "all"],
     enabled,
@@ -374,6 +479,7 @@ export function useTimeEntries(
 }
 
 export function useTimeEntryAdditions(enabled = true, userId?: string | null) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["time_entry_additions", userId ?? "all"],
     enabled,
@@ -394,9 +500,11 @@ export function useTimeEntryAdditions(enabled = true, userId?: string | null) {
 }
 
 export function useQuotes(enabled = true) {
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quotes"],
+    queryKey: ["quotes", uid],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.from<Quote[]>("quotes").select("*").order("created_at", { ascending: false });
       return rows(data, error);
@@ -405,6 +513,7 @@ export function useQuotes(enabled = true) {
 }
 
 export function useQuote(id: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote", id],
     enabled: enabled && !!id,
@@ -417,6 +526,7 @@ export function useQuote(id: string | undefined, enabled = true) {
 }
 
 export function useQuoteSections(quoteId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote_sections", quoteId],
     enabled: enabled && !!quoteId,
@@ -432,6 +542,7 @@ export function useQuoteSections(quoteId: string | undefined, enabled = true) {
 }
 
 export function useQuoteItems(quoteId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote_items", quoteId],
     enabled: enabled && !!quoteId,
@@ -447,6 +558,7 @@ export function useQuoteItems(quoteId: string | undefined, enabled = true) {
 }
 
 export function useQuoteVersions(quoteId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote_versions", quoteId],
     enabled: enabled && !!quoteId,
@@ -462,6 +574,7 @@ export function useQuoteVersions(quoteId: string | undefined, enabled = true) {
 }
 
 export function useAllQuoteItems(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote_items_all"],
     enabled,
@@ -473,9 +586,11 @@ export function useAllQuoteItems(enabled = true) {
 }
 
 export function usePriceCatalog(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["price_catalog"],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<PriceCatalogItem[]>("price_catalog")
@@ -489,15 +604,14 @@ export function usePriceCatalog(enabled = true) {
 }
 
 export function useCompanySettings(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["company_settings"],
     enabled,
     queryFn: async () => {
       const { data, error } = await db
         .from<CompanySettings[]>("company_settings")
-        .select(
-          "id, company_name, logo_url, tax_id, address, phone, email, default_vat_rate, default_terms, default_terms_text, default_notes, quote_number_prefix, paperless_environment, paperless_base_url, paperless_auth_style, paperless_document_path, backup_drive_enabled, backup_drive_url, backup_drive_folder, updated_at",
-        )
+        .select("id, company_name, logo_url, tax_id, address, phone, email, default_vat_rate, default_terms, default_terms_text, default_notes, quote_number_prefix, paperless_environment, paperless_base_url, paperless_auth_style, paperless_document_path, backup_drive_enabled, backup_drive_url, backup_drive_folder, updated_at")
         .eq("id", 1)
         .limit(1);
       if (error) throw new Error(error.message);
@@ -507,6 +621,7 @@ export function useCompanySettings(enabled = true) {
 }
 
 export function usePaperlessDocuments(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["paperless_documents"],
     enabled,
@@ -521,6 +636,7 @@ export function usePaperlessDocuments(enabled = true) {
 }
 
 export function useQuoteImages(quoteId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["quote_images", quoteId],
     enabled: enabled && !!quoteId,
@@ -536,9 +652,11 @@ export function useQuoteImages(quoteId: string | undefined, enabled = true) {
 }
 
 export function useEventDays(eventId?: string | null, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["event_days", eventId ?? "all"],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       let query = db
         .from<EventDay[]>("event_days")
@@ -552,9 +670,11 @@ export function useEventDays(eventId?: string | null, enabled = true) {
 }
 
 export function useEventDayCrew(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["event_day_crew"],
     enabled,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventDayCrew[]>("event_day_crew")
@@ -568,6 +688,7 @@ export function useEventDayCrew(enabled = true) {
 export type EventDayCrewName = { name: string; role: string | null };
 
 export function useEventDayCrewNames(eventId: string | undefined, enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["event_day_crew_names", eventId],
     enabled: enabled && Boolean(eventId),
@@ -592,6 +713,7 @@ export type PasswordResetRow = {
 };
 
 export function usePasswordResets(enabled = true) {
+  useLiveSyncBinding();
   return useQuery({
     queryKey: ["password_resets"],
     enabled,
