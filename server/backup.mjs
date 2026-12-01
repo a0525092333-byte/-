@@ -18,7 +18,7 @@ const BACKUP_COLUMNS = {
   event_days: ["id", "event_id", "day_date", "warehouse_time", "ready_time", "start_time", "end_time", "notes", "sort_order", "created_at", "updated_at"],
   event_day_crew: ["id", "event_day_id", "crew_member_id", "role_text", "notes", "created_at"],
   meetings: ["id", "title", "user_id", "starts_at", "ends_at", "location", "kind", "event_id", "notes", "done", "created_at"],
-  quotes: ["id", "quote_number", "client_name", "client_id", "client_address", "venue", "subject", "event_id", "event_date", "quote_date", "print_date", "issue_date", "valid_until", "event_address", "event_contact_id", "event_contact_name", "event_contact_phone", "currency", "status", "discount_type", "discount_value", "vat_rate", "notes", "terms", "terms_text", "subtotal", "discount_amount", "total_before_vat", "vat_amount", "grand_total", "paperless_document_id", "paperless_document_number", "paperless_document_type", "paperless_url", "paperless_issued_at", "paperless_total", "paperless_status", "last_sent_at", "last_sent_to", "created_by", "created_at", "updated_at"],
+  quotes: ["id", "quote_number", "client_id", "client_name", "client_address", "venue", "subject", "event_id", "event_date", "quote_date", "print_date", "issue_date", "valid_until", "event_address", "event_contact_id", "event_contact_name", "event_contact_phone", "currency", "status", "discount_type", "discount_value", "vat_rate", "notes", "terms", "terms_text", "subtotal", "discount_amount", "total_before_vat", "vat_amount", "grand_total", "paperless_document_id", "paperless_document_number", "paperless_document_type", "paperless_url", "paperless_issued_at", "paperless_total", "paperless_status", "last_sent_at", "last_sent_to", "created_by", "created_at", "updated_at"],
   quote_sections: ["id", "quote_id", "name", "sort_order", "show_section_totals", "created_at"],
   quote_items: ["id", "quote_id", "section_id", "sort_order", "name", "description", "qty", "quantity", "unit", "unit_price", "line_total", "is_optional", "created_at"],
   shifts: ["id", "event_id", "crew_member_id", "role_title", "starts_at", "ends_at", "status", "notes", "created_at"],
@@ -79,6 +79,30 @@ const BACKUP_ENUMS = {
   "paperless_documents.status": ["issued", "failed", "check", "unverified", "pending"],
   "crew_documents.doc_type": ["id_card", "driver_license", "height_license"],
 };
+
+function backupValueValid(table, column, value) {
+  if (column === "id" && table === "company_settings") return value === 1;
+  if (value === null) return !(BACKUP_REQUIRED[table] || []).includes(column) && !(BACKUP_NOT_NULL[table] || []).includes(column);
+  if (column === "id" || (column.endsWith("_id") && !["external_id", "paperless_document_id", "tax_id"].includes(column)) || ["created_by", "approved_by", "edited_by", "uploaded_by"].includes(column)) {
+    return typeof value === "string" && BACKUP_UUID.test(value);
+  }
+  if (BACKUP_BOOLEANS.has(column)) return typeof value === "boolean";
+  if (BACKUP_INTEGERS.has(column) || (column === "quantity" && table === "equipment_assignments")) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= (column === "quantity" ? 1 : 0) && value <= (column === "size" ? Number.MAX_SAFE_INTEGER : 2147483647);
+  }
+  if (BACKUP_NUMBERS.has(column)) {
+    return typeof value === "number" && Number.isFinite(value) &&
+      (!((table === "time_entries" && ["travel_km", "travel_amount"].includes(column)) || (table === "time_entry_additions" && ["hours", "rate", "amount"].includes(column))) || value >= 0);
+  }
+  if (BACKUP_ARRAYS.has(column)) return Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (typeof value !== "string") return false;
+  const choices = BACKUP_ENUMS[`${table}.${column}`] || BACKUP_ENUMS[column];
+  if (choices && !choices.includes(value)) return false;
+  if (BACKUP_DATES.has(column)) return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  if (BACKUP_TIMES.has(column)) return /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(value);
+  if (column.endsWith("_at")) return /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(value) && Number.isFinite(Date.parse(value));
+  return true;
+}
 
 function userIdFromAuth(headers) {
   const auth = headers.authorization || headers.Authorization || "";
@@ -187,7 +211,12 @@ function toIsoTimestamp(val) {
 }
 
 function coerceColumnValue(table, col, raw) {
-  const mustExist = (BACKUP_REQUIRED[table] || []).includes(col) || (BACKUP_NOT_NULL[table] || []).includes(col);
+  const isPk = table === "user_permissions" ? col === "user_id" || col === "module" : col === "id";
+  const mustExist =
+    isPk ||
+    (BACKUP_REQUIRED[table] || []).includes(col) ||
+    (BACKUP_NOT_NULL[table] || []).includes(col);
+
   const isUuidCol =
     col === "id" ||
     (col.endsWith("_id") && !["external_id", "paperless_document_id", "tax_id"].includes(col)) ||
@@ -236,7 +265,7 @@ function coerceColumnValue(table, col, raw) {
   if (choices) {
     const s = String(raw ?? "").trim();
     if (choices.includes(s)) return s;
-    if (table === "user_permissions" && col === "module") return undefined;
+    if (isPk) return undefined;
     return mustExist ? choices[0] : null;
   }
 
@@ -248,8 +277,8 @@ function coerceColumnValue(table, col, raw) {
 
   if (BACKUP_TIMES.has(col)) {
     const s = String(raw ?? "").trim();
-    if (/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(s)) return s;
-    return null;
+    const m = s.match(/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?/);
+    return m ? m[0] : null;
   }
 
   if (col.endsWith("_at")) {
@@ -275,8 +304,7 @@ async function buildCleanSnapshot(db, kind, email) {
 
   for (const table of BACKUP_TABLES) {
     try {
-      const colsSql = BACKUP_COLUMNS[table].map((c) => `"${c}"`).join(",");
-      const rows = await db.query(`SELECT ${colsSql} FROM public."${table}"`);
+      const rows = await db.query(`SELECT * FROM public."${table}"`);
       const pk = table === "user_permissions" ? ["user_id", "module"] : ["id"];
       const seenKeys = new Set();
       const validRows = [];
@@ -286,13 +314,14 @@ async function buildCleanSnapshot(db, kind, email) {
         let skipRow = false;
         for (const col of BACKUP_COLUMNS[table]) {
           const coerced = coerceColumnValue(table, col, rawRow[col]);
-          if (coerced === undefined) {
+          if (coerced === undefined || !backupValueValid(table, col, coerced)) {
             skipRow = true;
             break;
           }
           out[col] = coerced;
         }
         if (skipRow) continue;
+        if (pk.some((k) => out[k] === null || out[k] === undefined)) continue;
         const key = JSON.stringify(pk.map((k) => out[k]));
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
@@ -303,7 +332,7 @@ async function buildCleanSnapshot(db, kind, email) {
       counts[table] = validRows.length;
       total += validRows.length;
     } catch (e) {
-      if (e?.code === "42P01" || e?.code === "42703") {
+      if (e?.code === "42P01") {
         skipped.push(table);
         continue;
       }
