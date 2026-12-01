@@ -1,19 +1,20 @@
 import type { EventRow, Role } from "./types";
 
 /**
- * One source of truth for which events a role may see in the calendar.
- * - warehouse → every company event (no status filter, no assignment filter)
- * - crew      → only events the user is assigned to (shifts OR event_day_crew)
- * - sales     → only the user's own events (sales_rep_id)
- * - admin / accounting / unknown → every event (safe fallback)
+ * One source of truth for which events a user may see in the calendar:
+ * - Super-admin / admin / accounting / sales → all company events (when granted `calendar` permission)
+ * - Department / ops managers (`fullCalendarAccess = true`) → all company events
+ * - Regular crew / warehouse without `fullCalendarAccess` → only events they are personally assigned to
  */
 export type CalendarScope = "all" | "assigned" | "own";
 
-export function calendarScopeForRole(role: Role | null | undefined): CalendarScope {
-  if (role === "warehouse") return "all";
-  if (role === "crew") return "assigned";
-  if (role === "sales") return "own";
-  return "all";
+export function calendarScopeForRole(
+  role: Role | null | undefined,
+  fullCalendarAccess?: boolean | null,
+): CalendarScope {
+  if (fullCalendarAccess) return "all";
+  if (role === "admin" || role === "sales" || role === "accounting") return "all";
+  return "assigned";
 }
 
 export function eventMatchesCalendarScope(
@@ -27,12 +28,6 @@ export function eventMatchesCalendarScope(
   return assignedEventIds.has(event.id);
 }
 
-/**
- * Resolve the events a crew user is assigned to through BOTH assignment paths:
- * shifts.crew_member_id and event_day_crew.crew_member_id, joined through
- * crew_members.user_id. event_day_crew rows are mapped to their event via
- * event_days.
- */
 export function assignedEventIdsFor(
   userId: string | null | undefined,
   crew: Array<{ id: string; user_id: string | null }>,
@@ -55,3 +50,4 @@ export function assignedEventIdsFor(
   }
   return ids;
 }
+// END OF FILE - src/lib/calendar-scope.ts
