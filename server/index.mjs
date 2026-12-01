@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import handler from "./routes.mjs";
 import { handleWhatsappApi } from "./whatsapp.mjs";
+import { handleEventReportApi } from "./event-report.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -62,7 +63,6 @@ const db = {
   },
 };
 
-// ערוץ סנכרון חי בזמן אמת בין כל המחשבים ומסך הטאץ' במשרד (SSE)
 const sseClients = new Set();
 let liveSyncSeq = 1;
 let lastSyncPayload = { seq: liveSyncSeq, scopes: ["all"], senderId: "boot", ts: Date.now() };
@@ -161,30 +161,42 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const result = url.pathname.startsWith("/api/whatsapp/")
-      ? await handleWhatsappApi({
-          method: req.method || "GET",
-          path: url.pathname,
-          url,
+    const eventReportMatch = req.method === "GET" ? url.pathname.match(/^\/api\/events\/([^/]+)\/report$/) : null;
+
+    const result = eventReportMatch
+      ? await handleEventReportApi({
           headers: req.headers,
-          rawBody,
-          json,
           env: process.env,
           db,
+          id: eventReportMatch[1],
         })
-      : await handler({
-          method: req.method || "GET",
-          path: url.pathname,
-          url,
-          headers: req.headers,
-          rawBody,
-          json,
-          env: process.env,
-          db,
-        });
+      : url.pathname.startsWith("/api/whatsapp/")
+        ? await handleWhatsappApi({
+            method: req.method || "GET",
+            path: url.pathname,
+            url,
+            headers: req.headers,
+            rawBody,
+            json,
+            env: process.env,
+            db,
+          })
+        : await handler({
+            method: req.method || "GET",
+            path: url.pathname,
+            url,
+            headers: req.headers,
+            rawBody,
+            json,
+            env: process.env,
+            db,
+          });
 
     if (req.method === "POST" && (result.status || 200) < 400 && url.pathname.startsWith("/api/whatsapp/send")) {
       broadcastLiveSync(["office"], "server-wa");
+    }
+    if (req.method === "POST" && (result.status || 200) < 400 && url.pathname === "/api/quotes/save") {
+      broadcastLiveSync(["quotes", "events", "office"], "server-quote");
     }
 
     const outHeaders = { ...(result.headers || {}) };
