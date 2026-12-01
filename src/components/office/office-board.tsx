@@ -136,12 +136,16 @@ function emptyTaskForm(date: string, event?: EventRow | null, type: DispatchTask
 }
 
 export function OfficeBoard() {
-  const { can, isAdmin, profile, user } = useSession();
+  const { can, isSuperAdmin, profile, user } = useSession();
   const qc = useQueryClient();
-  const fullScope = isFullScope(profile, isAdmin);
-  const isBoardViewer = isAdmin || profile?.role === "warehouse" || can("office", "edit") || (fullScope && can("office", "view"));
-  const canEditBoard = isAdmin || profile?.role === "warehouse" || can("office", "edit");
-  const canAccess = isBoardViewer || can("office", "view") || !fullScope;
+
+  const canAccess = isSuperAdmin || can("office", "view");
+  const canEditBoard = isSuperAdmin || can("office", "edit");
+  const fullScope = isFullScope(profile, isSuperAdmin);
+  const isBoardViewer =
+    isSuperAdmin ||
+    canEditBoard ||
+    (can("office", "view") && (fullScope || Boolean(profile?.full_calendar_access)));
 
   type BoardViewMode = "four_days" | "week" | "two_weeks";
   const [viewMode, setViewMode] = useState<BoardViewMode>(() => {
@@ -204,8 +208,8 @@ export function OfficeBoard() {
 
   const eventsQ = useEvents(canAccess);
   const crewQ = useCrewMembers(canAccess);
-  const clientsQ = useClients(isBoardViewer);
-  const profilesQ = useProfiles(isBoardViewer);
+  const clientsQ = useClients(canAccess && isBoardViewer);
+  const profilesQ = useProfiles(canAccess && isBoardViewer && (isSuperAdmin || can("users", "view") || can("crew", "view") || fullScope));
 
   const vehiclesQ = useQuery({
     queryKey: ["company_vehicles"],
@@ -267,7 +271,9 @@ export function OfficeBoard() {
   const rawCrew = crewQ.data ?? [];
   const profileList = profilesQ.data ?? [];
   const profileByUserId = new Map(profileList.map((p) => [p.id, p]));
-  const activeCrew = isBoardViewer ? assignableCrew(rawCrew, profileList).filter((c) => c.is_active) : rawCrew;
+  const activeCrew = isBoardViewer
+    ? (profileList.length > 0 ? assignableCrew(rawCrew, profileList) : rawCrew).filter((c) => c.is_active)
+    : rawCrew;
   const crewMap = new Map(rawCrew.map((c) => [c.id, c]));
   const shortNameOf = (memberId: string): string => {
     const m = crewMap.get(memberId);
@@ -280,7 +286,11 @@ export function OfficeBoard() {
   const unavail = unavailQ.data ?? [];
 
   if (!isBoardViewer) {
-    const myMember = rawCrew.find((c) => c.user_id === user?.id) ?? null;
+    const emailNorm = profile?.email?.trim().toLowerCase() ?? "";
+    const myMember =
+      rawCrew.find((c) => c.user_id === user?.id) ??
+      rawCrew.find((c) => Boolean(emailNorm) && c.email?.trim().toLowerCase() === emailNorm) ??
+      null;
     return (
       <CrewSelfServiceView
         myMember={myMember} tasks={tasks} taskCrew={taskCrew} unavailability={unavail}
@@ -361,6 +371,7 @@ export function OfficeBoard() {
   }
 
   function toggleCrewMemberInForm(memberId: string) {
+    if (!canEditBoard) return;
     setForm((cur) => {
       const exists = cur.crew.some((c) => c.crew_member_id === memberId);
       if (exists) {
@@ -378,10 +389,12 @@ export function OfficeBoard() {
   }
 
   function patchCrewRow(memberId: string, patch: Partial<CrewDraftRow>) {
+    if (!canEditBoard) return;
     setForm((cur) => ({ ...cur, crew: cur.crew.map((c) => (c.crew_member_id === memberId ? { ...c, ...patch } : c)) }));
   }
 
   function toggleCrewRole(memberId: string, role: string) {
+    if (!canEditBoard) return;
     setForm((cur) => ({
       ...cur,
       crew: cur.crew.map((c) => {
@@ -434,7 +447,7 @@ export function OfficeBoard() {
   }
 
   async function confirmDeleteTask() {
-    if (!deleteTarget) return;
+    if (!deleteTarget || !canEditBoard) return;
     const { error } = await db.from("dispatch_tasks").delete().eq("id", deleteTarget.id);
     setDeleteTarget(null);
     if (error) { toast.error("לא הצלחנו למחוק את המשימה"); return; }
@@ -443,6 +456,7 @@ export function OfficeBoard() {
   }
 
   function sendSingleTaskWa(task: DispatchTask) {
+    if (!canEditBoard) return;
     const tc = crewByTask.get(task.id) ?? [];
     if (!tc.length) { toast.error("טרם שובצו עובדים למשימה זו"); return; }
     const lead = tc.find((c) => c.task_roles.some((r) => r.includes("ראש צוות"))) ?? tc[0];
@@ -528,9 +542,11 @@ export function OfficeBoard() {
             בנק אירועים ({bankEvents.length})
           </Button>
 
-          <Button type="button" size="sm" className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700" onClick={() => setWaDialogOpen(true)}>
-            <MessageCircle className="size-3.5" /> שלח סידור ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
-          </Button>
+          {canEditBoard ? (
+            <Button type="button" size="sm" className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700" onClick={() => setWaDialogOpen(true)}>
+              <MessageCircle className="size-3.5" /> שלח סידור ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
+            </Button>
+          ) : null}
 
           {canEditBoard ? (
             <Button type="button" size="sm" className="h-8 text-xs" onClick={() => openNewTask(selectedDay)}>
@@ -581,9 +597,11 @@ export function OfficeBoard() {
               </button>
             );
           })}
-          <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
-            <Ban className="size-3 text-red-600" /> + אילוץ עובד
-          </button>
+          {canEditBoard ? (
+            <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
+              <Ban className="size-3 text-red-600" /> + אילוץ עובד
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -655,19 +673,20 @@ export function OfficeBoard() {
                                     <span className="text-[10px] font-medium text-muted-foreground/80">ללא שעה</span>
                                   )}
                                 </div>
-                                <div className="flex shrink-0 items-center gap-0.5">
-                                  {task.event_id && canEditBoard ? (
-                                    <button type="button" onClick={(e) => { e.stopPropagation(); setEqChangeEvent({ id: task.event_id!, title: fullTitle }); }} className="rounded p-0.5 text-indigo-700 hover:bg-indigo-100" title="עדכון / שינוי ציוד לאירוע (+/-) והתראה למשרד">
-                                      <PackagePlus className="size-3" />
+                                {canEditBoard ? (
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    {task.event_id ? (
+                                      <button type="button" onClick={(e) => { e.stopPropagation(); setEqChangeEvent({ id: task.event_id!, title: fullTitle }); }} className="rounded p-0.5 text-indigo-700 hover:bg-indigo-100" title="עדכון / שינוי ציוד לאירוע (+/-) והתראה למשרד">
+                                        <PackagePlus className="size-3" />
+                                      </button>
+                                    ) : null}
+                                    <button type="button" onClick={(e) => { e.stopPropagation(); sendSingleTaskWa(task); }} className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100" title="שלח משימה בוואטסאפ לראש הצוות">
+                                      <MessageCircle className="size-3" />
                                     </button>
-                                  ) : null}
-                                  <button type="button" onClick={(e) => { e.stopPropagation(); sendSingleTaskWa(task); }} className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100" title="שלח משימה בוואטסאפ לראש הצוות">
-                                    <MessageCircle className="size-3" />
-                                  </button>
-                                </div>
+                                  </div>
+                                ) : null}
                               </div>
 
-                              {/* שם הלקוח בשורה נפרדת מעל מקום האירוע */}
                               {clientLine ? (
                                 <p className="truncate text-[11px] font-extrabold leading-tight text-indigo-950">
                                   {clientLine}
@@ -809,7 +828,7 @@ export function OfficeBoard() {
       <Dialog
         open={editorOpen}
         onOpenChange={(v) => { if (!saving) setEditorOpen(v); }}
-        title={form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
+        title={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
         description="המשימה מופיעה בלוח התפעול בלבד ואינה יוצרת כפילויות ביומן המכירות והנהלת החשבונות"
         size="lg"
         footer={
@@ -834,13 +853,13 @@ export function OfficeBoard() {
               ) : null}
             </div>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>ביטול</Button>
+              <Button type="button" variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>{canEditBoard ? "ביטול" : "סגירה"}</Button>
               {canEditBoard ? <Button type="button" onClick={saveTask} disabled={saving}>{saving ? "שומר…" : "שמירת שיבוץ"}</Button> : null}
             </div>
           </div>
         }
       >
-        <div className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
+        <fieldset disabled={!canEditBoard} className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
           <div>
             <p className="mb-1.5 text-xs font-bold text-muted-foreground">סוג פעולה (סימן המים על הכרטיסייה)</p>
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
@@ -947,27 +966,29 @@ export function OfficeBoard() {
           </div>
 
           <div className="rounded-xl border border-border bg-muted/20 p-3">
-            <p className="mb-2 text-xs font-bold text-foreground">בחר אנשי צוות למשימה ({form.crew.length} נבחרו)</p>
-            <div className="flex flex-wrap gap-1.5">
-              {activeCrew.map((m) => {
-                const selected = form.crew.some((c) => c.crew_member_id === m.id);
-                const blocked = unavail.find((u) => u.crew_member_id === m.id && u.unavailable_date === form.task_date);
-                return (
-                  <button
-                    key={m.id} type="button"
-                    onClick={() => {
-                      if (blocked && !selected) toast.warning(`שים לב: ${m.full_name} דיווח אי-זמינות ביום זה (${blocked.reason || "ללא סיבה"})`);
-                      toggleCrewMemberInForm(m.id);
-                    }}
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${selected ? "border-primary bg-primary text-primary-foreground" : blocked ? "border-red-300 bg-red-50 text-red-800" : "border-border bg-background text-foreground hover:bg-muted"}`}
-                  >
-                    {shortNameOf(m.id)}
-                    {shortNameOf(m.id) !== m.full_name ? <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span> : null}{" "}
-                    {blocked ? "⛔" : ""}
-                  </button>
-                );
-              })}
-            </div>
+            <p className="mb-2 text-xs font-bold text-foreground">אנשי צוות במשימה ({form.crew.length} נבחרו)</p>
+            {canEditBoard ? (
+              <div className="flex flex-wrap gap-1.5">
+                {activeCrew.map((m) => {
+                  const selected = form.crew.some((c) => c.crew_member_id === m.id);
+                  const blocked = unavail.find((u) => u.crew_member_id === m.id && u.unavailable_date === form.task_date);
+                  return (
+                    <button
+                      key={m.id} type="button"
+                      onClick={() => {
+                        if (blocked && !selected) toast.warning(`שים לב: ${m.full_name} דיווח אי-זמינות ביום זה (${blocked.reason || "ללא סיבה"})`);
+                        toggleCrewMemberInForm(m.id);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${selected ? "border-primary bg-primary text-primary-foreground" : blocked ? "border-red-300 bg-red-50 text-red-800" : "border-border bg-background text-foreground hover:bg-muted"}`}
+                    >
+                      {shortNameOf(m.id)}
+                      {shortNameOf(m.id) !== m.full_name ? <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span> : null}{" "}
+                      {blocked ? "⛔" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
 
             {form.crew.length > 0 ? (
               <div className="mt-3 space-y-2.5 border-t border-border pt-3">
@@ -985,6 +1006,7 @@ export function OfficeBoard() {
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-900">
                           <Checkbox
                             checked={row.uses_personal_car}
+                            disabled={!canEditBoard}
                             onCheckedChange={(val) => patchCrewRow(row.crew_member_id, { uses_personal_car: val, rides_with_member_id: val ? "" : row.rides_with_member_id })}
                             label={`רכב אישי ל${member.full_name}`}
                           />
@@ -1038,7 +1060,7 @@ export function OfficeBoard() {
               <Textarea id="task-ops-notes" value={form.ops_notes} onChange={(e) => setForm((c) => ({ ...c, ops_notes: e.target.value }))} placeholder="לדוגמה: פריקה מהשער הדרומי, לתאם כניסה עם הקב״ט" rows={2} className="min-h-16 text-xs" />
             </Field>
           </div>
-        </div>
+        </fieldset>
       </Dialog>
 
       <DailyWhatsappDialog
