@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Ban, CalendarDays, Camera, Car, Check, Clock, Copy, Edit3, FileText, MessageCircle, PackagePlus, RefreshCw, Send, Trash2, Truck } from "lucide-react";
+import {
+  Ban, CalendarDays, Camera, Car, Check, Clock, Copy, Edit3,
+  MessageCircle, PackagePlus, Phone, PhoneOff, RefreshCw, Send, Trash2, Truck,
+} from "lucide-react";
 import { toast } from "sonner";
 import { db, dataApiToken } from "@/integrations/neon/client";
 import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
@@ -157,10 +160,29 @@ export function buildWorkerDayWhatsappMessage({
     if (!mine) return;
     const meta = TASK_TYPE_META[task.task_type];
     const title = taskDisplayTitle(task, eventsMap);
-    const teammates = tc
-      .filter((c) => c.crew_member_id !== member.id)
+    const otherCrewRows = tc.filter((c) => c.crew_member_id !== member.id);
+    const teammates = otherCrewRows
       .map((c) => crewMap.get(c.crew_member_id)?.full_name)
       .filter(Boolean);
+
+    const offlineTeammates = otherCrewRows
+      .map((c) => ({ row: c, cm: crewMap.get(c.crew_member_id) }))
+      .filter((x): x is { row: DispatchTaskCrew; cm: CrewMember } => Boolean(x.cm && x.cm.no_smartphone));
+
+    const hasAnyLeadOnTask = tc.some(
+      (c) =>
+        c.task_roles.some((r) => r.includes("ראש צוות")) &&
+        !crewMap.get(c.crew_member_id)?.no_smartphone,
+    );
+    const amILead = mine.task_roles.some((r) => r.includes("ראש צוות"));
+    const amIDriver = mine.task_roles.includes("נהג") || mine.uses_personal_car;
+    const shouldRemindOffline =
+      offlineTeammates.length > 0 &&
+      (amILead ||
+        offlineTeammates.some((x) => x.row.rides_with_member_id === member.id) ||
+        (!hasAnyLeadOnTask && amIDriver) ||
+        !hasAnyLeadOnTask);
+
     const times = [
       task.warehouse_time ? `מחסן: ${timeShort(task.warehouse_time)}` : null,
       task.start_time ? `התחלה: ${timeShort(task.start_time)}` : null,
@@ -173,6 +195,12 @@ export function buildWorkerDayWhatsappMessage({
     if (mine.task_roles.length) lines.push(`תפקידך באירוע: ${mine.task_roles.join(" · ")}`);
     lines.push(`רכב והסעה: ${describeRideForMember(mine, tc, task, crewMap, vehicleMap)}`);
     if (teammates.length) lines.push(`צוות איתך: ${teammates.join(", ")}`);
+    if (shouldRemindOffline) {
+      const offlineDesc = offlineTeammates
+        .map(({ cm }) => `${cm.full_name}${cm.phone ? ` (${cm.phone})` : ""}`)
+        .join(", ");
+      lines.push(`📞 שים לב (ללא וואטסאפ בצוות — נא לוודא טלפונית): ${offlineDesc}`);
+    }
     if (rolloverEv) lines.push(`גלגול ציוד ליעד: ${rolloverEv.title} (${dateShort(rolloverEv.event_date)})`);
     if (task.equipment_notes?.trim()) lines.push(`ציוד/תצורה: ${task.equipment_notes.trim()}`);
     if (task.ops_notes?.trim()) lines.push(`דגשים: ${task.ops_notes.trim()}`);
@@ -234,7 +262,7 @@ export function EquipmentChangeDialog({
     });
     setBusy(false);
     if (error) {
-      toast.error("לא הצלחנו לשמור את שינוי הציוד — ודא שהרצת את ה-SQL של שלב ב׳ ב-Neon");
+      toast.error("לא הצלחנו לשמור את שינוי הציוד");
       return;
     }
     toast.success("שינוי הציוד עודכן בדוח האירוע ונשלחה התראה למשרד לעדכון ההצעה");
@@ -506,6 +534,9 @@ export function DailyWhatsappDialog({
           vehicleMap,
           origin,
         });
+        const waPhone = normalizeWaPhone(member.phone);
+        const noWhatsapp = Boolean(member.no_smartphone);
+        const canReceiveWa = Boolean(waPhone) && !noWhatsapp;
         const allSent = rows.length > 0 && rows.every((r) => Boolean(r.whatsapp_sent_at));
         const someSent = rows.some((r) => Boolean(r.whatsapp_sent_at));
         const latestSentAt = rows
@@ -517,7 +548,9 @@ export function DailyWhatsappDialog({
           member,
           tasks,
           message,
-          waPhone: normalizeWaPhone(member.phone),
+          waPhone,
+          noWhatsapp,
+          canReceiveWa,
           allSent,
           someSent,
           latestSentAt,
@@ -531,9 +564,9 @@ export function DailyWhatsappDialog({
   if (open && currentKey !== initKey) {
     setInitKey(currentKey);
     const nextSel: Record<string, boolean> = {};
-    const hasUnsentWithPhone = workerBundles.some((w) => Boolean(w.waPhone) && !w.allSent);
+    const hasUnsentEligible = workerBundles.some((w) => w.canReceiveWa && !w.allSent);
     for (const w of workerBundles) {
-      nextSel[w.member.id] = Boolean(w.waPhone) && (hasUnsentWithPhone ? !w.allSent : true);
+      nextSel[w.member.id] = w.canReceiveWa && (hasUnsentEligible ? !w.allSent : true);
     }
     setSelectedIds(nextSel);
     setLastResults({});
@@ -582,11 +615,12 @@ export function DailyWhatsappDialog({
   }, [open]);
 
   async function sendViaApi(targets: typeof workerBundles, isSingle = false) {
-    if (!targets.length) {
-      toast.error("לא נבחרו עובדים עם מספר טלפון תקין לשליחה");
+    const eligible = targets.filter((w) => w.canReceiveWa);
+    if (!eligible.length) {
+      toast.error("לא נבחרו עובדים עם וואטסאפ פעיל לשליחה");
       return;
     }
-    if (isSingle) setSingleBusyId(targets[0].member.id);
+    if (isSingle) setSingleBusyId(eligible[0].member.id);
     else setBulkBusy(true);
 
     try {
@@ -602,7 +636,7 @@ export function DailyWhatsappDialog({
         headers,
         credentials: "include",
         body: JSON.stringify({
-          recipients: targets.map((w) => ({
+          recipients: eligible.map((w) => ({
             member_id: w.member.id,
             member_name: w.member.full_name,
             phone: w.waPhone,
@@ -629,7 +663,13 @@ export function DailyWhatsappDialog({
       const sent = Number(data.sentCount || 0);
       const failed = Number(data.failedCount || 0);
       if (sent > 0 && failed === 0) {
-        toast.success(isSingle ? `ההודעה נשלחה אוטומטית ל-${targets[0].member.full_name}` : `נשלחו בהצלחה ${sent} הודעות וואטסאפ אוטומטיות!`);
+        toast.success(
+          isSingle
+            ? `ההודעה נשלחה אוטומטית ל-${eligible[0].member.full_name}`
+            : data.queued
+              ? `${sent} הודעות נכנסו לתור שליחה בטוח ברקע (יגיעו לצוות בהדרגה בדקות הקרובות)`
+              : `נשלחו בהצלחה ${sent} הודעות וואטסאפ אוטומטיות!`,
+        );
       } else if (sent > 0 && failed > 0) {
         toast.warning(`נשלחו ${sent} הודעות, ו-${failed} נכשלו (בדוק פירוט ברשימה)`);
       } else {
@@ -671,10 +711,12 @@ export function DailyWhatsappDialog({
       const tc = crewByTask.get(task.id) ?? [];
       const names = tc
         .map((c) => {
-          const n = crewMap.get(c.crew_member_id)?.full_name ?? "";
-          if (c.uses_personal_car) return `${n} (רכב אישי)`;
-          if (c.rides_with_member_id) return `${n} (נוסע עם ${crewMap.get(c.rides_with_member_id)?.full_name ?? ""})`;
-          return n;
+          const cm = crewMap.get(c.crew_member_id);
+          const n = cm?.full_name ?? "";
+          const kosherTag = cm?.no_smartphone ? " [ללא וואטסאפ]" : "";
+          if (c.uses_personal_car) return `${n} (רכב אישי)${kosherTag}`;
+          if (c.rides_with_member_id) return `${n} (נוסע עם ${crewMap.get(c.rides_with_member_id)?.full_name ?? ""})${kosherTag}`;
+          return `${n}${kosherTag}`;
         })
         .filter(Boolean);
       lines.push(`• [${meta.label}] ${title}`);
@@ -686,18 +728,20 @@ export function DailyWhatsappDialog({
     toast.success("הסידור המרוכז הועתק — אפשר להדביק בקבוצת הוואטסאפ");
   }
 
-  const selectedBundles = workerBundles.filter((w) => selectedIds[w.member.id] && Boolean(w.waPhone));
-  const missingPhoneCount = workerBundles.filter((w) => !w.waPhone).length;
+  const selectedBundles = workerBundles.filter((w) => selectedIds[w.member.id] && w.canReceiveWa);
+  const eligibleCount = workerBundles.filter((w) => w.canReceiveWa).length;
+  const offlineOrKosherCount = workerBundles.filter((w) => w.noWhatsapp).length;
+  const missingPhoneCount = workerBundles.filter((w) => !w.waPhone && !w.noWhatsapp).length;
 
-  function selectAllWithPhone() {
+  function selectAllEligible() {
     const next: Record<string, boolean> = {};
-    for (const w of workerBundles) next[w.member.id] = Boolean(w.waPhone);
+    for (const w of workerBundles) next[w.member.id] = w.canReceiveWa;
     setSelectedIds(next);
   }
 
   function selectOnlyUnsent() {
     const next: Record<string, boolean> = {};
-    for (const w of workerBundles) next[w.member.id] = Boolean(w.waPhone) && !w.allSent;
+    for (const w of workerBundles) next[w.member.id] = w.canReceiveWa && !w.allSent;
     setSelectedIds(next);
   }
 
@@ -706,7 +750,7 @@ export function DailyWhatsappDialog({
       open={open}
       onOpenChange={(v) => { if (!bulkBusy) onOpenChange(v); }}
       title={`שליחת סידור עבודה — ${weekdayShort(dayDate)} ${dateShort(dayDate)}`}
-      description="שליחה אוטומטית בלחיצה אחת לכל הצוות דרך הוואטסאפ המשרדי (Green-API)"
+      description="שליחה אוטומטית בלחיצה אחת לכל הצוות דרך הוואטסאפ המשרדי (לעובדים ללא וואטסאפ מתווספת תזכורת לראש הצוות)"
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -759,11 +803,11 @@ export function DailyWhatsappDialog({
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <button
                   type="button"
-                  onClick={selectAllWithPhone}
+                  onClick={selectAllEligible}
                   disabled={bulkBusy}
                   className="rounded-md border border-border bg-background px-2 py-1 font-semibold hover:bg-muted"
                 >
-                  בחר הכל ({workerBundles.length - missingPhoneCount})
+                  בחר הכל ({eligibleCount})
                 </button>
                 <button
                   type="button"
@@ -773,9 +817,14 @@ export function DailyWhatsappDialog({
                 >
                   רק מי שטרם נשלח לו
                 </button>
+                {offlineOrKosherCount > 0 ? (
+                  <span className="text-[11px] font-semibold text-amber-900">
+                    · {offlineOrKosherCount} ללא וואטסאפ (תזכורת לראש צוות)
+                  </span>
+                ) : null}
                 {missingPhoneCount > 0 ? (
-                  <span className="text-[11px] font-semibold text-amber-800">
-                    ({missingPhoneCount} ללא טלפון מוגדר)
+                  <span className="text-[11px] font-semibold text-red-700">
+                    · {missingPhoneCount} חסר טלפון
                   </span>
                 ) : null}
               </div>
@@ -788,7 +837,7 @@ export function DailyWhatsappDialog({
               >
                 <Send className="size-4" />
                 {bulkBusy
-                  ? `שולח אוטומטית ל-${selectedBundles.length} עובדים…`
+                  ? `מכניס לתור שליחה…`
                   : `שלח עכשיו אוטומטית (${selectedBundles.length} עובדים)`}
               </Button>
             </div>
@@ -800,8 +849,8 @@ export function DailyWhatsappDialog({
         ) : (
           <div className="max-h-[52vh] space-y-2.5 overflow-y-auto pe-1">
             {workerBundles.map((bundle) => {
-              const { member, tasks, message, waPhone, allSent, someSent, latestSentAt } = bundle;
-              const checked = Boolean(selectedIds[member.id]) && Boolean(waPhone);
+              const { member, tasks, message, waPhone, noWhatsapp, canReceiveWa, allSent, someSent, latestSentAt } = bundle;
+              const checked = Boolean(selectedIds[member.id]) && canReceiveWa;
               const sendRes = lastResults[member.id];
               const sentClock = latestSentAt
                 ? new Intl.DateTimeFormat("he-IL", { hour: "2-digit", minute: "2-digit" }).format(new Date(latestSentAt))
@@ -811,25 +860,31 @@ export function DailyWhatsappDialog({
                 <div
                   key={member.id}
                   className={`rounded-xl border p-3 transition-colors ${
-                    sendRes?.ok
-                      ? "border-emerald-300 bg-emerald-50/40"
-                      : sendRes && !sendRes.ok
-                        ? "border-red-300 bg-red-50/40"
-                        : "border-border bg-muted/20"
+                    noWhatsapp
+                      ? "border-amber-200 bg-amber-50/35"
+                      : sendRes?.ok
+                        ? "border-emerald-300 bg-emerald-50/40"
+                        : sendRes && !sendRes.ok
+                          ? "border-red-300 bg-red-50/40"
+                          : "border-border bg-muted/20"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <Checkbox
                         checked={checked}
-                        disabled={!waPhone || bulkBusy}
+                        disabled={!canReceiveWa || bulkBusy}
                         onCheckedChange={(v) => setSelectedIds((cur) => ({ ...cur, [member.id]: v }))}
                         label={`בחר את ${member.full_name} לשליחה אוטומטית`}
                       />
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <p className="text-sm font-bold text-foreground">{member.full_name}</p>
-                          {sendRes?.ok || allSent ? (
+                          {noWhatsapp ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                              <PhoneOff className="size-3" /> טלפון כשר / ללא וואטסאפ (מתוזכר לראש צוות)
+                            </span>
+                          ) : sendRes?.ok || allSent ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                               <Check className="size-3" /> נשלח{sentClock ? ` (${sentClock})` : ""}
                             </span>
@@ -845,7 +900,7 @@ export function DailyWhatsappDialog({
                           ) : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                          {tasks.length} תחנות ביום זה · {member.phone || "ללא טלפון (הגדר בניהול משתמשים)"}
+                          {tasks.length} תחנות ביום זה · {member.phone || "ללא טלפון מוגדר"}
                         </p>
                       </div>
                     </div>
@@ -858,13 +913,21 @@ export function DailyWhatsappDialog({
                         disabled={bulkBusy}
                         onClick={async () => {
                           await navigator.clipboard.writeText(message);
-                          toast.success(`ההודעה של ${member.full_name} הועתקה`);
+                          toast.success(`הסידור של ${member.full_name} הועתק`);
                         }}
                       >
                         <Copy className="size-3.5" /> העתק
                       </Button>
 
-                      {apiStatus.authorized && waPhone ? (
+                      {noWhatsapp ? (
+                        member.phone ? (
+                          <Button asChild variant="outline" size="sm" className="border-amber-300 bg-white text-amber-950 hover:bg-amber-50">
+                            <a href={`tel:${member.phone}`}>
+                              <Phone className="size-3.5 text-amber-700" /> חיוג
+                            </a>
+                          </Button>
+                        ) : null
+                      ) : apiStatus.authorized && canReceiveWa ? (
                         <Button
                           type="button"
                           size="sm"
@@ -891,7 +954,7 @@ export function DailyWhatsappDialog({
 
                   <details className="mt-2">
                     <summary className="cursor-pointer select-none text-[11px] font-semibold text-muted-foreground hover:text-foreground">
-                      הצג תוכן ההודעה ({tasks.length} תחנות)
+                      הצג תוכן הסידור ({tasks.length} תחנות)
                     </summary>
                     <pre className="mt-1.5 whitespace-pre-wrap rounded-lg border border-border/60 bg-background p-2.5 font-sans text-xs leading-relaxed text-foreground">
                       {message}
@@ -1284,22 +1347,24 @@ export function CrewMemberScheduleDialog({
       open={Boolean(member)}
       onOpenChange={(v) => { if (!v) onClose(); }}
       title={`${member.full_name}${shortName && shortName !== member.full_name ? ` (${shortName})` : ""}`}
-      description={`פירוט שיבוצים, שעות ואילוצים · ${weekdayShort(selectedDay)} ${dateShort(selectedDay)}${member.phone ? ` · ${member.phone}` : ""}`}
+      description={`פירוט שיבוצים, שעות ואילוצים · ${weekdayShort(selectedDay)} ${dateShort(selectedDay)}${member.phone ? ` · ${member.phone}` : ""}${member.no_smartphone ? " · ללא וואטסאפ" : ""}`}
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const id = member.id;
-              onClose();
-              onOpenAddUnavail(id);
-            }}
-          >
-            <Ban className="size-3.5 text-red-600" /> הוסף אילוץ / חופש לעובד
-          </Button>
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const id = member.id;
+                onClose();
+                onOpenAddUnavail(id);
+              }}
+            >
+              <Ban className="size-3.5 text-red-600" /> הוסף אילוץ / חופש לעובד
+            </Button>
+          ) : <span />}
           <Button type="button" variant="outline" onClick={onClose}>
             סגירה
           </Button>
