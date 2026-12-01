@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Copy, History, KeyRound, Mail, MailPlus, MessageCircle, Phone, Search, Settings, Trash2, UserCog, X } from "lucide-react";
+import { CalendarRange, Copy, History, KeyRound, Mail, MailPlus, MessageCircle, Phone, Search, Settings, Trash2, UserCog, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useAllPermissions, useInvites, usePasswordResets, useProfiles } from "@/hooks/use-data";
@@ -171,12 +171,12 @@ function KmRateField({ profile, onSave }: { profile: Profile; onSave: (value: nu
 
 function UsersPage() {
   const qc = useQueryClient();
-  const { user, isSuperAdmin, effectiveRole, can } = useSession();
-  const canUsers = can("users", "view");
-  const canManageUsers = can("users", "edit");
+  const { user, isSuperAdmin, can } = useSession();
+  const canUsers = isSuperAdmin || can("users", "view");
+  const canManageUsers = isSuperAdmin || can("users", "edit");
   const securityAccess = useSecurityAccess();
-  const canManagePermissions = canManageUsers && securityAccess.canReset;
-  const canDeleteUsers = Boolean(user?.id) && (isSuperAdmin || effectiveRole === "admin");
+  const canManagePermissions = isSuperAdmin || (canManageUsers && securityAccess.canReset);
+  const canDeleteUsers = Boolean(user?.id) && (isSuperAdmin || canManagePermissions);
   const profilesQ = useProfiles(canUsers);
   const permsQ = useAllPermissions(canUsers);
   const invitesQ = useInvites(canUsers);
@@ -203,7 +203,7 @@ function UsersPage() {
   const resetOpenRef = useRef(resetOpen);
   resetOpenRef.current = resetOpen;
 
-  const profiles = profilesQ.data ?? [];
+  const profiles = (profilesQ.data ?? []).filter((p) => !p.email.toLowerCase().startsWith("legacy-"));
   const allPerms = permsQ.data ?? [];
   const invites = invitesQ.data ?? [];
   const resets = resetsQ.data ?? [];
@@ -324,6 +324,7 @@ function UsersPage() {
       toast.error("התפקיד עודכן, אבל ההרשאות לא נשמרו. נסה שוב.");
       return;
     }
+    setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, role } : cur));
     toast.success(`התפקיד של ${profile.full_name} עודכן ל${ROLE_LABELS[role]}`);
     profilesQ.refetch();
     permsQ.refetch();
@@ -338,7 +339,42 @@ function UsersPage() {
       toast.error("לא הצלחנו לעדכן את סטטוס המשתמש");
       return;
     }
+    setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, is_active: active } : cur));
     toast.success(active ? "המשתמש הופעל" : "המשתמש הושבת");
+    profilesQ.refetch();
+  }
+
+  async function toggleFullCalendarAccess(profile: Profile, enabled: boolean) {
+    if (!canManagePermissions) return;
+    setSaving(profile.id);
+    const { error } = await db
+      .from("profiles")
+      .update({ full_calendar_access: enabled })
+      .eq("id", profile.id);
+    if (error) {
+      setSaving(null);
+      toast.error("לא הצלחנו לעדכן את חשיפת היומן — ודא שהרצת את סקריפט ה-SQL ולחצת Refresh schema");
+      return;
+    }
+    if (enabled) {
+      const curCal = permsFor(profile.id).find((p) => p.module === "calendar");
+      if (!curCal?.can_view) {
+        await db.from("user_permissions").upsert({
+          user_id: profile.id,
+          module: "calendar",
+          can_view: true,
+          can_edit: curCal?.can_edit ?? false,
+        });
+        permsQ.refetch();
+      }
+    }
+    setSaving(null);
+    setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, full_calendar_access: enabled } : cur));
+    toast.success(
+      enabled
+        ? `${profile.full_name} חשוף כעת לכל היומן ודוחות הציוד לחלוקת מלאי (ללא מחירים)`
+        : "חשיפת היומן הוחזרה לשיבוצים אישיים בלבד",
+    );
     profilesQ.refetch();
   }
 
@@ -358,6 +394,7 @@ function UsersPage() {
       toast.error("לא הצלחנו לעדכן את מצב האישור");
       return;
     }
+    setSettingsTarget((cur) => (cur && cur.id === profile.id ? { ...cur, approval_status: status } : cur));
     toast.success(
       status === "approved" ? "המשתמש אושר" : status === "rejected" ? "הבקשה נדחתה" : "המשתמש הוחזר להמתנה",
     );
@@ -381,7 +418,7 @@ function UsersPage() {
       toast.error("לא הצלחנו לעדכן את ההרשאה");
       return;
     }
-    toast.success("ההרשאה עודכנה — תיכנס לתוקף בטעינה הבאה של המשתמש");
+    toast.success("ההרשאה עודכנה — תיכנס לתוקף מיד בטעינה הבאה");
     permsQ.refetch();
   }
 
@@ -532,7 +569,7 @@ function UsersPage() {
 
   return (
     <div>
-      <PageHeader title="ניהול משתמשים" description="תפקידים, הרשאות מודולים, טלפונים לוואטסאפ ומסמכי עובדים" />
+      <PageHeader title="ניהול משתמשים" description="תפקידים, הרשאות מודולים, מנהלי מחלקות, טלפונים לוואטסאפ ומסמכי עובדים" />
 
       <RolePermissionReset />
 
@@ -579,7 +616,7 @@ function UsersPage() {
         <div className="space-y-2">
           {filtered.map((profile) => {
             const isMe = profile.id === user?.id;
-            const displayRole = isMe ? effectiveRole : profile.role;
+            const displayRole = profile.role;
             const statusLabel = !profile.is_active
               ? "מושבת"
               : profile.approval_status === "approved"
@@ -615,6 +652,11 @@ function UsersPage() {
                     {profile.nickname ? (
                       <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800">
                         כינוי: {profile.nickname}
+                      </span>
+                    ) : null}
+                    {profile.full_calendar_access ? (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
+                        <CalendarRange className="size-3" /> מנהל מחלקה (יומן מלא)
                       </span>
                     ) : null}
                     {isMe ? <span className="text-[10px] text-muted-foreground">(אתה)</span> : null}
@@ -804,10 +846,10 @@ function UsersPage() {
           const profile = settingsTarget;
           const perms = permsFor(profile.id);
           const isMe = profile.id === user?.id;
-          const displayRole = isMe ? effectiveRole : profile.role;
+          const displayRole = profile.role;
           return (
             <div className="space-y-4">
-              <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
+              <div className="grid gap-4 lg:grid-cols-[270px_1fr]">
                 <div className="space-y-3">
                   <div className="flex items-center gap-2">
                     <Avatar name={profile.full_name} />
@@ -826,7 +868,7 @@ function UsersPage() {
                   <div>
                     <label htmlFor={`role-${profile.id}`} className="mb-1 block text-xs font-medium text-muted-foreground">תפקיד</label>
                     <Select id={`role-${profile.id}`} value={displayRole} onChange={(e) => changeRole(profile, e.target.value as Role)} disabled={saving === profile.id || isMe || !canManagePermissions} className="h-11 text-sm">
-                      {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{roleOptionLabel(r)}</option>)}
+                      {ROLE_OPTIONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                     </Select>
                   </div>
                   <div>
@@ -837,6 +879,22 @@ function UsersPage() {
                       <option value="rejected">נדחה</option>
                     </Select>
                   </div>
+
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-sky-950">מנהל מחלקה (יומן וציוד מלא)</span>
+                      <Switch
+                        checked={Boolean(profile.full_calendar_access)}
+                        onCheckedChange={(v) => void toggleFullCalendarAccess(profile, v)}
+                        disabled={saving === profile.id || !canManagePermissions}
+                        label={`חשיפת יומן מלאה ל-${profile.full_name}`}
+                      />
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-sky-900/85">
+                      חושף את כל האירועים ביומן ודוחות הציוד לצורך חלוקת מלאי במחסן (מסמן ב-★ את האירועים שמשובץ אליהם בפועל, וללא חשיפת מחירים).
+                    </p>
+                  </div>
+
                   <NicknameField profile={profile} disabled={!canManageUsers} onSave={(value) => changeNickname(profile, value)} />
                   <HourlyRateField profile={profile} onSave={(value) => changeHourlyRate(profile, value)} />
                   <KmRateField profile={profile} onSave={(value) => changeKmRate(profile, value)} />
@@ -846,8 +904,8 @@ function UsersPage() {
                   </div>
                 </div>
                 <div>
-                  <p className="mb-2 text-xs font-medium text-muted-foreground">הרשאות מודולים</p>
-                  <p className="mb-2 text-[11px] text-muted-foreground">שורת החיפוש מופיעה רק למי שמסומן כאן.</p>
+                  <p className="mb-2 text-xs font-medium text-muted-foreground">הרשאות מודולים (קובע בלעדית את הגישה במסד הנתונים ובתפריט)</p>
+                  <p className="mb-2 text-[11px] text-muted-foreground">כל מודול שאינו מסומן כאן חסום הרמטית למשתמש זה.</p>
                   <div className="overflow-x-auto rounded-lg border border-border">
                     <table className="w-full text-xs">
                       <thead>
@@ -870,12 +928,12 @@ function UsersPage() {
                               </td>
                               <td className="px-3 py-2 text-center">
                                 <div className="flex justify-center">
-                                  <Checkbox checked={canView} onCheckedChange={(v) => togglePermission(profile, m.key, "view", v)} disabled={saving === profile.id || isMe || !canManagePermissions} label={`צפייה ב${m.label} עבור ${profile.full_name}`} />
+                                  <Checkbox checked={canView} onCheckedChange={(v) => togglePermission(profile, m.key, "view", v)} disabled={saving === profile.id || (isMe && isSuperAdmin) || !canManagePermissions} label={`צפייה ב${m.label} עבור ${profile.full_name}`} />
                                 </div>
                               </td>
                               <td className="px-3 py-2 text-center">
                                 <div className="flex justify-center">
-                                  <Checkbox checked={canEdit} onCheckedChange={(v) => togglePermission(profile, m.key, "edit", v)} disabled={saving === profile.id || isMe || !canManagePermissions} label={`עריכה ב${m.label} עבור ${profile.full_name}`} />
+                                  <Checkbox checked={canEdit} onCheckedChange={(v) => togglePermission(profile, m.key, "edit", v)} disabled={saving === profile.id || (isMe && isSuperAdmin) || !canManagePermissions} label={`עריכה ב${m.label} עבור ${profile.full_name}`} />
                                 </div>
                               </td>
                             </tr>
@@ -996,9 +1054,5 @@ function UsersPage() {
       />
     </div>
   );
-}
-
-function roleOptionLabel(r: { value: Role; label: string }): string {
-  return r.label;
 }
 // END OF FILE - src/routes/_app.users.tsx
