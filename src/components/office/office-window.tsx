@@ -28,44 +28,118 @@ import type {
 
 export const TASK_TYPE_META: Record<
   DispatchTaskType,
-  { label: string; watermark: string; border: string; badge: string; dot: string }
+  { label: string; watermark: string; border: string; badge: string; strongBadge: string; watermarkTone: string; dot: string }
 > = {
   setup: {
     label: "הקמה",
     watermark: "הקמה",
-    border: "border-r-4 border-r-orange-500 bg-orange-50/35",
+    border: "border-r-4 border-r-orange-500 bg-orange-50/40",
     badge: "bg-orange-100 text-orange-800",
+    strongBadge: "border-orange-300 bg-orange-100/95 text-orange-950",
+    watermarkTone: "text-orange-700/[0.17]",
     dot: "bg-orange-500",
   },
   operation: {
     label: "הפעלה",
     watermark: "הפעלה",
-    border: "border-r-4 border-r-blue-600 bg-blue-50/35",
+    border: "border-r-4 border-r-blue-600 bg-blue-50/40",
     badge: "bg-blue-100 text-blue-800",
+    strongBadge: "border-blue-300 bg-blue-100/95 text-blue-950",
+    watermarkTone: "text-blue-700/[0.17]",
     dot: "bg-blue-600",
   },
   sub_zone: {
     label: "תת-זירה",
     watermark: "זירה",
-    border: "border-r-4 border-r-amber-500 bg-amber-50/40",
+    border: "border-r-4 border-r-amber-500 bg-amber-50/45",
     badge: "bg-amber-100 text-amber-900",
+    strongBadge: "border-amber-300 bg-amber-100/95 text-amber-950",
+    watermarkTone: "text-amber-700/[0.17]",
     dot: "bg-amber-500",
   },
   teardown: {
     label: "פירוק",
     watermark: "פירוק",
-    border: "border-r-4 border-r-rose-500 bg-rose-50/30",
+    border: "border-r-4 border-r-rose-500 bg-rose-50/35",
     badge: "bg-rose-100 text-rose-800",
+    strongBadge: "border-rose-300 bg-rose-100/95 text-rose-950",
+    watermarkTone: "text-rose-700/[0.17]",
     dot: "bg-rose-500",
   },
   rollover: {
     label: "גלגול ציוד",
     watermark: "גלגול",
-    border: "border-r-4 border-r-purple-600 bg-purple-50/35",
+    border: "border-r-4 border-r-purple-600 bg-purple-50/40",
     badge: "bg-purple-100 text-purple-800",
+    strongBadge: "border-purple-300 bg-purple-100/95 text-purple-950",
+    watermarkTone: "text-purple-700/[0.17]",
     dot: "bg-purple-600",
   },
 };
+
+export const TASK_TYPE_ORDER: DispatchTaskType[] = [
+  "setup",
+  "operation",
+  "sub_zone",
+  "teardown",
+  "rollover",
+];
+
+const VALID_TASK_TYPES = new Set<string>(TASK_TYPE_ORDER);
+const OPS_TYPES_PREFIX_RE = /^\[\[types:([a-z_,]+)\]\](?:\r?\n)?/;
+
+export function parseTaskOpsMeta(opsNotes: string | null | undefined): {
+  types: DispatchTaskType[] | null;
+  cleanNotes: string;
+} {
+  const raw = String(opsNotes ?? "");
+  const m = raw.match(OPS_TYPES_PREFIX_RE);
+  if (!m) return { types: null, cleanNotes: raw };
+  const parsed = m[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s): s is DispatchTaskType => VALID_TASK_TYPES.has(s));
+  const ordered = TASK_TYPE_ORDER.filter((t) => parsed.includes(t));
+  return {
+    types: ordered.length > 0 ? ordered : null,
+    cleanNotes: raw.slice(m[0].length),
+  };
+}
+
+export function cleanTaskOpsNotes(opsNotes: string | null | undefined): string {
+  return parseTaskOpsMeta(opsNotes).cleanNotes;
+}
+
+export function getTaskTypes(task: Pick<DispatchTask, "task_type" | "ops_notes">): DispatchTaskType[] {
+  const { types } = parseTaskOpsMeta(task.ops_notes);
+  if (types && types.length > 0) return types;
+  return VALID_TASK_TYPES.has(task.task_type) ? [task.task_type] : ["setup"];
+}
+
+export function encodeTaskOpsNotes(
+  types: DispatchTaskType[],
+  cleanNotes: string,
+): { primaryType: DispatchTaskType; encodedOpsNotes: string | null } {
+  const ordered = TASK_TYPE_ORDER.filter((t) => types.includes(t));
+  const normalized = ordered.length > 0 ? ordered : (["setup"] as DispatchTaskType[]);
+  const trimmed = cleanNotes.trim();
+  if (normalized.length === 1) {
+    return { primaryType: normalized[0], encodedOpsNotes: trimmed || null };
+  }
+  const header = `[[types:${normalized.join(",")}]]`;
+  return {
+    primaryType: normalized[0],
+    encodedOpsNotes: trimmed ? `${header}\n${trimmed}` : header,
+  };
+}
+
+export function formatTaskTypesLabel(types: DispatchTaskType[]): string {
+  return types.map((t) => TASK_TYPE_META[t].label).join(" + ");
+}
+
+export function formatTaskWatermark(types: DispatchTaskType[]): string {
+  return types.map((t) => TASK_TYPE_META[t].watermark).join(" · ");
+}
 
 export const TASK_ROLE_OPTIONS = [
   "ראש צוות - הקמה",
@@ -158,7 +232,9 @@ export function buildWorkerDayWhatsappMessage({
     const tc = crewByTask.get(task.id) ?? [];
     const mine = tc.find((c) => c.crew_member_id === member.id);
     if (!mine) return;
-    const meta = TASK_TYPE_META[task.task_type];
+    const taskTypes = getTaskTypes(task);
+    const typesLabel = formatTaskTypesLabel(taskTypes);
+    const cleanOps = cleanTaskOpsNotes(task.ops_notes).trim();
     const title = taskDisplayTitle(task, eventsMap);
     const otherCrewRows = tc.filter((c) => c.crew_member_id !== member.id);
     const teammates = otherCrewRows
@@ -190,7 +266,7 @@ export function buildWorkerDayWhatsappMessage({
     ].filter(Boolean);
     const rolloverEv = task.rollover_to_event_id ? eventsMap.get(task.rollover_to_event_id) : null;
 
-    lines.push(`${sorted.length > 1 ? `תחנה ${idx + 1} — ` : ""}${meta.label}: ${title}`);
+    lines.push(`${sorted.length > 1 ? `תחנה ${idx + 1} — ` : ""}${typesLabel}: ${title}`);
     if (times.length) lines.push(`שעות: ${times.join(" | ")}`);
     if (mine.task_roles.length) lines.push(`תפקידך באירוע: ${mine.task_roles.join(" · ")}`);
     lines.push(`רכב והסעה: ${describeRideForMember(mine, tc, task, crewMap, vehicleMap)}`);
@@ -203,7 +279,7 @@ export function buildWorkerDayWhatsappMessage({
     }
     if (rolloverEv) lines.push(`גלגול ציוד ליעד: ${rolloverEv.title} (${dateShort(rolloverEv.event_date)})`);
     if (task.equipment_notes?.trim()) lines.push(`ציוד/תצורה: ${task.equipment_notes.trim()}`);
-    if (task.ops_notes?.trim()) lines.push(`דגשים: ${task.ops_notes.trim()}`);
+    if (cleanOps) lines.push(`דגשים: ${cleanOps}`);
     if (mine.personal_note?.trim()) lines.push(`דגש אישי: ${mine.personal_note.trim()}`);
     if (task.event_id) lines.push(`דוח אירוע וסקיצות: ${origin}/events/${task.event_id}/crew-sheet`);
     lines.push("");
@@ -702,7 +778,7 @@ export function DailyWhatsappDialog({
   async function copyGroupSummary() {
     const lines = [`סידור עבודה מרוכז — ${weekdayShort(dayDate)} ${dateShort(dayDate)}:`, ""];
     for (const task of dayTasks) {
-      const meta = TASK_TYPE_META[task.task_type];
+      const typesLabel = formatTaskTypesLabel(getTaskTypes(task));
       const title = taskDisplayTitle(task, eventsMap);
       const vNames = [
         task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name : null,
@@ -719,7 +795,7 @@ export function DailyWhatsappDialog({
           return `${n}${kosherTag}`;
         })
         .filter(Boolean);
-      lines.push(`• [${meta.label}] ${title}`);
+      lines.push(`• [${typesLabel}] ${title}`);
       lines.push(`  מחסן: ${timeShort(task.warehouse_time)} | התחלה: ${timeShort(task.start_time)} | רכב: ${vNames.join(" + ") || "—"}`);
       lines.push(`  צוות: ${names.join(", ") || "טרם שובץ"}`);
       lines.push("");
@@ -1085,7 +1161,9 @@ export function CrewSelfServiceView({
       ) : (
         <div className="space-y-3">
           {myTasks.map((task) => {
-            const meta = TASK_TYPE_META[task.task_type];
+            const taskTypes = getTaskTypes(task);
+            const meta = TASK_TYPE_META[taskTypes[0]];
+            const cleanOps = cleanTaskOpsNotes(task.ops_notes).trim();
             const tc = crewByTask.get(task.id) ?? [];
             const mine = tc.find((c) => c.crew_member_id === myMember.id)!;
             const rideText = describeRideForMember(mine, tc, task, crewMap, vehicleMap);
@@ -1096,13 +1174,17 @@ export function CrewSelfServiceView({
               .filter(Boolean);
             return (
               <div key={task.id} className={`relative overflow-hidden rounded-xl border border-border bg-card p-4 shadow-xs ${meta.border}`}>
-                <span className="pointer-events-none absolute left-3 top-2 select-none text-3xl font-black text-foreground/[0.06]">
-                  {meta.watermark}
+                <span className={`pointer-events-none absolute left-3 top-2 select-none text-3xl font-black ${meta.watermarkTone}`}>
+                  {formatTaskWatermark(taskTypes)}
                 </span>
                 <div className="relative space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${meta.badge}`}>{meta.label}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {taskTypes.map((tp) => (
+                        <span key={tp} className={`rounded-md border px-2.5 py-0.5 text-[13px] font-black ${TASK_TYPE_META[tp].strongBadge}`}>
+                          {TASK_TYPE_META[tp].label}
+                        </span>
+                      ))}
                       <span className="text-xs font-semibold text-muted-foreground">
                         {weekdayShort(task.task_date)} · {dateShort(task.task_date)}
                       </span>
@@ -1147,7 +1229,7 @@ export function CrewSelfServiceView({
                   </div>
                   {teammates.length ? <p className="text-xs text-muted-foreground">צוות איתך: {teammates.join(", ")}</p> : null}
                   {task.equipment_notes ? <p className="rounded bg-amber-50 px-2.5 py-1 text-xs text-amber-900">ציוד/תצורה: {task.equipment_notes}</p> : null}
-                  {task.ops_notes ? <p className="text-xs text-muted-foreground">הערות תפעול: {task.ops_notes}</p> : null}
+                  {cleanOps ? <p className="text-xs text-muted-foreground">הערות תפעול: {cleanOps}</p> : null}
                   {mine.personal_note ? <p className="text-xs font-semibold text-indigo-800">דגש אישי עבורך: {mine.personal_note}</p> : null}
                 </div>
               </div>
@@ -1274,7 +1356,8 @@ export function CrewMemberScheduleDialog({
   }
 
   function renderTaskRow(task: DispatchTask, showDate: boolean) {
-    const meta = TASK_TYPE_META[task.task_type];
+    const taskTypes = getTaskTypes(task);
+    const meta = TASK_TYPE_META[taskTypes[0]];
     const tc = crewByTask.get(task.id) ?? [];
     const mine = tc.find((c) => c.crew_member_id === member!.id);
     const title = taskDisplayTitle(task, eventsMap);
@@ -1292,7 +1375,11 @@ export function CrewMemberScheduleDialog({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${meta.badge}`}>{meta.label}</span>
+            {taskTypes.map((tp) => (
+              <span key={tp} className={`rounded-md border px-2 py-0.5 text-xs font-extrabold ${TASK_TYPE_META[tp].strongBadge}`}>
+                {TASK_TYPE_META[tp].label}
+              </span>
+            ))}
             {showDate ? (
               <span className="text-xs font-bold text-foreground">
                 {weekdayShort(task.task_date)} · {dateShort(task.task_date)}
