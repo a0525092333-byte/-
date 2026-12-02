@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle, Ban, Car, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
+  AlertTriangle, ArrowLeft, Ban, Car, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   Clock, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
   PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Trash2, Truck,
 } from "lucide-react";
@@ -21,12 +21,79 @@ import { isFullScope } from "@/lib/scope";
 import { assignableCrew } from "@/lib/crew";
 import {
   CrewMemberScheduleDialog, CrewSelfServiceView, DailyWhatsappDialog, EquipmentChangeDialog,
-  TASK_ROLE_OPTIONS, TASK_TYPE_META, UnavailabilityDialog, buildWorkerDayWhatsappMessage,
-  crewBoardDisplayName, normalizeWaPhone, taskDisplayTitle,
+  TASK_ROLE_OPTIONS, TASK_TYPE_META, TASK_TYPE_ORDER, UnavailabilityDialog,
+  buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
+  encodeTaskOpsNotes, formatTaskTypesLabel, formatTaskWatermark, getTaskTypes,
+  normalizeWaPhone, taskDisplayTitle,
 } from "./office-window";
 import type {
   CompanyVehicle, CrewMember, CrewUnavailability, DispatchTask, DispatchTaskCrew, DispatchTaskType, EventRow,
 } from "@/lib/types";
+
+type LanePalette = {
+  ring: string;
+  headerBg: string;
+  arrowPill: string;
+  bridgeLine: string;
+};
+
+const LANE_PALETTES: LanePalette[] = [
+  {
+    ring: "border-indigo-400/90 ring-1 ring-indigo-300/60",
+    headerBg: "bg-indigo-50/80 border-b border-indigo-200/70",
+    arrowPill: "border-indigo-300 bg-indigo-50/90 text-indigo-700",
+    bridgeLine: "border-indigo-300/80 bg-indigo-50/40 text-indigo-800",
+  },
+  {
+    ring: "border-teal-400/90 ring-1 ring-teal-300/60",
+    headerBg: "bg-teal-50/80 border-b border-teal-200/70",
+    arrowPill: "border-teal-300 bg-teal-50/90 text-teal-700",
+    bridgeLine: "border-teal-300/80 bg-teal-50/40 text-teal-800",
+  },
+  {
+    ring: "border-purple-400/90 ring-1 ring-purple-300/60",
+    headerBg: "bg-purple-50/80 border-b border-purple-200/70",
+    arrowPill: "border-purple-300 bg-purple-50/90 text-purple-700",
+    bridgeLine: "border-purple-300/80 bg-purple-50/40 text-purple-800",
+  },
+  {
+    ring: "border-amber-400/90 ring-1 ring-amber-300/60",
+    headerBg: "bg-amber-50/80 border-b border-amber-200/70",
+    arrowPill: "border-amber-300 bg-amber-50/90 text-amber-800",
+    bridgeLine: "border-amber-300/80 bg-amber-50/40 text-amber-900",
+  },
+  {
+    ring: "border-sky-400/90 ring-1 ring-sky-300/60",
+    headerBg: "bg-sky-50/80 border-b border-sky-200/70",
+    arrowPill: "border-sky-300 bg-sky-50/90 text-sky-700",
+    bridgeLine: "border-sky-300/80 bg-sky-50/40 text-sky-800",
+  },
+];
+
+type DayEventGroup = {
+  groupKey: string;
+  eventId: string | null;
+  dayDate: string;
+  tasks: DispatchTask[];
+  primaryTime: string;
+};
+
+type LaneCell =
+  | {
+      kind: "card";
+      group: DayEventGroup;
+      palette: LanePalette;
+      showLeftArrow: boolean;
+      daySeq: number;
+      totalSpanDays: number;
+    }
+  | {
+      kind: "bridge";
+      eventId: string;
+      title: string;
+      palette: LanePalette;
+    }
+  | null;
 
 function startOfWeekSunday(d: Date): Date {
   const c = new Date(d);
@@ -90,6 +157,32 @@ function timesOverlap(aStart: string | null, aEnd: string | null, bStart: string
   return s1 < e2 && s2 < e1;
 }
 
+function groupDayTasksByEvent(dayTasks: DispatchTask[], dayDate: string): DayEventGroup[] {
+  const byKey = new Map<string, DayEventGroup>();
+  for (const task of dayTasks) {
+    const gKey = task.event_id ? `event:${task.event_id}` : `standalone:${task.id}`;
+    const existing = byKey.get(gKey);
+    if (existing) {
+      existing.tasks.push(task);
+    } else {
+      byKey.set(gKey, {
+        groupKey: gKey,
+        eventId: task.event_id ?? null,
+        dayDate,
+        tasks: [task],
+        primaryTime: taskPrimaryTime(task) ?? "99:99",
+      });
+    }
+  }
+  const out = Array.from(byKey.values());
+  for (const g of out) {
+    g.tasks.sort(compareTasksBySchedule);
+    g.primaryTime = taskPrimaryTime(g.tasks[0]) ?? "99:99";
+  }
+  out.sort((a, b) => a.primaryTime.localeCompare(b.primaryTime));
+  return out;
+}
+
 type CrewDraftRow = {
   crew_member_id: string;
   task_roles: string[];
@@ -105,6 +198,7 @@ type TaskForm = {
   rollover_to_event_id: string;
   task_date: string;
   task_type: DispatchTaskType;
+  task_types: DispatchTaskType[];
   title_override: string;
   sub_location: string;
   warehouse_time: string;
@@ -117,12 +211,15 @@ type TaskForm = {
   crew: CrewDraftRow[];
 };
 
-function emptyTaskForm(date: string, event?: EventRow | null, type: DispatchTaskType = "setup"): TaskForm {
+function emptyTaskForm(date: string, event?: EventRow | null, types: DispatchTaskType[] = ["setup"]): TaskForm {
+  const ordered = TASK_TYPE_ORDER.filter((t) => types.includes(t));
+  const safeTypes: DispatchTaskType[] = ordered.length > 0 ? ordered : ["setup"];
   return {
     event_id: event?.id ?? "",
     rollover_to_event_id: "",
     task_date: date,
-    task_type: type,
+    task_type: safeTypes[0],
+    task_types: safeTypes,
     title_override: "",
     sub_location: "",
     warehouse_time: event?.warehouse_time?.slice(0, 5) ?? "",
@@ -134,6 +231,14 @@ function emptyTaskForm(date: string, event?: EventRow | null, type: DispatchTask
     ops_notes: "",
     crew: [],
   };
+}
+
+function defaultRolesForTypes(types: DispatchTaskType[]): string[] {
+  const roles: string[] = [];
+  if (types.includes("setup")) roles.push("עובד הקמה");
+  if (types.includes("operation")) roles.push("מפעיל");
+  if (types.includes("teardown") || types.includes("rollover")) roles.push("עובד פירוק");
+  return roles;
 }
 
 export function OfficeBoard() {
@@ -169,6 +274,7 @@ export function OfficeBoard() {
   const [bankOpen, setBankOpen] = useState(true);
   const [onlyUnscheduled, setOnlyUnscheduled] = useState(false);
   const [highlightEventDate, setHighlightEventDate] = useState<string | null>(null);
+  const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [liveConnected, setLiveConnected] = useState(() => isLiveSyncConnected());
   const [manualSpin, setManualSpin] = useState(false);
@@ -406,30 +512,67 @@ export function OfficeBoard() {
     bankByDate.set(key, list);
   }
 
-  function openNewTask(dayDate: string, event?: EventRow | null, type: DispatchTaskType = "setup") {
+  function openNewTask(dayDate: string, event?: EventRow | null, types: DispatchTaskType | DispatchTaskType[] = "setup") {
     if (!canEditBoard) return;
     setSelectedDay(dayDate);
-    setForm(emptyTaskForm(dayDate, event, type));
+    const arr = Array.isArray(types) ? types : [types];
+    setForm(emptyTaskForm(dayDate, event, arr));
     setEditorOpen(true);
   }
 
   function openEditTask(task: DispatchTask) {
     setSelectedDay(task.task_date);
     const tc = crewByTask.get(task.id) ?? [];
+    const parsedTypes = getTaskTypes(task);
+    const cleanedOps = cleanTaskOpsNotes(task.ops_notes);
     setForm({
-      id: task.id, event_id: task.event_id ?? "", rollover_to_event_id: task.rollover_to_event_id ?? "",
-      task_date: task.task_date, task_type: task.task_type, title_override: task.title_override ?? "",
-      sub_location: task.sub_location ?? "", warehouse_time: task.warehouse_time?.slice(0, 5) ?? "",
-      start_time: task.start_time?.slice(0, 5) ?? "", end_time: task.end_time?.slice(0, 5) ?? "",
-      vehicle_id: task.vehicle_id ?? "", extra_vehicle_ids: task.extra_vehicle_ids ?? [],
-      equipment_notes: task.equipment_notes ?? "", ops_notes: task.ops_notes ?? "",
+      id: task.id,
+      event_id: task.event_id ?? "",
+      rollover_to_event_id: task.rollover_to_event_id ?? "",
+      task_date: task.task_date,
+      task_type: parsedTypes[0],
+      task_types: parsedTypes,
+      title_override: task.title_override ?? "",
+      sub_location: task.sub_location ?? "",
+      warehouse_time: task.warehouse_time?.slice(0, 5) ?? "",
+      start_time: task.start_time?.slice(0, 5) ?? "",
+      end_time: task.end_time?.slice(0, 5) ?? "",
+      vehicle_id: task.vehicle_id ?? "",
+      extra_vehicle_ids: task.extra_vehicle_ids ?? [],
+      equipment_notes: task.equipment_notes ?? "",
+      ops_notes: cleanedOps,
       crew: tc.map((c) => ({
-        crew_member_id: c.crew_member_id, task_roles: c.task_roles ?? [],
-        uses_personal_car: c.uses_personal_car ?? false, assigned_vehicle_id: c.assigned_vehicle_id ?? "",
-        rides_with_member_id: c.rides_with_member_id ?? "", personal_note: c.personal_note ?? "",
+        crew_member_id: c.crew_member_id,
+        task_roles: c.task_roles ?? [],
+        uses_personal_car: c.uses_personal_car ?? false,
+        assigned_vehicle_id: c.assigned_vehicle_id ?? "",
+        rides_with_member_id: c.rides_with_member_id ?? "",
+        personal_note: c.personal_note ?? "",
       })),
     });
     setEditorOpen(true);
+  }
+
+  function toggleTaskTypeInForm(typeKey: DispatchTaskType) {
+    if (!canEditBoard) return;
+    setForm((cur) => {
+      const exists = cur.task_types.includes(typeKey);
+      let nextTypes: DispatchTaskType[];
+      if (exists) {
+        if (cur.task_types.length === 1) return cur;
+        nextTypes = cur.task_types.filter((t) => t !== typeKey);
+      } else {
+        nextTypes = TASK_TYPE_ORDER.filter((t) => cur.task_types.includes(t) || t === typeKey);
+      }
+      return { ...cur, task_types: nextTypes, task_type: nextTypes[0] };
+    });
+  }
+
+  function applyTaskTypesPreset(preset: DispatchTaskType[]) {
+    if (!canEditBoard) return;
+    const ordered = TASK_TYPE_ORDER.filter((t) => preset.includes(t));
+    if (!ordered.length) return;
+    setForm((cur) => ({ ...cur, task_types: ordered, task_type: ordered[0] }));
   }
 
   function toggleCrewMemberInForm(memberId: string) {
@@ -442,10 +585,20 @@ export function OfficeBoard() {
           crew: cur.crew.filter((c) => c.crew_member_id !== memberId).map((c) => (c.rides_with_member_id === memberId ? { ...c, rides_with_member_id: "" } : c)),
         };
       }
-      const defaultRole = cur.task_type === "setup" ? "עובד הקמה" : cur.task_type === "operation" ? "מפעיל" : cur.task_type === "teardown" ? "עובד פירוק" : "";
+      const defaultRoles = defaultRolesForTypes(cur.task_types);
       return {
         ...cur,
-        crew: [...cur.crew, { crew_member_id: memberId, task_roles: defaultRole ? [defaultRole] : [], uses_personal_car: false, assigned_vehicle_id: "", rides_with_member_id: "", personal_note: "" }],
+        crew: [
+          ...cur.crew,
+          {
+            crew_member_id: memberId,
+            task_roles: defaultRoles,
+            uses_personal_car: false,
+            assigned_vehicle_id: "",
+            rides_with_member_id: "",
+            personal_note: "",
+          },
+        ],
       };
     });
   }
@@ -475,15 +628,26 @@ export function OfficeBoard() {
     }
     setSaving(true);
     const id = form.id ?? crypto.randomUUID();
+    const { primaryType, encodedOpsNotes } = encodeTaskOpsNotes(form.task_types, form.ops_notes);
+    const hasRollover = form.task_types.includes("rollover");
+
     const payload = {
-      id, event_id: form.event_id || null,
-      rollover_to_event_id: form.task_type === "rollover" && form.rollover_to_event_id ? form.rollover_to_event_id : null,
-      task_date: form.task_date, task_type: form.task_type,
-      title_override: form.title_override.trim() || null, sub_location: form.sub_location.trim() || null,
-      warehouse_time: form.warehouse_time || null, start_time: form.start_time || null, end_time: form.end_time || null,
-      vehicle_id: form.vehicle_id || null, extra_vehicle_ids: form.extra_vehicle_ids.filter((v) => v && v !== form.vehicle_id),
-      equipment_notes: form.equipment_notes.trim() || null, ops_notes: form.ops_notes.trim() || null,
-      updated_at: new Date().toISOString(), ...(form.id ? {} : { created_by: user?.id ?? null }),
+      id,
+      event_id: form.event_id || null,
+      rollover_to_event_id: hasRollover && form.rollover_to_event_id ? form.rollover_to_event_id : null,
+      task_date: form.task_date,
+      task_type: primaryType,
+      title_override: form.title_override.trim() || null,
+      sub_location: form.sub_location.trim() || null,
+      warehouse_time: form.warehouse_time || null,
+      start_time: form.start_time || null,
+      end_time: form.end_time || null,
+      vehicle_id: form.vehicle_id || null,
+      extra_vehicle_ids: form.extra_vehicle_ids.filter((v) => v && v !== form.vehicle_id),
+      equipment_notes: form.equipment_notes.trim() || null,
+      ops_notes: encodedOpsNotes,
+      updated_at: new Date().toISOString(),
+      ...(form.id ? {} : { created_by: user?.id ?? null }),
     };
 
     const { error: taskErr } = await db.from("dispatch_tasks").upsert(payload);
@@ -492,7 +656,10 @@ export function OfficeBoard() {
     await db.from("dispatch_task_crew").delete().eq("task_id", id);
     if (form.crew.length) {
       const crewRows = form.crew.map((c) => ({
-        id: crypto.randomUUID(), task_id: id, crew_member_id: c.crew_member_id, task_roles: c.task_roles,
+        id: crypto.randomUUID(),
+        task_id: id,
+        crew_member_id: c.crew_member_id,
+        task_roles: c.task_roles,
         uses_personal_car: c.uses_personal_car,
         assigned_vehicle_id: !c.uses_personal_car && !c.rides_with_member_id && c.assigned_vehicle_id ? c.assigned_vehicle_id : null,
         rides_with_member_id: !c.uses_personal_car && c.rides_with_member_id ? c.rides_with_member_id : null,
@@ -543,6 +710,333 @@ export function OfficeBoard() {
       if ((crewByTask.get(other.id) ?? []).some((c) => myMembers.has(c.crew_member_id))) return true;
     }
     return false;
+  }
+
+  function buildSliceLayout(weekSlice: Date[]) {
+    const colKeys = weekSlice.map((d) => dateKey(d));
+    const groupsByCol = colKeys.map((dKey) => groupDayTasksByEvent(tasksByDay.get(dKey) ?? [], dKey));
+
+    const colsByEvent = new Map<string, number[]>();
+    const earliestByEvent = new Map<string, string>();
+    const groupLookup = new Map<string, DayEventGroup>();
+
+    groupsByCol.forEach((groups, colIdx) => {
+      for (const g of groups) {
+        if (!g.eventId) continue;
+        groupLookup.set(`${g.eventId}:${colIdx}`, g);
+        const cols = colsByEvent.get(g.eventId) ?? [];
+        cols.push(colIdx);
+        colsByEvent.set(g.eventId, cols);
+        const curMin = earliestByEvent.get(g.eventId);
+        if (!curMin || g.primaryTime < curMin) earliestByEvent.set(g.eventId, g.primaryTime);
+      }
+    });
+
+    const multiDayEventIds = Array.from(colsByEvent.entries())
+      .filter(([, cols]) => cols.length >= 2)
+      .sort((a, b) => {
+        const firstDiff = a[1][0] - b[1][0];
+        if (firstDiff !== 0) return firstDiff;
+        const timeA = earliestByEvent.get(a[0]) ?? "99:99";
+        const timeB = earliestByEvent.get(b[0]) ?? "99:99";
+        if (timeA !== timeB) return timeA.localeCompare(timeB);
+        return a[0].localeCompare(b[0]);
+      })
+      .map(([evId]) => evId);
+
+    const multiDaySet = new Set(multiDayEventIds);
+    const lanesEndCol: number[] = [];
+    const laneCells: LaneCell[][] = [];
+
+    multiDayEventIds.forEach((evId, paletteSeed) => {
+      const cols = colsByEvent.get(evId)!;
+      const firstCol = cols[0];
+      const lastCol = cols[cols.length - 1];
+      const palette = LANE_PALETTES[paletteSeed % LANE_PALETTES.length];
+      const ev = eventsMap.get(evId);
+      const evTitle = ev?.title?.trim() || ev?.venue?.trim() || "המשך אירוע";
+
+      let chosenLane = lanesEndCol.findIndex((endCol) => endCol < firstCol);
+      if (chosenLane === -1) {
+        chosenLane = lanesEndCol.length;
+        lanesEndCol.push(lastCol);
+        laneCells.push(Array.from({ length: colKeys.length }, () => null));
+      } else {
+        lanesEndCol[chosenLane] = lastCol;
+      }
+
+      for (let c = firstCol; c <= lastCol; c++) {
+        const g = groupLookup.get(`${evId}:${c}`);
+        if (g) {
+          const seqIdx = cols.indexOf(c);
+          laneCells[chosenLane][c] = {
+            kind: "card",
+            group: g,
+            palette,
+            showLeftArrow: c < lastCol,
+            daySeq: seqIdx + 1,
+            totalSpanDays: cols.length,
+          };
+        } else {
+          laneCells[chosenLane][c] = {
+            kind: "bridge",
+            eventId: evId,
+            title: evTitle,
+            palette,
+          };
+        }
+      }
+    });
+
+    const singleGroupsByCol = groupsByCol.map((groups) =>
+      groups.filter((g) => !g.eventId || !multiDaySet.has(g.eventId)),
+    );
+
+    return { colKeys, groupsByCol, laneCells, singleGroupsByCol };
+  }
+
+  function renderUnifiedGroupCard(
+    group: DayEventGroup,
+    opts?: { palette?: LanePalette; daySeq?: number; totalSpanDays?: number; stretchHeight?: boolean },
+  ) {
+    const linkedEvent = group.eventId ? eventsMap.get(group.eventId) : undefined;
+    const firstTask = group.tasks[0];
+    const firstTypes = getTaskTypes(firstTask);
+    const primaryMeta = TASK_TYPE_META[firstTypes[0]];
+    const isMultiRoundSameDay = group.tasks.length > 1;
+    const isHovered = Boolean(group.eventId && hoveredEventId === group.eventId);
+
+    const baseTitle = linkedEvent
+      ? linkedEvent.venue?.trim() || linkedEvent.title?.trim() || taskDisplayTitle(firstTask, eventsMap)
+      : taskDisplayTitle(firstTask, eventsMap);
+
+    const rawClient =
+      (linkedEvent?.client_id ? clientsMap.get(linkedEvent.client_id)?.trim() : "") ||
+      linkedEvent?.title?.trim() ||
+      "";
+    const clientLine =
+      rawClient && !sameDisplayName(rawClient, baseTitle) && !sameDisplayName(rawClient, linkedEvent?.venue ?? "")
+        ? rawClient
+        : null;
+
+    const allDayWatermarks = Array.from(
+      new Set(group.tasks.flatMap((t) => getTaskTypes(t)).map((tp) => TASK_TYPE_META[tp].watermark)),
+    ).join(" · ");
+
+    return (
+      <div
+        key={group.groupKey}
+        onMouseEnter={() => { if (group.eventId) setHoveredEventId(group.eventId); }}
+        onMouseLeave={() => { if (group.eventId) setHoveredEventId(null); }}
+        onClick={(e) => {
+          if (!isMultiRoundSameDay) {
+            e.stopPropagation();
+            openEditTask(firstTask);
+          }
+        }}
+        className={`group relative overflow-hidden rounded-lg border bg-card transition-all ${
+          !isMultiRoundSameDay ? "cursor-pointer hover:shadow-sm" : ""
+        } ${
+          opts?.palette
+            ? `${opts.palette.ring} ${isHovered ? "shadow-md ring-2" : ""}`
+            : `border-border/85 ${primaryMeta.border}`
+        } ${opts?.stretchHeight ? "flex h-full flex-col" : ""}`}
+      >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-0.5 left-1.5 select-none text-[25px] leading-none font-black tracking-tight ${primaryMeta.watermarkTone}`}
+        >
+          {allDayWatermarks}
+        </span>
+
+        {/* כותרת כרטיסיית האירוע + כפתור ישיר לדוח אירוע */}
+        <div
+          className={`relative flex items-start justify-between gap-1 px-2 pt-1.5 pb-1 ${
+            opts?.palette ? opts.palette.headerBg : "border-b border-border/50 bg-background/45"
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {opts?.totalSpanDays && opts.totalSpanDays > 1 ? (
+                <span className="rounded bg-white/90 px-1 py-0.2 text-[9.5px] font-extrabold text-foreground/80 shadow-2xs">
+                  יום {opts.daySeq}/{opts.totalSpanDays}
+                </span>
+              ) : null}
+              {clientLine ? (
+                <p className="truncate text-[11px] font-extrabold leading-tight text-indigo-950">{clientLine}</p>
+              ) : null}
+            </div>
+            <p className="line-clamp-2 text-xs font-extrabold leading-snug text-foreground">{baseTitle}</p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            {group.eventId ? (
+              <Link
+                to="/events/$id/crew-sheet"
+                params={{ id: group.eventId }}
+                onClick={(e) => e.stopPropagation()}
+                title="פתח דוח אירוע מלא"
+                className="inline-flex items-center gap-0.5 rounded border border-indigo-200 bg-white/95 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 shadow-2xs transition-colors hover:bg-indigo-100"
+              >
+                <FileText className="size-2.5" />
+                דוח
+              </Link>
+            ) : null}
+            {canEditBoard && group.eventId ? (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEqChangeEvent({ id: group.eventId!, title: baseTitle });
+                  }}
+                  className="rounded p-0.5 text-indigo-700 hover:bg-indigo-100"
+                  title="עדכון / שינוי ציוד לאירוע (+/-) והתראה למשרד"
+                >
+                  <PackagePlus className="size-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openNewTask(group.dayDate, linkedEvent ?? null, "operation");
+                  }}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-white hover:text-primary"
+                  title="הוסף סבב נוסף לאירוע זה באותו יום"
+                >
+                  <Plus className="size-3" />
+                </button>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        {/* סבבי הפעילות של האירוע באותו יום (מאוחדים ברצף באותה כרטיסייה) */}
+        <div className={`relative flex-1 divide-y divide-border/60 px-2 py-1 ${isMultiRoundSameDay ? "space-y-1.5" : ""}`}>
+          {group.tasks.map((task, idx) => {
+            const taskTypes = getTaskTypes(task);
+            const roundMeta = TASK_TYPE_META[taskTypes[0]];
+            const tc = crewByTask.get(task.id) ?? [];
+            const vNames = [
+              task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name : null,
+              ...(task.extra_vehicle_ids ?? []).map((vid) => vehicleMap.get(vid)?.name),
+            ].filter(Boolean);
+            const conflict = hasTaskConflict(task);
+            const scheduleHeader = formatTaskScheduleHeader(task);
+            const cleanOps = cleanTaskOpsNotes(task.ops_notes).trim();
+            const subLabel =
+              task.sub_location?.trim() ||
+              (task.title_override?.trim() && !sameDisplayName(task.title_override.trim(), baseTitle)
+                ? task.title_override.trim()
+                : null);
+
+            return (
+              <div
+                key={task.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditTask(task);
+                }}
+                className={`relative cursor-pointer space-y-1 ${idx > 0 ? "pt-1.5" : ""} ${
+                  isMultiRoundSameDay
+                    ? `rounded-md pr-2 transition-colors hover:bg-muted/40 ${roundMeta.border}`
+                    : ""
+                }`}
+              >
+                {/* תגיות הקמה / הפעלה / פירוק / גלגול מוגדלות ומודגשות ב-+30% */}
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {taskTypes.map((tp) => (
+                      <span
+                        key={tp}
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[13px] leading-tight font-black shadow-2xs ${TASK_TYPE_META[tp].strongBadge}`}
+                      >
+                        {TASK_TYPE_META[tp].label}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    {conflict ? (
+                      <span title="חפיפת שעות של רכב או איש צוות במשימה אחרת באותו יום">
+                        <AlertTriangle className="size-3.5 shrink-0 text-red-600" />
+                      </span>
+                    ) : null}
+                    {scheduleHeader ? (
+                      <span
+                        dir="ltr"
+                        className="num inline-flex items-center gap-0.5 rounded bg-background/95 px-1.5 py-0.5 text-[10.5px] font-extrabold leading-none text-foreground shadow-2xs ring-1 ring-border/60"
+                      >
+                        <Clock className="size-2.5 text-muted-foreground" />
+                        {scheduleHeader}
+                      </span>
+                    ) : null}
+                    {canEditBoard ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          sendSingleTaskWa(task);
+                        }}
+                        className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                        title="שלח סבב זה בוואטסאפ לראש הצוות"
+                      >
+                        <MessageCircle className="size-3" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {subLabel ? (
+                  <p className="text-[11px] font-bold leading-snug text-indigo-900">📍 {subLabel}</p>
+                ) : null}
+
+                {vNames.length > 0 ? (
+                  <p className="text-[11px] font-semibold leading-tight text-foreground/85">
+                    🚚 {vNames.join(" + ")}
+                  </p>
+                ) : null}
+
+                {tc.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {tc.map((c) => {
+                      const label = shortNameOf(c.crew_member_id);
+                      const full = crewMap.get(c.crew_member_id)?.full_name ?? label;
+                      const isLead = c.task_roles.some((r) => r.includes("ראש צוות"));
+                      const carFlag = c.uses_personal_car ? " 🚗" : "";
+                      return (
+                        <span
+                          key={c.id}
+                          title={`${full}${c.task_roles.length ? ` — ${c.task_roles.join(" · ")}` : ""}`}
+                          className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10.5px] font-semibold leading-snug ${
+                            isLead
+                              ? "bg-amber-100/95 text-amber-950 ring-1 ring-amber-300/70"
+                              : "bg-background/90 text-foreground/90 ring-1 ring-border/50"
+                          }`}
+                        >
+                          {isLead ? "★ " : ""}
+                          {label}
+                          {carFlag}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-[11px] italic text-amber-700">ללא צוות</p>
+                )}
+
+                {task.equipment_notes ? (
+                  <p className="line-clamp-1 text-[10px] font-semibold text-purple-900">{task.equipment_notes}</p>
+                ) : null}
+                {cleanOps ? (
+                  <p className="line-clamp-1 text-[10px] text-muted-foreground">{cleanOps}</p>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
   }
 
   const personalCarDriversInForm = form.crew.filter((c) => c.uses_personal_car);
@@ -665,7 +1159,7 @@ export function OfficeBoard() {
             const tip = mUnavail
               ? `${m.full_name} — לא זמין: ${mUnavail.reason || "חופש/אילוץ"}${!mUnavail.all_day ? ` (${timeShort(mUnavail.from_time)}–${timeShort(mUnavail.to_time)})` : ""} (לחץ לפירוט)`
               : mTasks.length
-                ? `${m.full_name} — ${mTasks.map((t) => `${TASK_TYPE_META[t.task_type].label}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")} (לחץ לפירוט)`
+                ? `${m.full_name} — ${mTasks.map((t) => `${formatTaskTypesLabel(getTaskTypes(t))}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")} (לחץ לפירוט)`
                 : `${m.full_name} — פנוי לשיבוץ (לחץ לפירוט השבוע)`;
             return (
               <button
@@ -691,134 +1185,205 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
-          {(viewMode === "two_weeks" ? [boardDays.slice(0, 7), boardDays.slice(7, 14)] : [boardDays]).map((weekSlice, rowIdx) => (
-            <div key={rowIdx} className={viewMode === "four_days" ? "grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4" : "grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-7"}>
-              {weekSlice.map((dayObj) => {
-                const dKey = dateKey(dayObj);
-                const isToday = dKey === todayISO();
-                const isSelected = dKey === selectedDay;
-                const isHighlighted = dKey === highlightEventDate;
-                const dayTasks = tasksByDay.get(dKey) ?? [];
+          {(viewMode === "two_weeks" ? [boardDays.slice(0, 7), boardDays.slice(7, 14)] : [boardDays]).map((weekSlice, rowIdx) => {
+            const { colKeys, groupsByCol, laneCells, singleGroupsByCol } = buildSliceLayout(weekSlice);
+            const totalGridRows = laneCells.length + 2;
 
-                return (
-                  <div
-                    key={dKey} onClick={() => setSelectedDay(dKey)}
-                    className={`flex min-h-[260px] flex-col rounded-xl border bg-card transition-colors ${isHighlighted ? "border-indigo-500 ring-2 ring-indigo-400/50" : isSelected ? "border-primary ring-1 ring-primary/30" : "border-border"}`}
-                  >
-                    <div className={`flex items-center justify-between border-b px-2 py-1.5 ${isToday ? "bg-primary/10" : "bg-muted/35"}`}>
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
-                        <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
-                        {dayTasks.length > 0 ? <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">{dayTasks.length}</span> : null}
+            return (
+              <Fragment key={rowIdx}>
+                {/* תצוגת מובייל / מסכים צרים — עמודות מאוחדות לפי יום */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:hidden">
+                  {colKeys.map((dKey, colIdx) => {
+                    const isToday = dKey === todayISO();
+                    const isSelected = dKey === selectedDay;
+                    const isHighlighted = dKey === highlightEventDate;
+                    const dayTasks = tasksByDay.get(dKey) ?? [];
+                    const dayGroups = groupsByCol[colIdx];
+
+                    return (
+                      <div
+                        key={dKey}
+                        onClick={() => setSelectedDay(dKey)}
+                        className={`flex min-h-[220px] flex-col rounded-xl border bg-card transition-colors ${
+                          isHighlighted
+                            ? "border-indigo-500 ring-2 ring-indigo-400/50"
+                            : isSelected
+                              ? "border-primary ring-1 ring-primary/30"
+                              : "border-border"
+                        }`}
+                      >
+                        <div className={`flex items-center justify-between border-b px-2 py-1.5 ${isToday ? "bg-primary/10" : "bg-muted/35"}`}>
+                          <div className="flex items-center gap-1">
+                            <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
+                            <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
+                            {dayTasks.length > 0 ? (
+                              <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">
+                                {dayTasks.length}
+                              </span>
+                            ) : null}
+                          </div>
+                          {canEditBoard ? (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }}
+                              className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
+                              title="הוסף משימה ליום זה"
+                            >
+                              <Plus className="size-3.5" />
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <div className="flex-1 space-y-1.5 p-1.5">
+                          {dayGroups.map((group) => renderUnifiedGroupCard(group))}
+                        </div>
                       </div>
-                      {canEditBoard ? (
-                        <button type="button" onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }} className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary" title="הוסף משימה ליום זה" aria-label={`הוספת משימה ליום ${dateShort(dKey)}`}>
-                          <Plus className="size-3.5" />
-                        </button>
-                      ) : null}
-                    </div>
+                    );
+                  })}
+                </div>
 
-                    <div className="flex-1 space-y-1 p-1">
-                      {dayTasks.map((task) => {
-                        const meta = TASK_TYPE_META[task.task_type];
-                        const tc = crewByTask.get(task.id) ?? [];
-                        const vNames = [task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name : null, ...(task.extra_vehicle_ids ?? []).map((vid) => vehicleMap.get(vid)?.name)].filter(Boolean);
-                        const conflict = hasTaskConflict(task);
-                        const scheduleHeader = formatTaskScheduleHeader(task);
-                        const fullTitle = taskDisplayTitle(task, eventsMap);
-                        const linkedEvent = task.event_id ? eventsMap.get(task.event_id) : undefined;
-                        const rawClient = (linkedEvent?.client_id ? clientsMap.get(linkedEvent.client_id)?.trim() : "") || linkedEvent?.title?.trim() || "";
-                        const clientLine = rawClient && !sameDisplayName(rawClient, fullTitle) && !sameDisplayName(rawClient, linkedEvent?.venue ?? "") ? rawClient : null;
+                {/* תצוגת מחשב ומסך טאץ׳ — יישור מסלולים אופקי (Swimlanes) + חץ חיבור חצי-שקוף בין ימים */}
+                <div
+                  className={`hidden lg:grid ${
+                    viewMode === "four_days" ? "lg:grid-cols-4 gap-x-2" : "lg:grid-cols-7 gap-x-2"
+                  } gap-y-1.5`}
+                >
+                  {/* רקע ומסגרת לכל עמודת יום לכל גובה השורות */}
+                  {colKeys.map((dKey, colIdx) => {
+                    const isSelected = dKey === selectedDay;
+                    const isHighlighted = dKey === highlightEventDate;
+                    return (
+                      <div
+                        key={`bg-${dKey}`}
+                        style={{ gridColumn: colIdx + 1, gridRow: `1 / span ${totalGridRows}` }}
+                        onClick={() => setSelectedDay(dKey)}
+                        className={`min-h-[260px] rounded-xl border bg-card transition-colors ${
+                          isHighlighted
+                            ? "border-indigo-500 ring-2 ring-indigo-400/50"
+                            : isSelected
+                              ? "border-primary ring-1 ring-primary/30"
+                              : "border-border"
+                        }`}
+                      />
+                    );
+                  })}
 
+                  {/* שורה 1: כותרות הימים */}
+                  {colKeys.map((dKey, colIdx) => {
+                    const isToday = dKey === todayISO();
+                    const dayTasks = tasksByDay.get(dKey) ?? [];
+                    return (
+                      <div
+                        key={`hdr-${dKey}`}
+                        style={{ gridColumn: colIdx + 1, gridRow: 1 }}
+                        onClick={() => setSelectedDay(dKey)}
+                        className={`z-10 flex items-center justify-between rounded-t-xl border-b px-2 py-1.5 ${
+                          isToday ? "bg-primary/10" : "bg-muted/35"
+                        }`}
+                      >
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
+                          <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
+                          {dayTasks.length > 0 ? (
+                            <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">
+                              {dayTasks.length}
+                            </span>
+                          ) : null}
+                        </div>
+                        {canEditBoard ? (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
+                            title="הוסף משימה ליום זה"
+                            aria-label={`הוספת משימה ליום ${dateShort(dKey)}`}
+                          >
+                            <Plus className="size-3.5" />
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+
+                  {/* שורות המסלולים האופקיים לאירועים רב-יומיים */}
+                  {laneCells.map((rowCells, laneIdx) =>
+                    rowCells.map((cell, colIdx) => {
+                      const dKey = colKeys[colIdx];
+                      if (!cell) return null;
+
+                      if (cell.kind === "bridge") {
+                        const activeHover = hoveredEventId === cell.eventId;
                         return (
                           <div
-                            key={task.id} onClick={(e) => { e.stopPropagation(); openEditTask(task); }}
-                            title={clientLine ? `${clientLine} — ${fullTitle}` : fullTitle}
-                            className={`group relative cursor-pointer overflow-hidden rounded-lg border border-border/80 px-2 py-1.5 transition-shadow hover:shadow-sm ${meta.border}`}
+                            key={`bridge-${laneIdx}-${dKey}`}
+                            style={{ gridColumn: colIdx + 1, gridRow: laneIdx + 2 }}
+                            onMouseEnter={() => setHoveredEventId(cell.eventId)}
+                            onMouseLeave={() => setHoveredEventId(null)}
+                            onClick={() => setSelectedDay(dKey)}
+                            className="relative z-10 flex items-center px-1.5 py-1"
                           >
-                            <span aria-hidden="true" className="pointer-events-none absolute bottom-0 left-1.5 select-none text-xl font-black tracking-tight text-foreground/[0.08]">
-                              {meta.watermark}
-                            </span>
-
-                            <div className="relative space-y-0.5">
-                              <div className="flex items-center justify-between gap-1">
-                                <div className="flex min-w-0 items-center gap-1">
-                                  {conflict ? (
-                                    <span title="חפיפת שעות של רכב או איש צוות במשימה אחרת באותו יום">
-                                      <AlertTriangle className="size-3 shrink-0 text-red-600" />
-                                    </span>
-                                  ) : null}
-                                  {scheduleHeader ? (
-                                    <span dir="ltr" className="num inline-flex items-center gap-1 rounded bg-background/90 px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-foreground shadow-2xs">
-                                      <Clock className="size-2.5 text-muted-foreground" />
-                                      {scheduleHeader}
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] font-medium text-muted-foreground/80">ללא שעה</span>
-                                  )}
-                                </div>
-                                {canEditBoard ? (
-                                  <div className="flex shrink-0 items-center gap-0.5">
-                                    {task.event_id ? (
-                                      <button type="button" onClick={(e) => { e.stopPropagation(); setEqChangeEvent({ id: task.event_id!, title: fullTitle }); }} className="rounded p-0.5 text-indigo-700 hover:bg-indigo-100" title="עדכון / שינוי ציוד לאירוע (+/-) והתראה למשרד">
-                                        <PackagePlus className="size-3" />
-                                      </button>
-                                    ) : null}
-                                    <button type="button" onClick={(e) => { e.stopPropagation(); sendSingleTaskWa(task); }} className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100" title="שלח משימה בוואטסאפ לראש הצוות">
-                                      <MessageCircle className="size-3" />
-                                    </button>
-                                  </div>
-                                ) : null}
-                              </div>
-
-                              {clientLine ? (
-                                <p className="truncate text-[11px] font-extrabold leading-tight text-indigo-950">
-                                  {clientLine}
-                                </p>
-                              ) : null}
-
-                              <p className="line-clamp-2 text-xs font-bold leading-snug text-foreground">
-                                {fullTitle}
-                              </p>
-
-                              {vNames.length > 0 ? (
-                                <p className="text-[11px] font-semibold leading-tight text-foreground/85">{vNames.join(" + ")}</p>
-                              ) : null}
-
-                              {tc.length > 0 ? (
-                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                  {tc.map((c) => {
-                                    const label = shortNameOf(c.crew_member_id);
-                                    const full = crewMap.get(c.crew_member_id)?.full_name ?? label;
-                                    const isLead = c.task_roles.some((r) => r.includes("ראש צוות"));
-                                    const carFlag = c.uses_personal_car ? " 🚗" : "";
-                                    return (
-                                      <span
-                                        key={c.id} title={`${full}${c.task_roles.length ? ` — ${c.task_roles.join(" · ")}` : ""}`}
-                                        className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10.5px] font-semibold leading-snug ${isLead ? "bg-amber-100/90 text-amber-950" : "bg-background/85 text-foreground/90"}`}
-                                      >
-                                        {isLead ? "★ " : ""}{label}{carFlag}
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                <p className="text-[11px] italic text-amber-700">ללא צוות</p>
-                              )}
-
-                              {task.equipment_notes ? (
-                                <p className="line-clamp-1 text-[10px] font-medium text-purple-900">{task.equipment_notes}</p>
-                              ) : null}
+                            <div
+                              className={`flex w-full items-center justify-center gap-1 rounded-lg border border-dashed px-2 py-1.5 text-[10px] font-bold transition-opacity ${
+                                activeHover ? "opacity-95" : "opacity-55"
+                              } ${cell.palette.bridgeLine}`}
+                            >
+                              <span className="truncate">המשך: {cell.title}</span>
+                              <ArrowLeft className="size-3 shrink-0" />
                             </div>
                           </div>
                         );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
+                      }
+
+                      const activeHover = Boolean(cell.group.eventId && hoveredEventId === cell.group.eventId);
+                      return (
+                        <div
+                          key={`lane-${laneIdx}-${dKey}`}
+                          style={{ gridColumn: colIdx + 1, gridRow: laneIdx + 2 }}
+                          onClick={() => setSelectedDay(dKey)}
+                          className="relative z-10 flex flex-col px-1 py-0.5"
+                        >
+                          {renderUnifiedGroupCard(cell.group, {
+                            palette: cell.palette,
+                            daySeq: cell.daySeq,
+                            totalSpanDays: cell.totalSpanDays,
+                            stretchHeight: true,
+                          })}
+
+                          {/* חץ חיבור חצי-שקוף בין עמודת היום הנוכחי ליום ההמשך שמשמאלו */}
+                          {cell.showLeftArrow ? (
+                            <div
+                              aria-hidden="true"
+                              title="ממשיך ברצף ליום הבא"
+                              className={`pointer-events-none absolute -left-4 top-1/2 z-30 flex size-6 -translate-y-1/2 items-center justify-center rounded-full border shadow-xs backdrop-blur-[1px] transition-all ${
+                                activeHover ? "scale-110 opacity-95" : "opacity-60"
+                              } ${cell.palette.arrowPill}`}
+                            >
+                              <ArrowLeft className="size-3.5 stroke-[2.7]" />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    }),
+                  )}
+
+                  {/* שורת שאר האירועים היומיים בכל עמודה */}
+                  {colKeys.map((dKey, colIdx) => {
+                    const singles = singleGroupsByCol[colIdx];
+                    return (
+                      <div
+                        key={`singles-${dKey}`}
+                        style={{ gridColumn: colIdx + 1, gridRow: laneCells.length + 2 }}
+                        onClick={() => setSelectedDay(dKey)}
+                        className="z-10 space-y-1.5 px-1 pt-0.5 pb-1.5"
+                      >
+                        {singles.map((group) => renderUnifiedGroupCard(group))}
+                      </div>
+                    );
+                  })}
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
 
         {bankOpen ? (
@@ -846,17 +1411,18 @@ export function OfficeBoard() {
 
                     {evList.map((ev) => {
                       const evTasks = tasksByEvent.get(ev.id) ?? [];
-                      const hasSetup = evTasks.some((t) => t.task_type === "setup");
-                      const hasOp = evTasks.some((t) => t.task_type === "operation");
-                      const hasTd = evTasks.some((t) => t.task_type === "teardown" || t.task_type === "rollover");
+                      const allScheduledTypes = new Set(evTasks.flatMap((t) => getTaskTypes(t)));
+                      const hasSetup = allScheduledTypes.has("setup");
+                      const hasOp = allScheduledTypes.has("operation");
+                      const hasTd = allScheduledTypes.has("teardown") || allScheduledTypes.has("rollover");
                       const multiDay = ev.end_date && ev.end_date > (ev.start_date ?? ev.event_date);
                       const clName = ev.client_id ? clientsMap.get(ev.client_id) : null;
 
                       return (
                         <div
                           key={ev.id}
-                          onMouseEnter={() => setHighlightEventDate(ev.event_date)}
-                          onMouseLeave={() => setHighlightEventDate(null)}
+                          onMouseEnter={() => { setHighlightEventDate(ev.event_date); setHoveredEventId(ev.id); }}
+                          onMouseLeave={() => { setHighlightEventDate(null); setHoveredEventId(null); }}
                           onClick={() => { setHighlightEventDate(ev.event_date); setSelectedDay(ev.event_date); }}
                           className="rounded-lg border border-border bg-background p-2 transition-colors hover:border-primary/60"
                         >
@@ -913,7 +1479,7 @@ export function OfficeBoard() {
         open={editorOpen}
         onOpenChange={(v) => { if (!saving) setEditorOpen(v); }}
         title={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
-        description="המשימה מופיעה בלוח התפעול בלבד ואינה יוצרת כפילויות ביומן המכירות והנהלת החשבונות"
+        description="ניתן לבחור פעולה אחת או לשלב מספר פעולות באותה משימה (לדוגמה: הקמה + הפעלה + פירוק לאותו צוות)"
         size="lg"
         footer={
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -927,12 +1493,19 @@ export function OfficeBoard() {
                   <Trash2 className="size-4" /> מחיקת משימה
                 </Button>
               ) : null}
+              {form.event_id ? (
+                <Button asChild variant="outline">
+                  <Link to="/events/$id/crew-sheet" params={{ id: form.event_id }}>
+                    <FileText className="size-4 text-indigo-600" /> פתח דוח אירוע
+                  </Link>
+                </Button>
+              ) : null}
               {form.event_id && canEditBoard ? (
                 <Button type="button" variant="outline" onClick={() => {
                   const ev = eventsMap.get(form.event_id);
                   setEqChangeEvent({ id: form.event_id, title: ev?.title ?? "אירוע" });
                 }}>
-                  <PackagePlus className="size-4 text-indigo-600" /> עדכון מפרט ציוד לאירוע (+/-)
+                  <PackagePlus className="size-4 text-indigo-600" /> עדכון מפרט ציוד (+/-)
                 </Button>
               ) : null}
             </div>
@@ -945,14 +1518,54 @@ export function OfficeBoard() {
       >
         <fieldset disabled={!canEditBoard} className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
           <div>
-            <p className="mb-1.5 text-xs font-bold text-muted-foreground">סוג פעולה (סימן המים על הכרטיסייה)</p>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-muted-foreground">
+                סוגי פעולה במשימה (ניתן להדליק כמה אפשרויות יחד):{" "}
+                <strong className="text-foreground">{formatTaskTypesLabel(form.task_types)}</strong>
+              </p>
+              {canEditBoard ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => applyTaskTypesPreset(["setup", "operation", "teardown"])}
+                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                  >
+                    הקמה + הפעלה + פירוק
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyTaskTypesPreset(["setup", "operation"])}
+                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                  >
+                    הקמה + הפעלה
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyTaskTypesPreset(["operation", "teardown"])}
+                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                  >
+                    הפעלה + פירוק
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-              {(Object.keys(TASK_TYPE_META) as DispatchTaskType[]).map((typeKey) => {
+              {TASK_TYPE_ORDER.map((typeKey) => {
                 const m = TASK_TYPE_META[typeKey];
-                const active = form.task_type === typeKey;
+                const active = form.task_types.includes(typeKey);
                 return (
-                  <button key={typeKey} type="button" onClick={() => setForm((c) => ({ ...c, task_type: typeKey }))} className={`rounded-lg border px-2.5 py-2 text-xs font-bold transition-all ${active ? `${m.badge} border-current ring-2 ring-primary/30` : "border-border bg-background text-muted-foreground hover:bg-muted"}`}>
-                    {m.label}
+                  <button
+                    key={typeKey}
+                    type="button"
+                    onClick={() => toggleTaskTypeInForm(typeKey)}
+                    className={`rounded-lg border px-2.5 py-2 text-sm font-black transition-all ${
+                      active
+                        ? `${m.strongBadge} ring-2 ring-primary/35 shadow-xs`
+                        : "border-border bg-background text-muted-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {active ? "✓ " : ""}{m.label}
                   </button>
                 );
               })}
@@ -981,7 +1594,7 @@ export function OfficeBoard() {
             </Field>
           </div>
 
-          {form.task_type === "rollover" ? (
+          {form.task_types.includes("rollover") ? (
             <Field label="גלגול ציוד לאירוע יעד (של לקוח/יום אחר)" htmlFor="task-rollover-target">
               <Select id="task-rollover-target" value={form.rollover_to_event_id} onChange={(e) => setForm((c) => ({ ...c, rollover_to_event_id: e.target.value }))}>
                 <option value="">בחר אירוע יעד שאליו הציוד מתגלגל…</option>
