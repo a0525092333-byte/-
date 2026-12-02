@@ -32,6 +32,21 @@ const TASK_TYPE_LABELS = {
   teardown: "פירוק",
   rollover: "גלגול ציוד",
 };
+const TASK_TYPE_ORDER = ["setup", "operation", "sub_zone", "teardown", "rollover"];
+const OPS_TYPES_PREFIX_RE = /^\[\[types:([a-z_,]+)\]\](?:\r?\n)?/;
+
+function parseDispatchTaskMeta(taskType, opsNotes) {
+  const raw = String(opsNotes ?? "");
+  const m = raw.match(OPS_TYPES_PREFIX_RE);
+  if (!m) {
+    const fallback = TASK_TYPE_ORDER.includes(taskType) ? [taskType] : ["setup"];
+    return { types: fallback, cleanOpsNotes: raw.trim() || null };
+  }
+  const parsed = m[1].split(",").map((s) => s.trim()).filter((s) => TASK_TYPE_ORDER.includes(s));
+  const ordered = TASK_TYPE_ORDER.filter((t) => parsed.includes(t));
+  const clean = raw.slice(m[0].length).trim() || null;
+  return { types: ordered.length ? ordered : [taskType || "setup"], cleanOpsNotes: clean };
+}
 
 function cleanTime(val) {
   if (!val) return null;
@@ -302,13 +317,16 @@ export async function handleEventReportApi({ headers, env, db, id }) {
         : []),
     ].filter(Boolean);
     const isRolloverTarget = String(t.rollover_to_event_id || "") === String(id) && String(t.event_id || "") !== String(id);
+    const { types: parsedTypes, cleanOpsNotes } = parseDispatchTaskMeta(t.task_type, t.ops_notes);
+    const multiLabel = parsedTypes.map((tp) => TASK_TYPE_LABELS[tp]).filter(Boolean).join(" + ");
     return {
       id: t.id,
       task_date: String(t.task_date).slice(0, 10),
       task_type: t.task_type,
+      task_types: parsedTypes,
       task_type_label: isRolloverTarget
         ? "גלגול ציוד נכנס מאירוע קודם"
-        : TASK_TYPE_LABELS[t.task_type] || "משימת תפעול",
+        : multiLabel || TASK_TYPE_LABELS[t.task_type] || "משימת תפעול",
       sub_location: t.sub_location ?? null,
       title_override: t.title_override ?? null,
       warehouse_time: cleanTime(t.warehouse_time),
@@ -316,7 +334,7 @@ export async function handleEventReportApi({ headers, env, db, id }) {
       end_time: cleanTime(t.end_time),
       vehicles,
       equipment_notes: t.equipment_notes ?? null,
-      ops_notes: t.ops_notes ?? null,
+      ops_notes: cleanOpsNotes,
       crew: crewByTaskId.get(String(t.id)) ?? [],
     };
   });
@@ -357,7 +375,7 @@ export async function handleEventReportApi({ headers, env, db, id }) {
       (isMainDay ? cleanTime(event.ready_time) : null);
 
     const startTime =
-      minTime(dTasks.filter((t) => t.task_type === "operation").map((t) => t.start_time)) ??
+      minTime(dTasks.filter((t) => (t.task_types || [t.task_type]).includes("operation")).map((t) => t.start_time)) ??
       minTime(dTasks.map((t) => t.start_time)) ??
       cleanTime(existingDay?.start_time) ??
       (isMainDay ? cleanTime(event.start_time) : null);
