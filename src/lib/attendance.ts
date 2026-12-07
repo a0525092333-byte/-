@@ -1,3 +1,4 @@
+import { getAccessToken } from "@/integrations/neon/auth";
 import type {
   AdditionType,
   DayType,
@@ -64,18 +65,84 @@ export function nowTime(): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
-export function minutesBetween(start: string | null, end: string | null): number | null {
+/** הפרש ימים קלנדריים מדויק ללא תלות במעברי שעון קיץ/חורף */
+export function diffCalendarDays(startDate: string | null | undefined, endDate: string | null | undefined): number {
+  if (!startDate || !endDate) return 0;
+  const a = startDate.slice(0, 10).split("-").map(Number);
+  const b = endDate.slice(0, 10).split("-").map(Number);
+  if (a.length < 3 || b.length < 3 || [...a, ...b].some((v) => Number.isNaN(v))) return 0;
+  const utcA = Date.UTC(a[0], a[1] - 1, a[2]);
+  const utcB = Date.UTC(b[0], b[1] - 1, b[2]);
+  return Math.round((utcB - utcA) / 86_400_000);
+}
+
+const END_DATE_TAG_RE = /\[סיום:\s*(\d{4}-\d{2}-\d{2})\]/;
+
+export function extractEntryEndDate(entry: { work_date?: string | null; note?: string | null }): string | null {
+  const raw = entry.note ?? "";
+  const match = raw.match(END_DATE_TAG_RE);
+  if (!match) return null;
+  const endDate = match[1];
+  if (entry.work_date && diffCalendarDays(entry.work_date, endDate) < 0) return null;
+  return endDate;
+}
+
+export function cleanEntryNote(note: string | null | undefined): string {
+  if (!note) return "";
+  return note
+    .replace(/\s*\|\s*\[סיום:\s*\d{4}-\d{2}-\d{2}\]/g, "")
+    .replace(/\[סיום:\s*\d{4}-\d{2}-\d{2}\]\s*\|\s*/g, "")
+    .replace(/\[סיום:\s*\d{4}-\d{2}-\d{2}\]/g, "")
+    .trim();
+}
+
+export function encodeEntryEndDateInNote(
+  note: string | null | undefined,
+  workDate: string | null | undefined,
+  endDate: string | null | undefined,
+): string | null {
+  const base = cleanEntryNote(note);
+  if (workDate && endDate && diffCalendarDays(workDate, endDate) > 0) {
+    const tag = `[סיום: ${endDate.slice(0, 10)}]`;
+    return base ? `${base} | ${tag}` : tag;
+  }
+  return base || null;
+}
+
+export function minutesBetween(
+  start: string | null,
+  end: string | null,
+  workDate?: string | null,
+  endDate?: string | null,
+): number | null {
   if (!start || !end) return null;
   const a = start.split(":").map(Number);
   const b = end.split(":").map(Number);
   if (a.length < 2 || b.length < 2 || [...a, ...b].some((v) => Number.isNaN(v))) return null;
-  let mins = b[0] * 60 + b[1] - (a[0] * 60 + a[1]);
+  const startM = a[0] * 60 + a[1];
+  const endM = b[0] * 60 + b[1];
+
+  if (workDate && endDate) {
+    const daySpan = diffCalendarDays(workDate, endDate);
+    if (daySpan >= 0) {
+      const total = daySpan * 24 * 60 + (endM - startM);
+      return total >= 0 ? total : null;
+    }
+  }
+
+  let mins = endM - startM;
   if (mins < 0) mins += 24 * 60;
   return mins;
 }
 
-export function entryMinutes(entry: Pick<TimeEntry, "start_time" | "end_time" | "break_minutes">): number {
-  const mins = minutesBetween(entry.start_time, entry.end_time);
+export function entryMinutes(
+  entry: Pick<TimeEntry, "start_time" | "end_time" | "break_minutes"> & {
+    work_date?: string | null;
+    note?: string | null;
+  },
+): number {
+  const endDate = extractEntryEndDate(entry);
+  const mins = minutesBetween(entry.start_time, entry.end_time, entry.work_date, endDate);
   if (mins == null) return 0;
   return Math.max(0, mins - n(entry.break_minutes));
 }
@@ -89,9 +156,15 @@ export function hoursOf(mins: number): number {
   return Math.round((mins / 60) * 100) / 100;
 }
 
-export function elapsedSeconds(start: string | null, now: Date): number {
+export function elapsedSeconds(start: string | null, now: Date, workDate?: string | null): number {
   if (!start) return 0;
   const [h, m, s] = start.split(":").map(Number);
+  if (workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate.slice(0, 10))) {
+    const [y, mo, d] = workDate.slice(0, 10).split("-").map(Number);
+    const startDt = new Date(y, (mo || 1) - 1, d || 1, h || 0, m || 0, s || 0);
+    const diffSec = Math.floor((now.getTime() - startDt.getTime()) / 1000);
+    return Math.max(0, diffSec);
+  }
   const startSec = (h || 0) * 3600 + (m || 0) * 60 + (s || 0);
   const nowSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
   let diff = nowSec - startSec;
@@ -121,6 +194,129 @@ export function monthLabelHe(monthKey: string): string {
 
 export function weekdayHe(date: string): string {
   return new Intl.DateTimeFormat("he-IL", { weekday: "long" }).format(new Date(`${date}T12:00:00`));
+}
+
+export type TimeEntryReceiptMeta = {
+  id: string;
+  entry_id: string;
+  user_id: string;
+  amount: number;
+  description: string | null;
+  mime: string;
+  created_at: string;
+};
+
+async function buildReceiptAuthHeaders(jsonContentType = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (jsonContentType) headers["content-type"] = "application/json";
+  let token = await getAccessToken().catch(() => null);
+  if (!token) {
+    try {
+      const res = await fetch("/api/auth/token", { credentials: "include" });
+      if (res.ok) {
+        const data = (await res.json()) as { token?: string };
+        if (data?.token) token = data.token;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (token) headers.authorization = `Bearer ${token}`;
+  return headers;
+}
+
+export async function compressReceiptImage(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("לא הצלחנו לקרוא את קובץ התמונה"));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("קובץ התמונה אינו נתמך"));
+    el.src = rawDataUrl;
+  });
+
+  const maxDim = 1200;
+  let width = img.naturalWidth || img.width || 800;
+  let height = img.naturalHeight || img.height || 800;
+  if (width > maxDim || height > maxDim) {
+    const ratio = Math.min(maxDim / width, maxDim / height);
+    width = Math.max(1, Math.round(width * ratio));
+    height = Math.max(1, Math.round(height * ratio));
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return rawDataUrl;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  return canvas.toDataURL("image/jpeg", 0.76);
+}
+
+export async function fetchAttendanceReceipts(): Promise<TimeEntryReceiptMeta[]> {
+  try {
+    const headers = await buildReceiptAuthHeaders(false);
+    const res = await fetch("/api/attendance/receipts", {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+      headers,
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    return Array.isArray(data?.receipts) ? (data.receipts as TimeEntryReceiptMeta[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAttendanceReceiptImage(
+  id: string,
+): Promise<(TimeEntryReceiptMeta & { image_data_url: string }) | null> {
+  try {
+    const headers = await buildReceiptAuthHeaders(false);
+    const res = await fetch(`/api/attendance/receipts/${encodeURIComponent(id)}`, {
+      method: "GET",
+      credentials: "include",
+      headers,
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.ok && data?.receipt ? data.receipt : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadAttendanceReceipt(input: {
+  entry_id: string;
+  amount: number;
+  description?: string | null;
+  image_data_url: string;
+}): Promise<{ ok: true; receipt: TimeEntryReceiptMeta } | { ok: false; message: string }> {
+  try {
+    const headers = await buildReceiptAuthHeaders(true);
+    const res = await fetch("/api/attendance/receipts", {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      return { ok: false, message: data?.message || "שמירת תמונת הקבלה נכשלה" };
+    }
+    return { ok: true, receipt: data.receipt as TimeEntryReceiptMeta };
+  } catch {
+    return { ok: false, message: "שגיאת תקשורת בשמירת תמונת הקבלה" };
+  }
 }
 
 export type EmployeeReport = {
@@ -252,7 +448,7 @@ function summarizeEmployee(
     vacationDays: vacation,
     sickDays: sick,
     reserveDays: reserve,
-    holidayDays,
+    holidayDays: holiday,
     absenceDays: absence,
   };
 }
@@ -363,13 +559,19 @@ export function reportToCsv(
           return `${ADDITION_LABELS[a.add_type]}${h ? ` ${h} ש'` : ""}${amt ? ` ${amt} ₪` : ""}`;
         })
         .join(" | ");
+      const endDate = extractEntryEndDate(entry);
+      const endCell = entry.end_time
+        ? endDate
+          ? `${entry.end_time} (${endDate})`
+          : entry.end_time
+        : "";
       lines.push(
         [
           emp.employee.full_name,
           entry.work_date,
           weekdayHe(entry.work_date),
           entry.start_time ?? "",
-          entry.end_time ?? "",
+          endCell,
           n(entry.break_minutes),
           formatMinutes(entryMinutes(entry)),
           ...(includeAdmin ? [DAY_TYPE_LABELS[entry.day_type]] : []),
@@ -379,7 +581,7 @@ export function reportToCsv(
           n(emp.additionsByEntry[entry.id]?.reduce((s, a) => s + n(a.amount), 0)),
           n(entry.travel_km),
           n(entry.travel_amount),
-          entry.note ?? "",
+          cleanEntryNote(entry.note),
           ENTRY_STATUS_LABELS[entry.status],
         ]
           .map(csvCell)
@@ -454,3 +656,4 @@ export function reportToCsv(
 
   return "\uFEFF" + lines.join("\r\n");
 }
+// END OF FILE - src/lib/attendance.ts
