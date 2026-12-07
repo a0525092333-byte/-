@@ -1,4 +1,4 @@
-import { getAccessToken, invalidateAccessToken, isUserSignedIn } from "./auth";
+import { getAccessToken, invalidateAccessToken, isUserSignedIn, refreshSession } from "./auth";
 import { notifyDataChanged, scopeForTable } from "@/lib/data-events";
 
 const DATA_API_URL: string = import.meta.env.VITE_NEON_DATA_API_URL;
@@ -6,44 +6,43 @@ const AUTH_URL = "/api/auth";
 
 const configured = Boolean(DATA_API_URL && AUTH_URL);
 
-let anon: { token: string; expMs: number } | null = null;
-async function anonToken(): Promise<string> {
-  if (anon && anon.expMs - 30_000 > Date.now()) return anon.token;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
-  try {
-    const res = await fetch(`${AUTH_URL}/token/anonymous`, {
-      headers: { accept: "application/json" },
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`Neon anonymous token failed: ${res.status}`);
-    const j = (await res.json()) as { token: string; expires_at?: number };
-    anon = { token: j.token, expMs: (j.expires_at ?? 0) * 1000 || Date.now() + 50 * 60_000 };
-    return j.token;
-  } catch (e: any) {
-    if (e?.name === "AbortError") throw new Error("הבקשה ארכה יותר מדי. בדוק את החיבור ונסה שוב.");
-    throw new Error("לא הצלחנו להתחבר לנתונים — בדוק את החיבור ונסה שוב.");
-  } finally {
-    clearTimeout(timer);
-  }
+const TRANSIENT_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * כשמשתמש מחובר למערכת, לעולם לא נופלים לטוקן אנונימי (שגורם להחזרת מערך ריק
- * ולמחיקת שמות הלקוחות והצוות מהמסך), אלא מרעננים את הטוקן של המשתמש ושומרים על המידע הקיים.
+ * מערכת פנימית מאובטחת — לעולם לא שולחים שאילתות עם טוקן אנונימי!
+ * טוקן אנונימי גורם ל-RLS להחזיר 200 OK עם מערך ריק ([]) שמוחק את היומן ואנשי הקשר מהמסך.
+ * אם הטוקן טרם מוכן או פג, מנסים לשחזר אימות ואם עדיין אין טוקן זורקים שגיאה כדי ש-React Query
+ * ישמור את הנתונים הקיימים על המסך וינסה שוב אוטומטית.
  */
 export async function dataApiToken(forceRefresh = false): Promise<string> {
   const userToken = await getAccessToken(forceRefresh);
   if (userToken) return userToken;
+
+  const recoveredUser = await refreshSession();
+  if (recoveredUser) {
+    const retriedToken = await getAccessToken(true);
+    if (retriedToken) return retriedToken;
+  }
+
   if (isUserSignedIn()) {
     throw new Error("מחבר מחדש את אימות המשתמש — מנסה שוב אוטומטית…");
   }
-  return await anonToken();
+  throw new Error("נא להתחבר למערכת כדי לטעון נתונים.");
 }
 
 const enc = encodeURIComponent;
 export type Result<T> = { data: T | null; error: { message: string; code?: string } | null };
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
+
+function isJwtAuthFailure(status: number, bodyText: string): boolean {
+  if (status === 401) return true;
+  if (status === 403 && /jwt|expired|token|PGRST301|PGRST302/i.test(bodyText)) return true;
+  return false;
+}
 
 class Query<T = any> implements PromiseLike<Result<T>> {
   private _filters: string[] = [];
@@ -128,6 +127,7 @@ class Query<T = any> implements PromiseLike<Result<T>> {
     const res = await fetch(this.buildUrl(), {
       method: this._method,
       headers,
+      cache: "no-store",
       body: this._body !== undefined ? JSON.stringify(this._body) : undefined,
       signal,
     });
@@ -143,14 +143,55 @@ class Query<T = any> implements PromiseLike<Result<T>> {
       if (this._signal.aborted) ctrl.abort();
       else this._signal.addEventListener("abort", () => ctrl.abort(), { once: true });
     }
+
+    const canAutoRetry = this._method === "GET";
+    const maxAttempts = canAutoRetry ? 3 : 2;
+
     try {
-      let { res, text } = await this.runOnce(false, ctrl.signal);
-      if (res.status === 401 && isUserSignedIn()) {
-        invalidateAccessToken();
-        ({ res, text } = await this.runOnce(true, ctrl.signal));
+      let forceFresh = false;
+      let lastRes: Response | null = null;
+      let lastText = "";
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const { res, text } = await this.runOnce(forceFresh, ctrl.signal);
+          lastRes = res;
+          lastText = text;
+
+          if (isJwtAuthFailure(res.status, text) && attempt < maxAttempts - 1) {
+            invalidateAccessToken();
+            forceFresh = true;
+            continue;
+          }
+
+          if (canAutoRetry && TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < maxAttempts - 1) {
+            await sleep(attempt === 0 ? 450 : 1100);
+            continue;
+          }
+
+          break;
+        } catch (fetchErr: any) {
+          if (fetchErr?.name === "AbortError" || attempt >= maxAttempts - 1 || !canAutoRetry) {
+            throw fetchErr;
+          }
+          await sleep(attempt === 0 ? 450 : 1100);
+        }
       }
-      const json = text ? JSON.parse(text) : null;
-      if (!res.ok) return { data: null, error: { message: json?.message || res.statusText, code: json?.code } };
+
+      if (!lastRes) {
+        return { data: null, error: { message: "לא הצלחנו להתחבר לנתונים — בדוק את החיבור ונסה שוב." } };
+      }
+
+      let json: any = null;
+      try {
+        json = lastText ? JSON.parse(lastText) : null;
+      } catch {
+        json = null;
+      }
+
+      if (!lastRes.ok) {
+        return { data: null, error: { message: json?.message || lastRes.statusText, code: json?.code } };
+      }
       if (this._method !== "GET") notifyDataChanged(scopeForTable(this.table));
       return { data: (json as T) ?? null, error: null };
     } catch (e: any) {
@@ -187,34 +228,55 @@ export async function rpc<T = unknown>(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 30000);
   try {
-    let token = await dataApiToken(false);
-    let res = await fetch(`${DATA_API_URL}/rpc/${fn}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-        accept: "application/json",
-      },
-      body: JSON.stringify(args ?? {}),
-      signal: ctrl.signal,
-    });
-    if (res.status === 401 && isUserSignedIn()) {
-      invalidateAccessToken();
-      token = await dataApiToken(true);
-      res = await fetch(`${DATA_API_URL}/rpc/${fn}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify(args ?? {}),
-        signal: ctrl.signal,
-      });
+    let forceFresh = false;
+    let lastRes: Response | null = null;
+    let lastText = "";
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const token = await dataApiToken(forceFresh);
+        const res = await fetch(`${DATA_API_URL}/rpc/${fn}`, {
+          method: "POST",
+          cache: "no-store",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          body: JSON.stringify(args ?? {}),
+          signal: ctrl.signal,
+        });
+        const text = await res.text();
+        lastRes = res;
+        lastText = text;
+
+        if (isJwtAuthFailure(res.status, text) && attempt < 2) {
+          invalidateAccessToken();
+          forceFresh = true;
+          continue;
+        }
+        if (TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < 2) {
+          await sleep(attempt === 0 ? 400 : 1000);
+          continue;
+        }
+        break;
+      } catch (fetchErr: any) {
+        if (fetchErr?.name === "AbortError" || attempt >= 2) throw fetchErr;
+        await sleep(attempt === 0 ? 400 : 1000);
+      }
     }
-    const text = await res.text();
-    const json = text ? JSON.parse(text) : null;
-    if (!res.ok) return { data: null, error: { message: json?.message || res.statusText, code: json?.code } };
+
+    if (!lastRes) {
+      return { data: null, error: { message: "לא הצלחנו להתחבר לנתונים — בדוק את החיבור ונסה שוב." } };
+    }
+
+    let json: any = null;
+    try {
+      json = lastText ? JSON.parse(lastText) : null;
+    } catch {
+      json = null;
+    }
+    if (!lastRes.ok) return { data: null, error: { message: json?.message || lastRes.statusText, code: json?.code } };
     return { data: (json as T) ?? null, error: null };
   } catch (e: any) {
     const aborted = e?.name === "AbortError";
