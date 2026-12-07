@@ -1,6 +1,7 @@
+import { useEffect, useSyncExternalStore } from "react";
 import { keepPreviousData, QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { db } from "@/integrations/neon/client";
-import { currentUser } from "@/integrations/neon/auth";
+import { currentUser, isSessionBootstrapped, refreshSession, subscribe } from "@/integrations/neon/auth";
 import { DataScope, isEditingActive, subscribeDataChanged, subscribeEditing } from "@/lib/data-events";
 import type {
   Client,
@@ -146,10 +147,28 @@ export function ensureLiveQuerySync(qc: QueryClient) {
   });
 }
 
-function useLiveSyncBinding() {
+const DEFAULT_RETRY_COUNT = 3;
+const defaultRetryDelay = (attempt: number) => Math.min(800 * 2 ** attempt, 5000);
+const CORE_STALE_TIME = 20_000;
+const CORE_GC_TIME = 30 * 60_000;
+
+function useLiveSyncBinding(): string | null {
   const qc = useQueryClient();
   ensureLiveQuerySync(qc);
-  return currentUser()?.id ?? "authed";
+
+  const uid = useSyncExternalStore(
+    subscribe,
+    () => currentUser()?.id ?? null,
+    () => null,
+  );
+
+  useEffect(() => {
+    if (!isSessionBootstrapped()) {
+      void refreshSession();
+    }
+  }, []);
+
+  return uid;
 }
 
 function rows<T>(data: T[] | null, error: { message: string } | null): T[] {
@@ -189,8 +208,12 @@ export function useEvents(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["events", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventRow[]>("events")
@@ -205,8 +228,12 @@ export function useEventsWithBudget(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["events", "with-budget", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventWithBudget[]>("events")
@@ -221,8 +248,12 @@ export function useEventsRange(startDate: string, endDate: string, enabled = tru
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["events", "range", startDate, endDate, uid],
-    enabled: enabled && Boolean(startDate && endDate),
+    enabled: enabled && Boolean(uid && startDate && endDate),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventRow[]>("events")
@@ -239,9 +270,12 @@ export function useClients(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["clients", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
-    staleTime: 15_000,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const pageSize = 1000;
       const all: Client[] = [];
@@ -266,8 +300,12 @@ export function useMeetings(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["meetings", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<Meeting[]>("meetings")
@@ -282,8 +320,12 @@ export function useFinance(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["finance_entries", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<FinanceEntry[]>("finance_entries")
@@ -298,9 +340,12 @@ export function useCrewMembers(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["crew_members", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
-    staleTime: 15_000,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<CrewMember[]>("crew_members")
@@ -312,10 +357,13 @@ export function useCrewMembers(enabled = true) {
 }
 
 export function useCrewDocuments(crewMemberId?: string | null, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["crew_documents", crewMemberId ?? "all"],
-    enabled,
+    queryKey: ["crew_documents", crewMemberId ?? "all", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       let query = db
         .from<CrewDocument[]>("crew_documents")
@@ -332,8 +380,12 @@ export function useShifts(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["shifts", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<Shift[]>("shifts")
@@ -358,10 +410,13 @@ export type EventCrewSheetData = {
 };
 
 export function useEventCrewSheet(eventId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["event_crew_sheet", eventId],
-    enabled: enabled && Boolean(eventId),
+    queryKey: ["event_crew_sheet", eventId, uid],
+    enabled: enabled && Boolean(uid && eventId),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.rpc<EventCrewSheetData>("event_crew_sheet", { p_event: eventId });
       if (error) throw new Error(error.message);
@@ -371,11 +426,15 @@ export function useEventCrewSheet(eventId: string | undefined, enabled = true) {
 }
 
 export function useEquipment(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["equipment_items"],
-    enabled,
+    queryKey: ["equipment_items", uid],
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EquipmentItem[]>("equipment_items")
@@ -387,11 +446,15 @@ export function useEquipment(enabled = true) {
 }
 
 export function useAssignments(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["equipment_assignments"],
-    enabled,
+    queryKey: ["equipment_assignments", uid],
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EquipmentAssignment[]>("equipment_assignments")
@@ -403,10 +466,13 @@ export function useAssignments(enabled = true) {
 }
 
 export function useDocuments(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["documents"],
-    enabled,
+    queryKey: ["documents", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<DocumentRow[]>("documents")
@@ -421,8 +487,12 @@ export function useProfiles(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["profiles", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.from<Profile[]>("profiles").select("*").order("full_name", { ascending: true });
       return rows(data, error);
@@ -431,10 +501,15 @@ export function useProfiles(enabled = true) {
 }
 
 export function useAllPermissions(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["all_permissions"],
-    enabled,
+    queryKey: ["all_permissions", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.from<UserPermission[]>("user_permissions").select("*");
       return rows(data, error);
@@ -443,10 +518,13 @@ export function useAllPermissions(enabled = true) {
 }
 
 export function useInvites(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["invites"],
-    enabled,
+    queryKey: ["invites", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<Invite[]>("invites")
@@ -463,11 +541,13 @@ export function useTimeEntries(
   range?: { from: string; to: string },
   userId?: string | null,
 ) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["time_entries", range?.from ?? "all", range?.to ?? "all", userId ?? "all"],
-    enabled,
-    retry: 0,
+    queryKey: ["time_entries", range?.from ?? "all", range?.to ?? "all", userId ?? "all", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: 2,
+    retryDelay: defaultRetryDelay,
     queryFn: async () =>
       withSchemaCacheRetry(async () => {
         let query = db.from<TimeEntry[]>("time_entries").select("*");
@@ -479,11 +559,13 @@ export function useTimeEntries(
 }
 
 export function useTimeEntryAdditions(enabled = true, userId?: string | null) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["time_entry_additions", userId ?? "all"],
-    enabled,
-    retry: 0,
+    queryKey: ["time_entry_additions", userId ?? "all", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: 2,
+    retryDelay: defaultRetryDelay,
     queryFn: async () =>
       withSchemaCacheRetry(async () => {
         let query = db.from<TimeEntryAddition[]>("time_entry_additions").select("*");
@@ -503,8 +585,12 @@ export function useQuotes(enabled = true) {
   const uid = useLiveSyncBinding();
   return useQuery({
     queryKey: ["quotes", uid],
-    enabled,
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.from<Quote[]>("quotes").select("*").order("created_at", { ascending: false });
       return rows(data, error);
@@ -513,10 +599,13 @@ export function useQuotes(enabled = true) {
 }
 
 export function useQuote(id: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote", id],
-    enabled: enabled && !!id,
+    queryKey: ["quote", id, uid],
+    enabled: enabled && Boolean(uid && id),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.from<Quote[]>("quotes").select("*").eq("id", id).limit(1);
       if (error) throw new Error(error.message);
@@ -526,10 +615,13 @@ export function useQuote(id: string | undefined, enabled = true) {
 }
 
 export function useQuoteSections(quoteId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote_sections", quoteId],
-    enabled: enabled && !!quoteId,
+    queryKey: ["quote_sections", quoteId, uid],
+    enabled: enabled && Boolean(uid && quoteId),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<QuoteSection[]>("quote_sections")
@@ -542,10 +634,13 @@ export function useQuoteSections(quoteId: string | undefined, enabled = true) {
 }
 
 export function useQuoteItems(quoteId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote_items", quoteId],
-    enabled: enabled && !!quoteId,
+    queryKey: ["quote_items", quoteId, uid],
+    enabled: enabled && Boolean(uid && quoteId),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<QuoteItem[]>("quote_items")
@@ -558,10 +653,13 @@ export function useQuoteItems(quoteId: string | undefined, enabled = true) {
 }
 
 export function useQuoteVersions(quoteId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote_versions", quoteId],
-    enabled: enabled && !!quoteId,
+    queryKey: ["quote_versions", quoteId, uid],
+    enabled: enabled && Boolean(uid && quoteId),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<QuoteVersion[]>("quote_versions")
@@ -574,10 +672,13 @@ export function useQuoteVersions(quoteId: string | undefined, enabled = true) {
 }
 
 export function useAllQuoteItems(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote_items_all"],
-    enabled,
+    queryKey: ["quote_items_all", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.from<QuoteItem[]>("quote_items").select("*");
       return rows(data, error);
@@ -586,11 +687,15 @@ export function useAllQuoteItems(enabled = true) {
 }
 
 export function usePriceCatalog(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["price_catalog"],
-    enabled,
+    queryKey: ["price_catalog", uid],
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<PriceCatalogItem[]>("price_catalog")
@@ -604,10 +709,15 @@ export function usePriceCatalog(enabled = true) {
 }
 
 export function useCompanySettings(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["company_settings"],
-    enabled,
+    queryKey: ["company_settings", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<CompanySettings[]>("company_settings")
@@ -621,10 +731,13 @@ export function useCompanySettings(enabled = true) {
 }
 
 export function usePaperlessDocuments(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["paperless_documents"],
-    enabled,
+    queryKey: ["paperless_documents", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<PaperlessDocument[]>("paperless_documents")
@@ -636,10 +749,13 @@ export function usePaperlessDocuments(enabled = true) {
 }
 
 export function useQuoteImages(quoteId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["quote_images", quoteId],
-    enabled: enabled && !!quoteId,
+    queryKey: ["quote_images", quoteId, uid],
+    enabled: enabled && Boolean(uid && quoteId),
+    placeholderData: keepPreviousData,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<QuoteImage[]>("quote_images")
@@ -652,11 +768,15 @@ export function useQuoteImages(quoteId: string | undefined, enabled = true) {
 }
 
 export function useEventDays(eventId?: string | null, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["event_days", eventId ?? "all"],
-    enabled,
+    queryKey: ["event_days", eventId ?? "all", uid],
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       let query = db
         .from<EventDay[]>("event_days")
@@ -670,11 +790,15 @@ export function useEventDays(eventId?: string | null, enabled = true) {
 }
 
 export function useEventDayCrew(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["event_day_crew"],
-    enabled,
+    queryKey: ["event_day_crew", uid],
+    enabled: enabled && Boolean(uid),
     placeholderData: keepPreviousData,
+    staleTime: CORE_STALE_TIME,
+    gcTime: CORE_GC_TIME,
+    retry: DEFAULT_RETRY_COUNT,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<EventDayCrew[]>("event_day_crew")
@@ -688,11 +812,13 @@ export function useEventDayCrew(enabled = true) {
 export type EventDayCrewName = { name: string; role: string | null };
 
 export function useEventDayCrewNames(eventId: string | undefined, enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["event_day_crew_names", eventId],
-    enabled: enabled && Boolean(eventId),
-    retry: 0,
+    queryKey: ["event_day_crew_names", eventId, uid],
+    enabled: enabled && Boolean(uid && eventId),
+    placeholderData: keepPreviousData,
+    retry: 1,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db.rpc<Record<string, EventDayCrewName[]>>("event_day_crew_names", {
         p_event: eventId,
@@ -713,11 +839,13 @@ export type PasswordResetRow = {
 };
 
 export function usePasswordResets(enabled = true) {
-  useLiveSyncBinding();
+  const uid = useLiveSyncBinding();
   return useQuery({
-    queryKey: ["password_resets"],
-    enabled,
-    retry: 0,
+    queryKey: ["password_resets", uid],
+    enabled: enabled && Boolean(uid),
+    placeholderData: keepPreviousData,
+    retry: 1,
+    retryDelay: defaultRetryDelay,
     queryFn: async () => {
       const { data, error } = await db
         .from<PasswordResetRow[]>("password_resets")
