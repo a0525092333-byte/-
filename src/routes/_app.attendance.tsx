@@ -1,7 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, Car, ClipboardList, Clock, FileText, Plus } from "lucide-react";
+import {
+  CalendarDays, Camera, Car, ChevronDown, ChevronUp, ClipboardList, Clock,
+  ExternalLink, FileText, Loader2, Plus, Receipt, X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useCrewMembers, useEvents, useProfiles, useTimeEntries, useTimeEntryAdditions } from "@/hooks/use-data";
@@ -10,7 +13,7 @@ import { ClockCard } from "@/components/attendance/clock-card";
 import { EntryDialog } from "@/components/attendance/entry-dialog";
 import { AttendanceTable } from "@/components/attendance/attendance-table";
 import { ManualFlags } from "@/components/attendance/manual-flags";
-import { EmptyState, ErrorState, PageHeader, PageSkeleton, SectionCard, StatCard, StatusPill } from "@/components/shared";
+import { EmptyState, ErrorState, PageSkeleton, SectionCard, StatCard, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/controls";
@@ -19,16 +22,37 @@ import { dateShort, money, todayISO, weekdayShort } from "@/lib/format";
 import {
   DAY_TYPE_LABELS,
   ENTRY_STATUS_LABELS,
+  cleanEntryNote,
+  compressReceiptImage,
+  encodeEntryEndDateInNote,
   entryMinutes,
+  extractEntryEndDate,
+  fetchAttendanceReceiptImage,
+  fetchAttendanceReceipts,
   formatMinutes,
   minutesBetween,
   monthKeyOf,
   n,
   nowTime,
+  uploadAttendanceReceipt,
+  type TimeEntryReceiptMeta,
 } from "@/lib/attendance";
-import type { DispatchTask, DispatchTaskCrew, TimeEntry } from "@/lib/types";
+import type { AdditionType, DispatchTask, DispatchTaskCrew, TimeEntry } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/attendance")({ component: AttendancePage });
+
+type ExpenseCategory = {
+  key: "meal" | "travel" | "other";
+  label: string;
+  addType: AdditionType;
+  prefix: string;
+};
+
+const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  { key: "meal", label: "אש״ל / ארוחה", addType: "meal", prefix: "אש״ל" },
+  { key: "travel", label: "חניה / נסיעה", addType: "travel", prefix: "חניה/נסיעה" },
+  { key: "other", label: "הוצאה אחרת בשטח", addType: "other", prefix: "הוצאה בשטח" },
+];
 
 function AttendancePage() {
   const { user, profile, can, isAdmin } = useSession();
@@ -40,66 +64,122 @@ function AttendancePage() {
   const eventsQ = useEvents(Boolean(user?.id));
   const crewQ = useCrewMembers(Boolean(user?.id));
 
+  const receiptsQ = useQuery({
+    queryKey: ["attendance_receipts", user?.id],
+    enabled: Boolean(user?.id),
+    queryFn: fetchAttendanceReceipts,
+  });
+
+  const detailsRef = useRef<HTMLDivElement | null>(null);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [tab, setTab] = useState<"clock" | "team">("clock");
   const [busy, setBusy] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<TimeEntry | null>(null);
   const [month, setMonth] = useState(() => monthKeyOf(new Date()));
 
-  // חלונית דיווח ק״מ אוטומטית בסגירת משמרת לעובד שיצא עם רכבו האישי
-  const [kmPromptOpen, setKmPromptOpen] = useState(false);
-  const [pendingBreakMinutes, setPendingBreakMinutes] = useState(0);
+  // חלונית סיום משמרת (הוצאות נוספות + קבלה + רכב אישי אם אושר בשיבוץ)
+  const [clockOutOpen, setClockOutOpen] = useState(false);
+  const [breakInput, setBreakInput] = useState("0");
   const [kmInput, setKmInput] = useState("");
   const [routeInput, setRouteInput] = useState("");
+  const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory["key"]>("meal");
+  const [expenseAmount, setExpenseAmount] = useState("");
+  const [expenseDesc, setExpenseDesc] = useState("");
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
+  const [receiptCompressing, setReceiptCompressing] = useState(false);
+
+  // תצוגת תמונת קבלה
+  const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
+  const receiptImageQ = useQuery({
+    queryKey: ["attendance_receipt_img", viewingReceiptId],
+    enabled: Boolean(viewingReceiptId),
+    queryFn: async () => (viewingReceiptId ? await fetchAttendanceReceiptImage(viewingReceiptId) : null),
+  });
 
   const entries = entriesQ.data ?? [];
   const additions = additionsQ.data ?? [];
   const profiles = profilesQ.data ?? [];
   const events = eventsQ.data ?? [];
-  const myCrewMember = useMemo(
-    () => (crewQ.data ?? []).find((c) => c.user_id === user?.id) ?? null,
-    [crewQ.data, user?.id],
-  );
+  const receipts = receiptsQ.data ?? [];
+
+  const receiptsByEntry = useMemo(() => {
+    const map: Record<string, TimeEntryReceiptMeta[]> = {};
+    for (const r of receipts) (map[r.entry_id] ??= []).push(r);
+    return map;
+  }, [receipts]);
+
+  const myCrewMember = useMemo(() => {
+    const list = crewQ.data ?? [];
+    const emailNorm = profile?.email?.trim().toLowerCase() ?? "";
+    return (
+      list.find((c) => c.user_id === user?.id) ??
+      list.find((c) => Boolean(emailNorm) && c.email?.trim().toLowerCase() === emailNorm) ??
+      null
+    );
+  }, [crewQ.data, user?.id, profile?.email]);
 
   const myEntries = useMemo(
     () => entries.filter((entry) => entry.user_id === user?.id),
     [entries, user?.id],
   );
+
+  // מזהה כל משמרת פתוחה של העובד (גם אם נפתחה אתמול או לפני יומיים ועברה את חצות / 24 שעות)
   const openEntry = useMemo(
-    () => myEntries.find((entry) => entry.start_time && !entry.end_time) ?? null,
+    () =>
+      myEntries
+        .filter((entry) => Boolean(entry.start_time) && !entry.end_time)
+        .sort((a, b) => `${b.work_date} ${b.start_time ?? ""}`.localeCompare(`${a.work_date} ${a.start_time ?? ""}`))[0] ?? null,
     [myEntries],
   );
 
+  // בדיקה בטבלת השיבוצים האם לעובד אושר שימוש ברכב אישי במשמרת הנוכחית
   const personalCarDispatchQ = useQuery({
-    queryKey: ["my_personal_car_dispatch", myCrewMember?.id, openEntry?.work_date],
+    queryKey: ["my_personal_car_dispatch", myCrewMember?.id, openEntry?.work_date, todayISO()],
     enabled: Boolean(myCrewMember?.id && openEntry?.work_date),
     queryFn: async () => {
-      if (!myCrewMember || !openEntry) return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
+      if (!myCrewMember || !openEntry) {
+        return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
+      }
       const { data: crewRows } = await db
         .from<DispatchTaskCrew[]>("dispatch_task_crew")
         .select("*")
         .eq("crew_member_id", myCrewMember.id)
         .eq("uses_personal_car", true);
       const taskIds = (crewRows ?? []).map((r) => r.task_id);
-      if (!taskIds.length) return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
+      if (!taskIds.length) {
+        return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
+      }
+      const today = todayISO();
+      const fromDate = openEntry.work_date <= today ? openEntry.work_date : today;
+      const toDate = openEntry.work_date >= today ? openEntry.work_date : today;
       const { data: taskRows } = await db
         .from<DispatchTask[]>("dispatch_tasks")
         .select("*")
-        .eq("task_date", openEntry.work_date)
+        .gte("task_date", fromDate)
+        .lte("task_date", toDate)
         .in("id", taskIds);
-      const todayTasks = taskRows ?? [];
-      if (!todayTasks.length) return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
-      const stops = todayTasks
-        .map((t) => {
-          const ev = events.find((e) => e.id === t.event_id);
-          return t.sub_location?.trim() || ev?.venue?.trim() || t.title_override?.trim() || ev?.title?.trim() || "";
-        })
-        .filter(Boolean);
+      const shiftTasks = (taskRows ?? []).sort((a, b) => a.task_date.localeCompare(b.task_date));
+      if (!shiftTasks.length) {
+        return { usesPersonalCar: false, suggestedRoute: "", primaryEventId: null as string | null };
+      }
+      const stops = Array.from(
+        new Set(
+          shiftTasks
+            .map((t) => {
+              const ev = events.find((e) => e.id === t.event_id);
+              return t.sub_location?.trim() || ev?.venue?.trim() || t.title_override?.trim() || ev?.title?.trim() || "";
+            })
+            .filter(Boolean),
+        ),
+      );
       const suggestedRoute = stops.length ? `מחסן ← ${stops.join(" ← ")} ← חזרה` : "";
       return {
         usesPersonalCar: true,
         suggestedRoute,
-        primaryEventId: todayTasks[0]?.event_id ?? null,
+        primaryEventId: shiftTasks[0]?.event_id ?? null,
       };
     },
   });
@@ -164,72 +244,151 @@ function AttendancePage() {
       toast.error("לא הצלחנו להתחיל משמרת. נסה שוב.");
       return;
     }
-    toast.success("המשמרת התחילה");
+    toast.success("המשמרת התחילה — עבודה נעימה!");
     entriesQ.refetch();
   }
 
-  async function finalizeClockOut(breakMinutes: number, km = 0, routeText = "") {
+  function openClockOutModal() {
     if (!openEntry) return;
-    setBusy(true);
-    const rate = Number(profile?.km_rate) > 0 ? Number(profile?.km_rate) : 1.8;
-    const cleanKm = Math.max(0, Number(km) || 0);
-    const travelAmount = cleanKm > 0 ? Math.round(cleanKm * rate * 100) / 100 : n(openEntry.travel_amount);
-    const cleanRoute = routeText.trim();
-    const nextNote =
-      cleanKm > 0 && cleanRoute
-        ? [openEntry.note, `נסיעה ברכב אישי (${cleanKm} ק״מ): ${cleanRoute}`].filter(Boolean).join(" | ")
-        : openEntry.note;
+    setBreakInput("0");
+    setKmInput("");
+    setRouteInput(personalCarDispatchQ.data?.suggestedRoute || "");
+    setExpenseCategory("meal");
+    setExpenseAmount("");
+    setExpenseDesc("");
+    setReceiptDataUrl(null);
+    setClockOutOpen(true);
+  }
 
-    const patch: Record<string, unknown> = {
-      end_time: nowTime(),
+  async function handleReceiptFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("נא לבחור קובץ תמונה של הקבלה");
+      return;
+    }
+    setReceiptCompressing(true);
+    try {
+      const compressed = await compressReceiptImage(file);
+      setReceiptDataUrl(compressed);
+    } catch {
+      toast.error("לא הצלחנו לעבד את תמונת הקבלה — נסה תמונה אחרת");
+    } finally {
+      setReceiptCompressing(false);
+    }
+  }
+
+  async function confirmClockOut() {
+    if (!openEntry) return;
+    const endDate = todayISO();
+    const endTime = nowTime();
+    const breakMinutes = Math.max(0, Math.round(Number(breakInput) || 0));
+    const totalShiftMinutes = minutesBetween(openEntry.start_time, endTime, openEntry.work_date, endDate);
+
+    if (totalShiftMinutes != null && totalShiftMinutes > 0 && breakMinutes >= totalShiftMinutes) {
+      toast.error("דקות ההפסקה גדולות מסך שעות המשמרת");
+      return;
+    }
+
+    const approvedPersonalCar = Boolean(personalCarDispatchQ.data?.usesPersonalCar);
+    const cleanKm = approvedPersonalCar ? Math.max(0, Number(kmInput) || 0) : 0;
+    const cleanRoute = approvedPersonalCar ? routeInput.trim() : "";
+    const kmRate = Number((profile as { km_rate?: number | null } | null)?.km_rate) > 0
+      ? Number((profile as { km_rate?: number | null }).km_rate)
+      : 1.8;
+    const travelAmount = cleanKm > 0 ? Math.round(cleanKm * kmRate * 100) / 100 : n(openEntry.travel_amount);
+
+    const cleanExpAmt = Math.max(0, Math.round((Number(expenseAmount) || 0) * 100) / 100);
+    const cleanExpText = expenseDesc.trim();
+    const chosenCat = EXPENSE_CATEGORIES.find((c) => c.key === expenseCategory) ?? EXPENSE_CATEGORIES[0];
+    const hasExpenseEntry = cleanExpAmt > 0 || Boolean(cleanExpText) || Boolean(receiptDataUrl);
+
+    const noteParts = [cleanEntryNote(openEntry.note)].filter(Boolean);
+    if (cleanKm > 0 && cleanRoute) {
+      noteParts.push(`נסיעה ברכב אישי (${cleanKm} ק״מ): ${cleanRoute}`);
+    }
+    if (hasExpenseEntry) {
+      const expSummary = `${chosenCat.prefix}${cleanExpAmt > 0 ? ` (${cleanExpAmt} ₪)` : ""}${cleanExpText ? `: ${cleanExpText}` : ""}${receiptDataUrl ? " [קבלה מצורפת]" : ""}`;
+      noteParts.push(expSummary);
+    }
+
+    const finalNote = encodeEntryEndDateInNote(noteParts.join(" | "), openEntry.work_date, endDate);
+
+    const basePatch: Record<string, unknown> = {
+      end_time: endTime,
       break_minutes: breakMinutes,
+      note: finalNote,
     };
+
     if (cleanKm > 0) {
-      patch.travel_km = cleanKm;
-      patch.travel_amount = travelAmount;
-      patch.travel_route = cleanRoute || null;
-      patch.note = nextNote;
+      basePatch.travel_km = cleanKm;
+      basePatch.travel_amount = travelAmount;
       if (!openEntry.event_id && personalCarDispatchQ.data?.primaryEventId) {
-        patch.event_id = personalCarDispatchQ.data.primaryEventId;
+        basePatch.event_id = personalCarDispatchQ.data.primaryEventId;
       }
     }
 
-    const { error } = await db.from("time_entries").update(patch).eq("id", openEntry.id);
-    setBusy(false);
-    if (error) {
+    setBusy(true);
+
+    // שמירה עם תמיכה בשדה travel_route אם קיים בטבלה ונפילה בטוחה אם לא
+    let updateRes = await db
+      .from("time_entries")
+      .update(cleanKm > 0 ? { ...basePatch, travel_route: cleanRoute || null } : basePatch)
+      .eq("id", openEntry.id);
+
+    if (updateRes.error && cleanKm > 0) {
+      updateRes = await db.from("time_entries").update(basePatch).eq("id", openEntry.id);
+    }
+
+    if (updateRes.error) {
+      setBusy(false);
       toast.error("לא הצלחנו לסיים את המשמרת. נסה שוב.");
       return;
     }
-    setKmPromptOpen(false);
-    setKmInput("");
-    setRouteInput("");
-    toast.success(cleanKm > 0 ? `המשמרת הסתיימה ונרשמו ${cleanKm} ק״מ להחזר בשכר` : "המשמרת הסתיימה");
+
+    if (cleanExpAmt > 0 || cleanExpText) {
+      const additionNote = [
+        chosenCat.prefix,
+        cleanExpText || null,
+        receiptDataUrl ? "(קבלה מצורפת)" : null,
+      ]
+        .filter(Boolean)
+        .join(" — ");
+
+      const { error: addErr } = await db.from("time_entry_additions").insert({
+        id: crypto.randomUUID(),
+        entry_id: openEntry.id,
+        add_type: chosenCat.addType,
+        hours: 0,
+        rate: 1,
+        amount: cleanExpAmt,
+        note: additionNote || null,
+      });
+      if (addErr) {
+        toast.warning("המשמרת נסגרה, אך שמירת שורת התוספת הכספית נכשלה");
+      }
+    }
+
+    if (receiptDataUrl) {
+      const rcpRes = await uploadAttendanceReceipt({
+        entry_id: openEntry.id,
+        amount: cleanExpAmt,
+        description: [chosenCat.prefix, cleanExpText].filter(Boolean).join(": "),
+        image_data_url: receiptDataUrl,
+      });
+      if (!rcpRes.ok) {
+        toast.warning(`המשמרת נסגרה, אך העלאת תמונת הקבלה נכשלה (${rcpRes.message})`);
+      } else {
+        void receiptsQ.refetch();
+      }
+    }
+
+    setBusy(false);
+    setClockOutOpen(false);
+    toast.success("המשמרת הסתיימה ונשמרה בהצלחה!");
     entriesQ.refetch();
-  }
-
-  async function clockOut(breakMinutes: number) {
-    if (!openEntry) return;
-    const total = minutesBetween(openEntry.start_time, nowTime());
-    if (total == null || (total > 0 && breakMinutes >= total)) {
-      toast.error("דקות ההפסקה גדולות משעות המשמרת");
-      return;
-    }
-    if (personalCarDispatchQ.data?.usesPersonalCar) {
-      setPendingBreakMinutes(breakMinutes);
-      setKmInput("");
-      setRouteInput(personalCarDispatchQ.data.suggestedRoute || "");
-      setKmPromptOpen(true);
-      return;
-    }
-    await finalizeClockOut(breakMinutes, 0, "");
-  }
-
-  function openAdhocPersonalCarOut() {
-    if (!openEntry) return;
-    setPendingBreakMinutes(0);
-    setKmInput("");
-    setRouteInput(personalCarDispatchQ.data?.suggestedRoute || "");
-    setKmPromptOpen(true);
+    additionsQ.refetch();
   }
 
   async function setApproval(entry: TimeEntry, approved: boolean) {
@@ -269,180 +428,398 @@ function AttendancePage() {
     return additions.filter((a) => a.entry_id === entryId);
   }
 
+  function toggleDetailsPanel() {
+    const next = !detailsOpen;
+    setDetailsOpen(next);
+    if (next) {
+      setTimeout(() => {
+        detailsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    }
+  }
+
+  const previewShiftMinutes = openEntry
+    ? minutesBetween(openEntry.start_time, nowTime(), openEntry.work_date, todayISO()) ?? 0
+    : 0;
+  const approvedPersonalCar = Boolean(personalCarDispatchQ.data?.usesPersonalCar);
+
   return (
-    <div>
-      <PageHeader
-        title={isAdmin ? "שעון נוכחות" : "הדיווחים שלי"}
-        description={
-          isAdmin
-            ? "דיווח שעות, תוספות, נסיעות והערה יומית — והכל בדוח החודשי"
-            : "דיווחי שעות, תוספות ונסיעות שלך בלבד"
-        }
-        actions={
-          can("attendance", "edit") ? (
-            <Button type="button" onClick={openNew}>
-              <Plus className="size-4" /> הוספת דיווח ידני
-            </Button>
-          ) : null
-        }
+    <div className="mx-auto max-w-4xl space-y-6 pb-10">
+      {/* מסך השעון הנקי — רק הכפתור העגול במרכז והשעון שסופר שעות */}
+      <ClockCard
+        openEntry={openEntry}
+        employeeName={profile?.full_name}
+        busy={busy}
+        onClockIn={clockIn}
+        onRequestClockOut={openClockOutModal}
       />
 
-      <div className="mb-5 flex flex-wrap gap-2">
-        <Button type="button" variant={tab === "clock" ? "default" : "outline"} onClick={() => setTab("clock")}>
-          <Clock className="size-4" /> השעון שלי
-        </Button>
-        {canManage ? (
-          <Button type="button" variant={tab === "team" ? "default" : "outline"} onClick={() => setTab("team")}>
-            <CalendarDays className="size-4" /> כל העובדים
-          </Button>
-        ) : null}
-        <Button asChild variant="outline">
-          <Link to="/office">
-            <ClipboardList className="size-4" /> {isAdmin ? "לוח תפעול ושיבוץ" : "הסידור והזמינות שלי"}
-          </Link>
-        </Button>
-        <Button asChild variant="outline">
-          <Link to="/attendance-report">
-            <FileText className="size-4" /> דוח חודשי
-          </Link>
-        </Button>
-        <Button asChild variant="outline">
-          <Link to="/my-documents">
-            <FileText className="size-4" /> המסמכים שלי
-          </Link>
+      {/* לחצן יחיד בתחתית השעון שמעביר לשאר הפרטים והכפתורים */}
+      <div className="flex justify-center border-t border-border/60 pt-4">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={toggleDetailsPanel}
+          className="h-11 rounded-full px-6 text-sm font-semibold shadow-2xs"
+        >
+          {detailsOpen ? (
+            <>
+              <ChevronUp className="size-4" /> הסתר פירוט שעות ופעולות נוספות
+            </>
+          ) : (
+            <>
+              <ChevronDown className="size-4" /> לפירוט שעות, דוחות ופעולות נוספות
+            </>
+          )}
         </Button>
       </div>
 
-      {tab === "clock" || !canManage ? (
-        <div className="space-y-5">
-          {profile?.role === "crew" || can("attendance", "edit") ? (
-            <div className="space-y-2">
-              <ClockCard openEntry={openEntry} busy={busy} onClockIn={clockIn} onClockOut={clockOut} />
-              {openEntry ? (
-                <div className="flex justify-end">
-                  <Button type="button" variant="outline" size="sm" onClick={openAdhocPersonalCarOut}>
-                    <Car className="size-4 text-indigo-600" /> סיום משמרת + דיווח ק״מ ברכב אישי
-                  </Button>
-                </div>
+      {/* אזור הפירוט ושאר הכפתורים בתחתית הדף */}
+      {detailsOpen ? (
+        <div ref={detailsRef} className="space-y-5 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card p-3 shadow-2xs">
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant={tab === "clock" ? "default" : "outline"} onClick={() => setTab("clock")}>
+                <Clock className="size-4" /> הדיווחים שלי
+              </Button>
+              {canManage ? (
+                <Button type="button" size="sm" variant={tab === "team" ? "default" : "outline"} onClick={() => setTab("team")}>
+                  <CalendarDays className="size-4" /> כל העובדים
+                </Button>
               ) : null}
+              <Button asChild size="sm" variant="outline">
+                <Link to="/office">
+                  <ClipboardList className="size-4" /> {isAdmin ? "לוח תפעול ושיבוץ" : "הסידור והזמינות שלי"}
+                </Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/attendance-report">
+                  <FileText className="size-4" /> דוח חודשי
+                </Link>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <Link to="/my-documents">
+                  <FileText className="size-4" /> המסמכים שלי
+                </Link>
+              </Button>
             </div>
-          ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <StatCard label="שעות בחודש" value={formatMinutes(monthMinutes)} icon={Clock} />
-            <StatCard label="תוספות כספיות" value={money(monthAdditions)} icon={FileText} tone="amber" />
-            <StatCard label="קילומטרים ברכב אישי" value={`${monthTravelKm.toLocaleString("he-IL")} ק"מ`} icon={Car} tone="blue" />
+            {can("attendance", "edit") ? (
+              <Button type="button" size="sm" onClick={openNew}>
+                <Plus className="size-4" /> הוספת דיווח ידני
+              </Button>
+            ) : null}
           </div>
 
-          <SectionCard
-            title="הימים האחרונים"
-            description={profile ? `הדיווחים של ${profile.full_name} ב-30 הימים האחרונים` : "30 הימים האחרונים"}
-          >
-            {recent.length === 0 ? (
-              <EmptyState
-                icon={Clock}
-                title="עוד אין דיווחים"
-                description="התחל משמרת או הוסף דיווח ידני כדי לראות את הימים כאן."
-                action={<Button type="button" onClick={openNew}><Plus className="size-4" /> הוספת דיווח</Button>}
-              />
-            ) : (
-              <div className="space-y-2">
-                {recent.map((entry) => {
-                  const adds = additionsFor(entry.id);
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => openEdit(entry)}
-                      className="flex w-full flex-col gap-2 rounded-xl border border-border/70 p-3 text-start transition-colors hover:bg-muted/50 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-medium text-foreground">{dateShort(entry.work_date)}</p>
-                          <span className="text-xs text-muted-foreground">{weekdayShort(entry.work_date)}</span>
-                          <StatusPill status={ENTRY_STATUS_LABELS[entry.status]} />
-                        </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {DAY_TYPE_LABELS[entry.day_type]} · {formatMinutes(entryMinutes(entry))} · {adds.length} תוספות
-                          {n(entry.travel_km) ? ` · ${n(entry.travel_km)} ק"מ ברכב אישי` : ""}
-                        </p>
-                        {entry.travel_route ? <p className="mt-0.5 text-xs text-indigo-700">מסלול: {entry.travel_route}</p> : null}
-                        {entry.note ? <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">{entry.note}</p> : null}
-                        <ManualFlags entry={entry} profiles={isAdmin ? profiles : profile ? [profile] : []} />
-                      </div>
-                      <span className="text-xs font-medium text-primary">פתיחה</span>
-                    </button>
-                  );
-                })}
+          {tab === "clock" || !canManage ? (
+            <div className="space-y-5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <StatCard label="שעות בחודש" value={formatMinutes(monthMinutes)} icon={Clock} />
+                <StatCard label="תוספות והחזרי הוצאות" value={money(monthAdditions)} icon={FileText} tone="amber" />
+                <StatCard label="קילומטרים ברכב אישי" value={`${monthTravelKm.toLocaleString("he-IL")} ק"מ`} icon={Car} tone="blue" />
               </div>
-            )}
-          </SectionCard>
-        </div>
-      ) : (
-        <AttendanceTable
-          entries={entries}
-          additions={additions}
-          profiles={profiles}
-          month={month}
-          onMonthChange={setMonth}
-          onApprove={setApproval}
-          onEdit={openEdit}
-          busy={busy}
-          canEdit={canEditOthers}
-        />
-      )}
 
-      {/* חלונית מהירה לדיווח ק״מ ברכב פרטי בעת סיום משמרת */}
+              <SectionCard
+                title="הימים האחרונים"
+                description={profile ? `הדיווחים של ${profile.full_name} ב-30 הימים האחרונים` : "30 הימים האחרונים"}
+              >
+                {recent.length === 0 ? (
+                  <EmptyState
+                    icon={Clock}
+                    title="עוד אין דיווחים"
+                    description="לחץ על כפתור הכניסה למעלה כדי להתחיל משמרת."
+                  />
+                ) : (
+                  <div className="space-y-2">
+                    {recent.map((entry) => {
+                      const adds = additionsFor(entry.id);
+                      const entryReceipts = receiptsByEntry[entry.id] ?? [];
+                      const endDate = extractEntryEndDate(entry);
+                      const cleanedNote = cleanEntryNote(entry.note);
+                      const travelRoute = (entry as TimeEntry & { travel_route?: string | null }).travel_route;
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex w-full flex-col gap-2 rounded-xl border border-border/70 p-3 text-start transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-sm font-semibold text-foreground">{dateShort(entry.work_date)}</p>
+                              <span className="text-xs text-muted-foreground">{weekdayShort(entry.work_date)}</span>
+                              {endDate ? (
+                                <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
+                                  עד {dateShort(endDate)}
+                                </span>
+                              ) : null}
+                              <StatusPill status={ENTRY_STATUS_LABELS[entry.status]} />
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {DAY_TYPE_LABELS[entry.day_type]} ·{" "}
+                              <strong className="num text-foreground">{formatMinutes(entryMinutes(entry))}</strong> שעות
+                              {entry.start_time ? ` (${entry.start_time.slice(0, 5)}–${entry.end_time?.slice(0, 5) ?? "פעיל"})` : ""}
+                              {adds.length ? ` · ${adds.length} תוספות` : ""}
+                              {n(entry.travel_km) ? ` · ${n(entry.travel_km)} ק"מ ברכב אישי` : ""}
+                            </p>
+                            {travelRoute ? <p className="mt-0.5 text-xs text-indigo-700">מסלול: {travelRoute}</p> : null}
+                            {cleanedNote ? <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{cleanedNote}</p> : null}
+                            <ManualFlags entry={entry} profiles={isAdmin ? profiles : profile ? [profile] : []} />
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {entryReceipts.map((rcp, idx) => (
+                              <Button
+                                key={rcp.id}
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-8 border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                                onClick={() => setViewingReceiptId(rcp.id)}
+                              >
+                                <Receipt className="size-3.5" />
+                                קבלה{entryReceipts.length > 1 ? ` ${idx + 1}` : ""}
+                              </Button>
+                            ))}
+                            <Button type="button" size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => openEdit(entry)}>
+                              פתיחה
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </SectionCard>
+            </div>
+          ) : (
+            <AttendanceTable
+              entries={entries}
+              additions={additions}
+              profiles={profiles}
+              month={month}
+              onMonthChange={setMonth}
+              onApprove={setApproval}
+              onEdit={openEdit}
+              busy={busy}
+              canEdit={canEditOthers}
+              receiptsByEntry={receiptsByEntry}
+              onViewReceipt={(id) => setViewingReceiptId(id)}
+            />
+          )}
+        </div>
+      ) : null}
+
+      {/* חלונית סיום משמרת — נפתחת בלחיצה על כפתור היציאה העגול */}
       <Dialog
-        open={kmPromptOpen}
-        onOpenChange={(v) => { if (!busy) setKmPromptOpen(v); }}
-        title="דיווח ק״מ ברכב פרטי"
-        description="סומן שיצאת היום עם רכבך האישי — הזן כמה ק״מ נסעת כדי שייכנס אוטומטית לשכר"
-        size="sm"
+        open={clockOutOpen}
+        onOpenChange={(v) => { if (!busy && !receiptCompressing) setClockOutOpen(v); }}
+        title="סיום משמרת"
+        description={
+          openEntry
+            ? `כניסה: ${dateShort(openEntry.work_date)} בשעה ${openEntry.start_time?.slice(0, 5)} · סה״כ משמרת: ${formatMinutes(previewShiftMinutes)} שעות`
+            : undefined
+        }
+        size="md"
         footer={
           <div className="flex flex-wrap justify-between gap-2">
             <Button
               type="button"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => finalizeClockOut(pendingBreakMinutes, 0, "")}
+              variant="outline"
+              disabled={busy || receiptCompressing}
+              onClick={() => setClockOutOpen(false)}
             >
-              סיים ללא ק״מ
+              ביטול
             </Button>
             <Button
               type="button"
-              disabled={busy}
-              onClick={() => finalizeClockOut(pendingBreakMinutes, Number(kmInput) || 0, routeInput)}
+              disabled={busy || receiptCompressing}
+              className="bg-rose-600 text-white hover:bg-rose-700"
+              onClick={confirmClockOut}
             >
-              {busy ? "שומר…" : "אישור וסיום משמרת"}
+              {busy ? "שומר ומסיים משמרת…" : "אישור וסיום משמרת"}
             </Button>
           </div>
         }
       >
-        <div className="space-y-3">
-          <Field label="כמה ק״מ נסעת היום לטובת האירוע? *" htmlFor="clockout-km">
+        <div className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
+          {/* רכב אישי — נפתח אוטומטית אך ורק אם אושר לעובד שימוש ברכב אישי בטבלת השיבוצים */}
+          {approvedPersonalCar ? (
+            <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
+                <Car className="size-4 text-indigo-700" />
+                <span>דיווח רכב אישי (אושר בלוח השיבוצים)</span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="כמה ק״מ נסעת לטובת האירוע?" htmlFor="clockout-km">
+                  <Input
+                    id="clockout-km"
+                    type="number"
+                    min="0"
+                    step="1"
+                    inputMode="numeric"
+                    value={kmInput}
+                    onChange={(e) => setKmInput(e.target.value)}
+                    placeholder="לדוגמה: 85"
+                    className="num h-10 bg-white font-bold"
+                  />
+                </Field>
+                <Field label="מסלול נסיעה" htmlFor="clockout-route">
+                  <Input
+                    id="clockout-route"
+                    value={routeInput}
+                    onChange={(e) => setRouteInput(e.target.value)}
+                    placeholder="מחסן ← אירוע ← חזרה"
+                    className="h-10 bg-white text-xs"
+                  />
+                </Field>
+              </div>
+            </div>
+          ) : null}
+
+          {/* הוצאות נוספות + צירוף תמונה של קבלה */}
+          <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3.5">
+            <div>
+              <p className="text-sm font-bold text-foreground">הוצאות נוספות במשמרת (אופציונלי)</p>
+              <p className="text-xs text-muted-foreground">אם שילמת על אש״ל, חניה או קנייה בשטח — הזן סכום וצרף צילום קבלה</p>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {EXPENSE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => setExpenseCategory(cat.key)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${
+                    expenseCategory === cat.key
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="סכום ההוצאה (₪)" htmlFor="clockout-exp-amount">
+                <Input
+                  id="clockout-exp-amount"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  inputMode="decimal"
+                  value={expenseAmount}
+                  onChange={(e) => setExpenseAmount(e.target.value)}
+                  placeholder="0"
+                  className="num h-10 bg-background font-bold"
+                />
+              </Field>
+              <Field label="פירוט ההוצאה" htmlFor="clockout-exp-desc">
+                <Input
+                  id="clockout-exp-desc"
+                  value={expenseDesc}
+                  onChange={(e) => setExpenseDesc(e.target.value)}
+                  placeholder="לדוגמה: חניון האולם / ארוחת ערב"
+                  className="h-10 bg-background text-sm"
+                />
+              </Field>
+            </div>
+
+            <div>
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleReceiptFileChange}
+                className="hidden"
+              />
+              {receiptDataUrl ? (
+                <div className="relative inline-block overflow-hidden rounded-xl border border-emerald-300 bg-background p-1.5 shadow-2xs">
+                  <img
+                    src={receiptDataUrl}
+                    alt="תצוגה מקדימה של הקבלה"
+                    className="max-h-40 w-auto rounded-lg object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setReceiptDataUrl(null)}
+                    className="absolute top-2.5 end-2.5 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-black"
+                  >
+                    <X className="size-3" /> הסר
+                  </button>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={receiptCompressing}
+                  onClick={() => receiptInputRef.current?.click()}
+                  className="bg-background"
+                >
+                  {receiptCompressing ? <Loader2 className="size-4 animate-spin" /> : <Camera className="size-4 text-emerald-600" />}
+                  {receiptCompressing ? "מעבד תמונה…" : "צלם או צרף תמונה של קבלה"}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* הפסקה (אופציונלי, ברירת מחדל 0) */}
+          <Field label="הפסקה בדקות (אופציונלי)" htmlFor="clockout-break">
             <Input
-              id="clockout-km"
+              id="clockout-break"
               type="number"
               min="0"
               step="1"
               inputMode="numeric"
-              autoFocus
-              value={kmInput}
-              onChange={(e) => setKmInput(e.target.value)}
-              placeholder="לדוגמה: 85"
-              className="num h-12 text-lg font-bold"
+              value={breakInput}
+              onChange={(e) => setBreakInput(e.target.value)}
+              className="num h-10 w-36"
             />
           </Field>
-          <Field label="מאיפה לאיפה נסעת? (אופציונלי)" htmlFor="clockout-route">
-            <Input
-              id="clockout-route"
-              value={routeInput}
-              onChange={(e) => setRouteInput(e.target.value)}
-              placeholder="לדוגמה: מחסן ← מלון ביאנקיני ← חזרה"
-              className="h-10 text-sm"
+        </div>
+      </Dialog>
+
+      {/* חלונית צפייה בתמונת קבלה שמורה */}
+      <Dialog
+        open={Boolean(viewingReceiptId)}
+        onOpenChange={(v) => { if (!v) setViewingReceiptId(null); }}
+        title="תמונת קבלה מצורפת"
+        description={
+          receiptImageQ.data
+            ? `${receiptImageQ.data.description || "הוצאה במשמרת"}${receiptImageQ.data.amount > 0 ? ` · ${receiptImageQ.data.amount.toLocaleString("he-IL")} ₪` : ""}`
+            : undefined
+        }
+        size="md"
+        footer={
+          <div className="flex justify-between gap-2">
+            {receiptImageQ.data?.image_data_url ? (
+              <Button asChild variant="outline" size="sm">
+                <a href={receiptImageQ.data.image_data_url} download={`receipt-${receiptImageQ.data.id.slice(0, 8)}.jpg`}>
+                  <ExternalLink className="size-3.5" /> הורד תמונה
+                </a>
+              </Button>
+            ) : <span />}
+            <Button type="button" onClick={() => setViewingReceiptId(null)}>
+              סגירה
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex min-h-48 items-center justify-center rounded-xl border border-border bg-muted/20 p-3">
+          {receiptImageQ.isLoading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> טוען קבלה…
+            </div>
+          ) : receiptImageQ.data?.image_data_url ? (
+            <img
+              src={receiptImageQ.data.image_data_url}
+              alt="קבלה"
+              className="max-h-[65vh] w-auto rounded-lg object-contain"
             />
-          </Field>
+          ) : (
+            <p className="text-sm text-muted-foreground">לא הצלחנו לטעון את תמונת הקבלה.</p>
+          )}
         </div>
       </Dialog>
 
