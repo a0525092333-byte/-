@@ -22,16 +22,33 @@ export function uniqueEmails(list: string[], excludeEmail?: string): string[] {
   return out;
 }
 
+async function buildQuoteAuthHeaders(jsonContentType = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (jsonContentType) headers["content-type"] = "application/json";
+  let token = await getAccessToken().catch(() => null);
+  if (!token) {
+    try {
+      const res = await fetch("/api/auth/token", { credentials: "include" });
+      if (res.ok) {
+        const data = (await res.json()) as { token?: string };
+        if (data?.token) token = data.token;
+      }
+    } catch {
+      // ignore fallback error
+    }
+  }
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
 export async function fetchQuoteCcEmails(): Promise<string[]> {
   try {
-    const token = await getAccessToken().catch(() => null);
+    const headers = await buildQuoteAuthHeaders(false);
     const res = await fetch("/api/quotes/cc-settings", {
       method: "GET",
       cache: "no-store",
-      headers: {
-        accept: "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      credentials: "include",
+      headers,
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => null);
@@ -45,13 +62,11 @@ export async function saveQuoteCcEmails(
   emails: string[],
 ): Promise<{ ok: true; emails: string[] } | { ok: false; message: string }> {
   try {
-    const token = await getAccessToken().catch(() => null);
+    const headers = await buildQuoteAuthHeaders(true);
     const res = await fetch("/api/quotes/cc-settings", {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      credentials: "include",
+      headers,
       body: JSON.stringify({ emails: uniqueEmails(emails) }),
     });
     const data = await res.json().catch(() => null);
@@ -74,13 +89,11 @@ export async function sendQuoteEmail(
   cc?: string[],
 ): Promise<{ ok: true; to: string; cc: string[] } | { ok: false; message: string }> {
   try {
-    const token = await getAccessToken().catch(() => null);
+    const headers = await buildQuoteAuthHeaders(true);
     const res = await fetch(`/api/quotes/${quoteId}/send-email`, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+      credentials: "include",
+      headers,
       body: JSON.stringify({
         to,
         message,
@@ -88,7 +101,7 @@ export async function sendQuoteEmail(
       }),
     });
     const text = await res.text();
-    let data: any = null;
+    let data: { ok?: boolean; to?: string; cc?: string[]; message?: string } | null = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
@@ -99,7 +112,7 @@ export async function sendQuoteEmail(
     }
     return {
       ok: true,
-      to: data.to,
+      to: data.to || to,
       cc: Array.isArray(data.cc) ? data.cc : [],
     };
   } catch {
