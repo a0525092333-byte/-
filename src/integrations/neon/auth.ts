@@ -1,4 +1,5 @@
 const AUTH_URL = "/api/auth";
+const STORAGE_USER_KEY = "nsmm.auth.user.v1";
 
 export type NeonUser = {
   id: string;
@@ -8,13 +9,39 @@ export type NeonUser = {
   role?: string | null;
 };
 
-async function req(path: string, init: RequestInit = {}): Promise<Response> {
+function readStoredUser(): NeonUser | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NeonUser | null;
+    if (parsed && typeof parsed.id === "string" && parsed.id && typeof parsed.email === "string") {
+      return parsed;
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return null;
+}
+
+function writeStoredUser(next: NeonUser | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (next) window.localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(next));
+    else window.localStorage.removeItem(STORAGE_USER_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+async function req(path: string, init: RequestInit = {}, timeoutMs = 20_000): Promise<Response> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     return await fetch(`${AUTH_URL}${path}`, {
       ...init,
       credentials: "include",
+      cache: "no-store",
       signal: ctrl.signal,
       headers: {
         "content-type": "application/json",
@@ -32,15 +59,17 @@ async function req(path: string, init: RequestInit = {}): Promise<Response> {
 
 function jwtExpMs(token: string): number {
   try {
-    const { exp } = JSON.parse(atob(token.split(".")[1]));
+    const base64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { exp } = JSON.parse(atob(base64));
     return typeof exp === "number" ? exp * 1000 : Date.now() + 10 * 60_000;
   } catch {
     return Date.now() + 10 * 60_000;
   }
 }
 
-let user: NeonUser | null = null;
-let signedIn = false;
+const initialStoredUser = readStoredUser();
+let user: NeonUser | null = initialStoredUser;
+let signedIn = Boolean(initialStoredUser);
 let sessionBootstrapped = false;
 let inflightSession: Promise<NeonUser | null> | null = null;
 let jwt: { token: string; expMs: number } | null = null;
@@ -62,38 +91,77 @@ export function isUserSignedIn(): boolean {
   return signedIn;
 }
 
+export function isSessionBootstrapped(): boolean {
+  return sessionBootstrapped;
+}
+
 export function invalidateAccessToken(): void {
   jwt = null;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function doRefreshSession(): Promise<NeonUser | null> {
-  let response: Response | null = null;
-  try {
-    response = await req("/get-session");
-  } catch {
+  const delays = [0, 450, 1100];
+  let lastResponse: Response | null = null;
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) await sleep(delays[attempt]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      response = await req("/get-session");
+      const r = await req("/get-session");
+      lastResponse = r;
+      // רק תשובה תקינה (200) או דחיית הרשאה מפורשת (401/403) קובעות את מצב ההתחברות.
+      // בשגיאת שרת זמנית (500/502/503/504/429) מנסים שוב ולעולם לא מנתקים משתמש פעיל.
+      if (r.ok || r.status === 401 || r.status === 403) {
+        break;
+      }
     } catch {
-      response = null;
+      lastResponse = null;
     }
   }
-  if (!response) {
-    sessionBootstrapped = true;
+
+  if (!lastResponse) {
+    // כשל רשת זמני — שומרים על המשתמש הקיים בזיכרון ולא נועלים מצב מנותק
     return user;
   }
+
+  if (lastResponse.status === 401 || lastResponse.status === 403) {
+    const changed = user !== null || signedIn !== false;
+    user = null;
+    signedIn = false;
+    jwt = null;
+    sessionBootstrapped = true;
+    writeStoredUser(null);
+    if (changed) emit();
+    return null;
+  }
+
+  if (!lastResponse.ok) {
+    // שגיאת 5xx/429 זמנית בשרת האימות — לא מאפסים את המשתמש המחובר!
+    return user;
+  }
+
   try {
-    const json = response.ok ? await response.json() : null;
-    user = (json?.user as NeonUser) ?? null;
-  } catch {
+    const json = await lastResponse.json();
+    const nextUser = (json?.user as NeonUser) ?? null;
+    const prevId = user?.id ?? null;
+    const nextId = nextUser?.id ?? null;
+    user = nextUser;
+    signedIn = Boolean(nextUser);
     sessionBootstrapped = true;
+    writeStoredUser(nextUser);
+    if (!signedIn) {
+      jwt = null;
+    } else if (prevId && nextId && prevId !== nextId) {
+      jwt = null;
+    }
+    emit();
+    return user;
+  } catch {
     return user;
   }
-  signedIn = !!user;
-  sessionBootstrapped = true;
-  if (!signedIn) jwt = null;
-  emit();
-  return user;
 }
 
 export async function refreshSession(): Promise<NeonUser | null> {
@@ -110,41 +178,49 @@ async function ensureSessionBootstrapped(): Promise<void> {
 }
 
 async function fetchFreshJwt(): Promise<string | null> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const delays = [0, 400, 1000];
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] > 0) await sleep(delays[attempt]);
     try {
       const r = await req("/token");
-      if (r.status === 401) {
+      if (r.status === 401 || r.status === 403) {
         const refreshed = await refreshSession();
         if (!refreshed) {
           jwt = null;
           return null;
         }
+        continue;
       }
       if (r.ok) {
-        const { token } = (await r.json()) as { token: string };
-        if (token) {
-          jwt = { token, expMs: jwtExpMs(token) };
-          return token;
+        const data = (await r.json()) as { token?: string };
+        if (data?.token) {
+          jwt = { token: data.token, expMs: jwtExpMs(data.token) };
+          return data.token;
         }
       }
     } catch {
-      /* retry once below */
+      /* נסיון חוזר בלולאה */
     }
-    if (attempt === 0) {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    }
+  }
+  // אם חידוש הטוקן נכשל רגעית אך הטוקן הנוכחי עדיין בתוקף — נשתמש בו במקום להפיל את הבקשה
+  if (jwt && jwt.expMs - 5_000 > Date.now()) {
+    return jwt.token;
   }
   return null;
 }
 
 /**
- * מחכה לסיום בדיקת ה-Session הראשונית בעליית הדף כך ששאילתות מוקדמות
- * לעולם לא יישלחו עם טוקן אנונימי ולא יאפסו את רשימת הלקוחות או הצוות.
+ * מחזיר טוקן מאומת של המשתמש בלבד.
+ * מחדש את הטוקן מראש (2 דקות לפני פקיעה) ומאחד בקשות מקבילות לבקשה אחת.
  */
 export async function getAccessToken(forceRefresh = false): Promise<string | null> {
   await ensureSessionBootstrapped();
-  if (!signedIn) return null;
-  if (!forceRefresh && jwt && jwt.expMs - 45_000 > Date.now()) {
+  if (!signedIn) {
+    // ניסיון התאוששות אחרון אם בדיקת ה-Session הקודמת נתקלה בשגיאת רשת זמנית
+    const recovered = await refreshSession();
+    if (!recovered) return null;
+  }
+  if (!forceRefresh && jwt && jwt.expMs - 120_000 > Date.now()) {
     return jwt.token;
   }
   if (inflightToken) return inflightToken;
@@ -152,6 +228,26 @@ export async function getAccessToken(forceRefresh = false): Promise<string | nul
     inflightToken = null;
   });
   return inflightToken;
+}
+
+// רענון שקט ברקע לפני שהטוקן פג ובעת חזרה לחלון / חיבור אינטרנט מחדש
+if (typeof window !== "undefined") {
+  const keepTokenWarm = () => {
+    if (!signedIn) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (!jwt || jwt.expMs - 180_000 <= Date.now()) {
+      void getAccessToken(false);
+    }
+  };
+  window.setInterval(keepTokenWarm, 120_000);
+  window.addEventListener("focus", keepTokenWarm);
+  window.addEventListener("online", () => {
+    if (signedIn || readStoredUser()) {
+      void refreshSession().then((u) => {
+        if (u) void getAccessToken(true);
+      });
+    }
+  });
 }
 
 async function errMessage(r: Response): Promise<string> {
@@ -208,6 +304,7 @@ export async function signOut(): Promise<void> {
     signedIn = false;
     sessionBootstrapped = true;
     jwt = null;
+    writeStoredUser(null);
     emit();
   }
 }
