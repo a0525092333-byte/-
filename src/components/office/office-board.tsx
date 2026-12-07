@@ -27,7 +27,7 @@ import {
   encodeTaskOpsNotes, formatTaskTypesLabel, getTaskTypes,
   normalizeWaPhone, taskDisplayTitle,
 } from "./office-window";
-import { TaskDayOverviewPanel } from "./task-day-panel";
+import { TaskDayOverviewPanel, TaskTopResourcesBar } from "./task-day-panel";
 import type {
   CompanyVehicle, CrewMember, CrewUnavailability, DispatchTask, DispatchTaskCrew, DispatchTaskType, EventRow,
 } from "@/lib/types";
@@ -1154,148 +1154,149 @@ export function OfficeBoard() {
   const modalDayDate = form.task_date || selectedDay || todayISO();
   const modalDayTasks = tasksByDay.get(modalDayDate) ?? [];
   const modalDayUnavail = unavail.filter((u) => u.unavailable_date === modalDayDate);
-  const formStartHm = normalizeHm(form.warehouse_time) ?? normalizeHm(form.start_time);
-  const formEndHm = normalizeHm(form.end_time);
 
   return (
     <div className="space-y-2">
-      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-xs ${fullscreen ? "lg:ps-24" : ""}`}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <h1 className="me-1 text-base font-extrabold text-foreground">לוח תפעול ושיבוץ</h1>
-          <span
-            title={liveConnected ? "מסונכרן חי אוטומטית בין כל המחשבים ומסך הטאץ׳" : "מתחבר לסנכרון חי…"}
-            className={`me-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-              liveConnected ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"
-            }`}
-          >
-            <span className={`size-1.5 rounded-full ${liveConnected ? "bg-emerald-600" : "animate-pulse bg-amber-500"}`} />
-            {liveConnected ? "חי" : "מסנכרן"}
-          </span>
+      {/* כותרת עליונה + סרגל רכבים ועובדים דביק (Sticky) בראש העמוד כך שלא ייעלמו בגלילת הלוח */}
+      <div className="sticky top-0 z-30 space-y-1.5 bg-background/95 pb-1 backdrop-blur-xs">
+        <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-xs ${fullscreen ? "lg:ps-24" : ""}`}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <h1 className="me-1 text-base font-extrabold text-foreground">לוח תפעול ושיבוץ</h1>
+            <span
+              title={liveConnected ? "מסונכרן חי אוטומטית בין כל המחשבים ומסך הטאץ׳" : "מתחבר לסנכרון חי…"}
+              className={`me-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                liveConnected ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"
+              }`}
+            >
+              <span className={`size-1.5 rounded-full ${liveConnected ? "bg-emerald-600" : "animate-pulse bg-amber-500"}`} />
+              {liveConnected ? "חי" : "מסנכרן"}
+            </span>
 
-          {viewMode === "four_days" ? (
-            <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, -4))} title="4 ימים אחורה" aria-label="4 ימים אחורה">
-              <ChevronsRight className="size-4" />
+            {viewMode === "four_days" ? (
+              <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, -4))} title="4 ימים אחורה" aria-label="4 ימים אחורה">
+                <ChevronsRight className="size-4" />
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? -1 : -7))} title={viewMode === "four_days" ? "יום אחד אחורה" : "שבוע קודם"} aria-label={viewMode === "four_days" ? "יום קודם" : "שבוע קודם"}>
+              <ChevronRight className="size-4" />
             </Button>
-          ) : null}
-          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? -1 : -7))} title={viewMode === "four_days" ? "יום אחד אחורה" : "שבוע קודם"} aria-label={viewMode === "four_days" ? "יום קודם" : "שבוע קודם"}>
-            <ChevronRight className="size-4" />
-          </Button>
-          <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => {
-            const now = new Date();
-            now.setHours(0, 0, 0, 0);
-            setWeekStart(viewMode === "four_days" ? now : startOfWeekSunday(now));
-            setSelectedDay(todayISO());
-          }}>
-            היום
-          </Button>
-          <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? 1 : 7))} title={viewMode === "four_days" ? "יום אחד קדימה" : "שבוע הבא"} aria-label={viewMode === "four_days" ? "יום הבא" : "שבוע הבא"}>
-            <ChevronLeft className="size-4" />
-          </Button>
-          {viewMode === "four_days" ? (
-            <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, 4))} title="4 ימים קדימה" aria-label="4 ימים קדימה">
-              <ChevronsLeft className="size-4" />
+            <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => {
+              const now = new Date();
+              now.setHours(0, 0, 0, 0);
+              setWeekStart(viewMode === "four_days" ? now : startOfWeekSunday(now));
+              setSelectedDay(todayISO());
+            }}>
+              היום
             </Button>
-          ) : null}
-          <span className="px-1 text-xs font-semibold text-muted-foreground" dir="ltr">
-            {dateShort(boardDays[0])} – {dateShort(boardDays[boardDays.length - 1])}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
-            <button type="button" onClick={() => switchViewMode("four_days")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "four_days" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
-              4 ימים
-            </button>
-            <button type="button" onClick={() => switchViewMode("week")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "week" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
-              תצוגת שבוע
-            </button>
-            <button type="button" onClick={() => switchViewMode("two_weeks")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "two_weeks" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
-              תצוגת שבועיים
-            </button>
+            <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, viewMode === "four_days" ? 1 : 7))} title={viewMode === "four_days" ? "יום אחד קדימה" : "שבוע הבא"} aria-label={viewMode === "four_days" ? "יום הבא" : "שבוע הבא"}>
+              <ChevronLeft className="size-4" />
+            </Button>
+            {viewMode === "four_days" ? (
+              <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => setWeekStart((d) => addDays(d, 4))} title="4 ימים קדימה" aria-label="4 ימים קדימה">
+                <ChevronsLeft className="size-4" />
+              </Button>
+            ) : null}
+            <span className="px-1 text-xs font-semibold text-muted-foreground" dir="ltr">
+              {dateShort(boardDays[0])} – {dateShort(boardDays[boardDays.length - 1])}
+            </span>
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-8 text-xs"
-            onClick={handleManualRefresh}
-            title="רענון מיידי של הנתונים (גם במסך מלא)"
-          >
-            <RefreshCw className={`size-3.5 ${backgroundSyncing ? "animate-spin" : ""}`} />
-            רענן
-          </Button>
-
-          <Button type="button" variant="outline" size="sm" className="hidden h-8 text-xs lg:inline-flex" onClick={toggleFullscreen}>
-            {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-            {fullscreen ? "הצג תפריט" : "מסך מלא"}
-          </Button>
-
-          <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setBankOpen((v) => !v)}>
-            {bankOpen ? <PanelLeftClose className="size-3.5" /> : <PanelLeftOpen className="size-3.5" />}
-            בנק אירועים ({bankEvents.length})
-          </Button>
-
-          {canEditBoard ? (
-            <Button type="button" size="sm" className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700" onClick={() => setWaDialogOpen(true)}>
-              <MessageCircle className="size-3.5" /> שלח סידור ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
-            </Button>
-          ) : null}
-
-          {canEditBoard ? (
-            <Button type="button" size="sm" className="h-8 text-xs" onClick={() => openNewTask(selectedDay)}>
-              <Plus className="size-3.5" /> משימה חדשה
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2 shadow-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-bold text-muted-foreground">רכבים ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)}):</span>
-          {vehicles.map((v) => {
-            const vTasks = selectedDayTasks.filter((t) => t.vehicle_id === v.id || (t.extra_vehicle_ids ?? []).includes(v.id));
-            const busy = vTasks.length > 0;
-            const summary = vTasks.map((t) => `${taskDisplayTitle(t, eventsMap)}${t.warehouse_time ? ` (${timeShort(t.warehouse_time)})` : ""}`).join(" · ");
-            return (
-              <span key={v.id} title={busy ? summary : "פנוי בחצר"} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${vTasks.length > 1 ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300" : busy ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}>
-                <Truck className="size-3" />
-                {v.name} — {busy ? `${vTasks.length > 1 ? `${vTasks.length} סבבים` : "בשטח"}` : "פנוי"}
-              </span>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
-          <span className="text-[11px] font-bold text-muted-foreground" title="לחץ על שם עובד לצפייה בכל השיבוצים והשעות שלו">זמינות צוות ({activeCrew.length}):</span>
-          {activeCrew.map((m) => {
-            const sName = shortNameOf(m.id);
-            const mUnavail = selectedDayUnavail.find((u) => u.crew_member_id === m.id);
-            const mTasks = selectedDayTasks.filter((t) => (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === m.id));
-            const tip = mUnavail
-              ? `${m.full_name} — לא זמין: ${mUnavail.reason || "חופש/אילוץ"}${!mUnavail.all_day ? ` (${timeShort(mUnavail.from_time)}–${timeShort(mUnavail.to_time)})` : ""} (לחץ לפירוט)`
-              : mTasks.length
-                ? `${m.full_name} — ${mTasks.map((t) => `${formatTaskTypesLabel(getTaskTypes(t))}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")} (לחץ לפירוט)`
-                : `${m.full_name} — פנוי לשיבוץ (לחץ לפירוט השבוע)`;
-            return (
-              <button
-                key={m.id} type="button" title={tip} onClick={() => setInspectMember(m)}
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all hover:ring-2 hover:ring-primary/40 ${mUnavail ? "bg-red-100 text-red-900 line-through decoration-red-500/70" : mTasks.length ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}
-              >
-                <span>{sName}</span>
-                {mUnavail ? (
-                  <span className="no-underline text-[10px] font-bold">({mUnavail.reason || "חסום"})</span>
-                ) : mTasks.length > 0 ? (
-                  <span className="no-underline text-[10px] font-extrabold">×{mTasks.length}</span>
-                ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+              <button type="button" onClick={() => switchViewMode("four_days")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "four_days" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                4 ימים
               </button>
-            );
-          })}
-          {canEditBoard ? (
-            <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
-              <Ban className="size-3 text-red-600" /> + אילוץ עובד
-            </button>
-          ) : null}
+              <button type="button" onClick={() => switchViewMode("week")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "week" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                תצוגת שבוע
+              </button>
+              <button type="button" onClick={() => switchViewMode("two_weeks")} className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${viewMode === "two_weeks" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                תצוגת שבועיים
+              </button>
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={handleManualRefresh}
+              title="רענון מיידי של הנתונים (גם במסך מלא)"
+            >
+              <RefreshCw className={`size-3.5 ${backgroundSyncing ? "animate-spin" : ""}`} />
+              רענן
+            </Button>
+
+            <Button type="button" variant="outline" size="sm" className="hidden h-8 text-xs lg:inline-flex" onClick={toggleFullscreen}>
+              {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+              {fullscreen ? "הצג תפריט" : "מסך מלא"}
+            </Button>
+
+            <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => setBankOpen((v) => !v)}>
+              {bankOpen ? <PanelLeftClose className="size-3.5" /> : <PanelLeftOpen className="size-3.5" />}
+              בנק אירועים ({bankEvents.length})
+            </Button>
+
+            {canEditBoard ? (
+              <Button type="button" size="sm" className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700" onClick={() => setWaDialogOpen(true)}>
+                <MessageCircle className="size-3.5" /> שלח סידור ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
+              </Button>
+            ) : null}
+
+            {canEditBoard ? (
+              <Button type="button" size="sm" className="h-8 text-xs" onClick={() => openNewTask(selectedDay)}>
+                <Plus className="size-3.5" /> משימה חדשה
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2 shadow-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-muted-foreground">רכבים ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)}):</span>
+            {vehicles.map((v) => {
+              const vTasks = selectedDayTasks.filter((t) => t.vehicle_id === v.id || (t.extra_vehicle_ids ?? []).includes(v.id));
+              const busy = vTasks.length > 0;
+              const summary = vTasks.map((t) => `${taskDisplayTitle(t, eventsMap)}${t.warehouse_time ? ` (${timeShort(t.warehouse_time)})` : ""}`).join(" · ");
+              return (
+                <span key={v.id} title={busy ? summary : "פנוי בחצר"} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${vTasks.length > 1 ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300" : busy ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}>
+                  <Truck className="size-3" />
+                  {v.name} — {busy ? `${vTasks.length > 1 ? `${vTasks.length} סבבים` : "בשטח"}` : "פנוי"}
+                </span>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
+            <span className="text-[11px] font-bold text-muted-foreground" title="לחץ על שם עובד לצפייה בכל השיבוצים והשעות שלו">זמינות צוות ({activeCrew.length}):</span>
+            {activeCrew.map((m) => {
+              const sName = shortNameOf(m.id);
+              const mUnavail = selectedDayUnavail.find((u) => u.crew_member_id === m.id);
+              const mTasks = selectedDayTasks.filter((t) => (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === m.id));
+              const tip = mUnavail
+                ? `${m.full_name} — לא זמין: ${mUnavail.reason || "חופש/אילוץ"}${!mUnavail.all_day ? ` (${timeShort(mUnavail.from_time)}–${timeShort(mUnavail.to_time)})` : ""} (לחץ לפירוט)`
+                : mTasks.length
+                  ? `${m.full_name} — ${mTasks.map((t) => `${formatTaskTypesLabel(getTaskTypes(t))}: ${taskDisplayTitle(t, eventsMap)}`).join(" | ")} (לחץ לפירוט)`
+                  : `${m.full_name} — פנוי לשיבוץ (לחץ לפירוט השבוע)`;
+              return (
+                <button
+                  key={m.id} type="button" title={tip} onClick={() => setInspectMember(m)}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all hover:ring-2 hover:ring-primary/40 ${mUnavail ? "bg-red-100 text-red-900 line-through decoration-red-500/70" : mTasks.length ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}
+                >
+                  <span>{sName}</span>
+                  {mUnavail ? (
+                    <span className="no-underline text-[10px] font-bold">({mUnavail.reason || "חסום"})</span>
+                  ) : mTasks.length > 0 ? (
+                    <span className="no-underline text-[10px] font-extrabold">×{mTasks.length}</span>
+                  ) : null}
+                </button>
+              );
+            })}
+            {canEditBoard ? (
+              <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
+                <Ban className="size-3 text-red-600" /> + אילוץ עובד
+              </button>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -1584,10 +1585,10 @@ export function OfficeBoard() {
         ) : null}
       </div>
 
-      {/* חלון עריכת משימה מפוצל: צד ימין = תמונת מצב יומית ומי פנוי | צד שמאל = טופס השיבוץ */}
+      {/* חלון עריכת משימה: סרגל עובדים ורכבים קבוע מתחת לכותרת | ימין = טבלת משימות היום | שמאל = טופס השיבוץ */}
       {editorOpen && typeof document !== "undefined"
         ? createPortal(
-            <div className="fixed inset-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-3 lg:p-5">
+            <div className="fixed inset-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-2.5 lg:p-4">
               <div
                 className="absolute inset-0 bg-black/40 backdrop-blur-[2px]"
                 onClick={() => {
@@ -1603,16 +1604,17 @@ export function OfficeBoard() {
                 role="dialog"
                 aria-modal="true"
                 aria-label={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
-                className="relative z-10 flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-w-7xl sm:rounded-2xl"
+                className="relative z-10 flex max-h-[95dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-w-7xl sm:rounded-2xl"
               >
-                <div className="flex items-start justify-between gap-3 border-b border-border bg-card px-4 py-3 sm:px-5">
-                  <div className="min-w-0">
-                    <h2 className="text-base font-extrabold text-foreground sm:text-lg">
+                {/* כותרת קומפקטית בראש החלון */}
+                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 sm:px-5">
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <h2 className="text-base font-extrabold text-foreground">
                       {!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
                     </h2>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      בצד ימין מוצגות כל משימות היום ומי פנוי בזמן אמת · לחיצה על עובד פנוי משבצת אותו למשימה הנוכחית
-                    </p>
+                    <span className="hidden text-[11px] text-muted-foreground md:inline">
+                      לחיצה על עובד או רכב בשורה העליונה משבצת מיד · לחיצה על משימה בטבלה הימנית עוברת לעריכה שלה
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -1622,13 +1624,43 @@ export function OfficeBoard() {
                       setEditorOpen(false);
                     }}
                     aria-label="סגירה"
-                    className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <X className="size-4" />
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 border-b border-border bg-muted/40 p-1.5 lg:hidden">
+                {/* סרגל עובדים ורכבים קבוע מתחת לכותרת — תמיד גלוי ולא נעלם בגלילה! */}
+                <TaskTopResourcesBar
+                  form={form}
+                  dayTasks={modalDayTasks}
+                  dayUnavail={modalDayUnavail}
+                  activeCrew={activeCrew}
+                  shortNameOf={shortNameOf}
+                  crewByTask={crewByTask}
+                  vehicles={vehicles}
+                  eventsMap={eventsMap}
+                  canEdit={canEditBoard}
+                  onToggleCrewMember={(memberId) => toggleCrewMemberInForm(memberId)}
+                  onTogglePrimaryVehicle={(vid) =>
+                    setForm((c) => ({
+                      ...c,
+                      vehicle_id: c.vehicle_id === vid ? "" : vid,
+                      extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== vid),
+                    }))
+                  }
+                  onToggleExtraVehicle={(vid) =>
+                    setForm((c) => ({
+                      ...c,
+                      extra_vehicle_ids: c.extra_vehicle_ids.includes(vid)
+                        ? c.extra_vehicle_ids.filter((x) => x !== vid)
+                        : [...c.extra_vehicle_ids, vid],
+                    }))
+                  }
+                />
+
+                {/* מתג מובייל */}
+                <div className="grid shrink-0 grid-cols-2 gap-1 border-b border-border bg-muted/40 p-1.5 lg:hidden">
                   <button
                     type="button"
                     onClick={() => setMobileModalPane("form")}
@@ -1636,7 +1668,7 @@ export function OfficeBoard() {
                       mobileModalPane === "form" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground"
                     }`}
                   >
-                    עריכת משימה ושיבוץ
+                    פרטי משימה ושיבוץ
                   </button>
                   <button
                     type="button"
@@ -1645,12 +1677,12 @@ export function OfficeBoard() {
                       mobileModalPane === "day" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground"
                     }`}
                   >
-                    תמונת מצב יומית ({modalDayTasks.filter((t) => t.id !== form.id).length + 1})
+                    טבלת משימות היום ({modalDayTasks.filter((t) => t.id !== form.id).length + 1})
                   </button>
                 </div>
 
                 {pendingSwitch ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
                     <span className="font-bold">
                       בוצעו שינויים במשימה הנוכחית שטרם נשמרו — איך תרצה לעבור למשימה שבחרת?
                     </span>
@@ -1689,50 +1721,39 @@ export function OfficeBoard() {
                 ) : null}
 
                 <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
-                  {/* עמודה ימנית ב-RTL: תמונת מצב יומית מלאה */}
+                  {/* עמודה ימנית ב-RTL: טבלת כל משימות היום בגובה מלא ללא גלילות מיותרות */}
                   <aside
                     className={`${
                       mobileModalPane === "day" ? "flex" : "hidden"
-                    } min-h-0 flex-col border-border bg-muted/20 lg:col-span-5 lg:flex lg:border-e`}
+                    } min-h-0 flex-col border-border bg-card lg:col-span-5 lg:flex lg:border-e`}
                   >
                     <TaskDayOverviewPanel
                       form={form}
                       dayTasks={modalDayTasks}
-                      dayUnavail={modalDayUnavail}
-                      activeCrew={activeCrew}
                       crewMap={crewMap}
                       shortNameOf={shortNameOf}
                       crewByTask={crewByTask}
-                      vehicles={vehicles}
                       vehicleMap={vehicleMap}
                       eventsMap={eventsMap}
                       clientsMap={clientsMap}
                       canEdit={canEditBoard}
                       onShiftDate={(delta) => setForm((c) => ({ ...c, task_date: shiftIsoDate(modalDayDate, delta) }))}
-                      onToggleCrewMember={(memberId) => toggleCrewMemberInForm(memberId)}
-                      onTogglePrimaryVehicle={(vid) =>
-                        setForm((c) => ({
-                          ...c,
-                          vehicle_id: c.vehicle_id === vid ? "" : vid,
-                          extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== vid),
-                        }))
-                      }
                       onSelectOtherTask={(otherTask) => requestSwitchInModal({ kind: "edit", task: otherTask })}
                       onCreateNewOnDay={() => requestSwitchInModal({ kind: "new", dayDate: modalDayDate })}
                     />
                   </aside>
 
-                  {/* עמודה שמאלית ב-RTL: טופס עריכת המשימה */}
+                  {/* עמודה שמאלית ב-RTL: טופס עריכת המשימה (נקי מכפילויות של רשימת כל העובדים והרכבים) */}
                   <div
                     className={`${
                       mobileModalPane === "form" ? "block" : "hidden"
                     } min-h-0 overflow-y-auto p-4 sm:p-5 lg:col-span-7 lg:block`}
                   >
-                    <fieldset disabled={!canEditBoard} className="space-y-4">
+                    <fieldset disabled={!canEditBoard} className="space-y-3.5">
                       <div>
                         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                           <p className="text-xs font-bold text-muted-foreground">
-                            סוגי פעולה במשימה (ניתן להדליק כמה אפשרויות יחד):{" "}
+                            סוגי פעולה במשימה:{" "}
                             <strong className="text-foreground">{formatTaskTypesLabel(form.task_types)}</strong>
                           </p>
                           {canEditBoard ? (
@@ -1771,7 +1792,7 @@ export function OfficeBoard() {
                                 key={typeKey}
                                 type="button"
                                 onClick={() => toggleTaskTypeInForm(typeKey)}
-                                className={`rounded-lg border px-2.5 py-2 text-sm font-black transition-all ${
+                                className={`rounded-lg border px-2.5 py-1.5 text-sm font-black transition-all ${
                                   active
                                     ? `${m.strongBadge} ring-2 ring-primary/35 shadow-xs`
                                     : "border-border bg-background text-muted-foreground hover:bg-muted"
@@ -1802,7 +1823,7 @@ export function OfficeBoard() {
                           </Select>
                         </Field>
                         <Field label="תאריך ביצוע המשימה בלוח *" htmlFor="task-date">
-                          <Input id="task-date" type="date" value={form.task_date} onChange={(e) => setForm((c) => ({ ...c, task_date: e.target.value }))} className="h-10" />
+                          <Input id="task-date" type="date" value={form.task_date} onChange={(e) => setForm((c) => ({ ...c, task_date: e.target.value }))} className="h-9" />
                         </Field>
                       </div>
 
@@ -1818,106 +1839,51 @@ export function OfficeBoard() {
                       ) : null}
 
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label="תת-מיקום / זירה ספציפית" htmlFor="task-subloc" hint="לדוגמה: חוף ביאנקיני / אולם המלך דוד">
-                          <Input id="task-subloc" value={form.sub_location} onChange={(e) => setForm((c) => ({ ...c, sub_location: e.target.value }))} placeholder="אופציונלי" className="h-10" />
+                        <Field label="תת-מיקום / זירה ספציפית" htmlFor="task-subloc">
+                          <Input id="task-subloc" value={form.sub_location} onChange={(e) => setForm((c) => ({ ...c, sub_location: e.target.value }))} placeholder="לדוגמה: חוף ביאנקיני / אולם המלך דוד" className="h-9" />
                         </Field>
                         <Field label="כותרת חלופית (אם אין אירוע או לשם מקוצר)" htmlFor="task-title">
-                          <Input id="task-title" value={form.title_override} onChange={(e) => setForm((c) => ({ ...c, title_override: e.target.value }))} placeholder="לדוגמה: סבב פירוקים צפון" className="h-10" />
+                          <Input id="task-title" value={form.title_override} onChange={(e) => setForm((c) => ({ ...c, title_override: e.target.value }))} placeholder="לדוגמה: סבב פירוקים צפון" className="h-9" />
                         </Field>
                       </div>
 
                       <div className="grid grid-cols-3 gap-2.5">
                         <Field label="הגעה למחסן" htmlFor="task-wh-time">
-                          <Input id="task-wh-time" type="time" value={form.warehouse_time} onChange={(e) => setForm((c) => ({ ...c, warehouse_time: e.target.value }))} className="h-10" />
+                          <Input id="task-wh-time" type="time" value={form.warehouse_time} onChange={(e) => setForm((c) => ({ ...c, warehouse_time: e.target.value }))} className="h-9" />
                         </Field>
                         <Field label="תחילת עבודה/אירוע" htmlFor="task-start-time">
-                          <Input id="task-start-time" type="time" value={form.start_time} onChange={(e) => setForm((c) => ({ ...c, start_time: e.target.value }))} className="h-10" />
+                          <Input id="task-start-time" type="time" value={form.start_time} onChange={(e) => setForm((c) => ({ ...c, start_time: e.target.value }))} className="h-9" />
                         </Field>
                         <Field label="סיום משוער" htmlFor="task-end-time">
-                          <Input id="task-end-time" type="time" value={form.end_time} onChange={(e) => setForm((c) => ({ ...c, end_time: e.target.value }))} className="h-10" />
+                          <Input id="task-end-time" type="time" value={form.end_time} onChange={(e) => setForm((c) => ({ ...c, end_time: e.target.value }))} className="h-9" />
                         </Field>
                       </div>
 
+                      {/* פירוט תפקידים והסעות לאנשי הצוות שנבחרו מהשורה העליונה */}
                       <div className="rounded-xl border border-border bg-muted/20 p-3">
-                        <p className="mb-2 text-xs font-bold text-foreground">רכב חברה ראשי למשימה (לחיצה שנייה מבטלת)</p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {vehicles.map((v) => {
-                            const isPrimary = form.vehicle_id === v.id;
-                            const isExtra = form.extra_vehicle_ids.includes(v.id);
-                            return (
-                              <button
-                                key={v.id} type="button"
-                                onClick={() => setForm((c) => ({ ...c, vehicle_id: c.vehicle_id === v.id ? "" : v.id, extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== v.id) }))}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${isPrimary ? "border-primary bg-primary text-primary-foreground" : isExtra ? "border-indigo-400 bg-indigo-100 text-indigo-900" : "border-border bg-background text-foreground hover:bg-muted"}`}
-                              >
-                                <Truck className="size-3.5" /> {v.name}
-                              </button>
-                            );
-                          })}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-foreground">
+                            הגדרת תפקידים והסעות לצוות במשימה ({form.crew.length} נבחרו)
+                          </p>
+                          {form.vehicle_id ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary">
+                              <Truck className="size-3" />
+                              {[
+                                vehicleMap.get(form.vehicle_id)?.name,
+                                ...form.extra_vehicle_ids.map((vid) => vehicleMap.get(vid)?.name),
+                              ]
+                                .filter(Boolean)
+                                .join(" + ")}
+                            </span>
+                          ) : null}
                         </div>
-                        {form.vehicle_id ? (
-                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11px] text-muted-foreground">רכב חברה משלים (אם צריך עוד רכב):</span>
-                            {vehicles.filter((v) => v.id !== form.vehicle_id).map((v) => {
-                              const checked = form.extra_vehicle_ids.includes(v.id);
-                              return (
-                                <button
-                                  key={v.id} type="button"
-                                  onClick={() => setForm((c) => ({ ...c, extra_vehicle_ids: checked ? c.extra_vehicle_ids.filter((x) => x !== v.id) : [...c.extra_vehicle_ids, v.id] }))}
-                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${checked ? "border-indigo-500 bg-indigo-100 text-indigo-900" : "border-border bg-background text-muted-foreground"}`}
-                                >
-                                  + {v.name}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                      </div>
 
-                      <div className="rounded-xl border border-border bg-muted/20 p-3">
-                        <p className="mb-2 text-xs font-bold text-foreground">אנשי צוות במשימה ({form.crew.length} נבחרו)</p>
-                        {canEditBoard ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeCrew.map((m) => {
-                              const selected = form.crew.some((c) => c.crew_member_id === m.id);
-                              const blocked = modalDayUnavail.find((u) => u.crew_member_id === m.id);
-                              const otherMemberTasks = modalDayTasks.filter(
-                                (t) => t.id !== form.id && (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === m.id),
-                              );
-                              const overlaps = otherMemberTasks.some((t) =>
-                                timesOverlap(formStartHm, formEndHm, t.warehouse_time || t.start_time, t.end_time),
-                              );
-                              return (
-                                <button
-                                  key={m.id} type="button"
-                                  onClick={() => {
-                                    if (blocked && !selected) toast.warning(`שים לב: ${m.full_name} דיווח אי-זמינות ביום זה (${blocked.reason || "ללא סיבה"})`);
-                                    else if (overlaps && !selected) toast.warning(`שים לב: ל-${m.full_name} יש חפיפת שעות במשימה אחרת ביום זה`);
-                                    toggleCrewMemberInForm(m.id);
-                                  }}
-                                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
-                                    selected
-                                      ? "border-primary bg-primary text-primary-foreground"
-                                      : blocked
-                                        ? "border-red-300 bg-red-50 text-red-800"
-                                        : overlaps
-                                          ? "border-rose-300 bg-rose-50 text-rose-900"
-                                          : otherMemberTasks.length > 0
-                                            ? "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100"
-                                            : "border-emerald-300 bg-emerald-50/70 text-emerald-950 hover:bg-emerald-100"
-                                  }`}
-                                >
-                                  {shortNameOf(m.id)}
-                                  {shortNameOf(m.id) !== m.full_name ? <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span> : null}
-                                  {blocked ? " ⛔" : overlaps ? " ⚠" : ""}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-
-                        {form.crew.length > 0 ? (
-                          <div className="mt-3 space-y-2.5 border-t border-border pt-3">
+                        {form.crew.length === 0 ? (
+                          <p className="mt-1.5 text-xs text-muted-foreground">
+                            לחץ על שמות העובדים הפנויים בסרגל העליון כדי לשבץ אותם למשימה זו ולהגדיר להם תפקיד או רכב אישי.
+                          </p>
+                        ) : (
+                          <div className="mt-2.5 space-y-2">
                             {form.crew.map((row) => {
                               const member = crewMap.get(row.crew_member_id);
                               if (!member) return null;
@@ -1925,11 +1891,23 @@ export function OfficeBoard() {
                               return (
                                 <div key={row.crew_member_id} className="rounded-lg border border-border bg-background p-2.5">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-sm font-bold text-foreground">
-                                      {row.task_roles.some((r) => r.includes("ראש צוות")) ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
-                                      {member.full_name}
-                                    </span>
-                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-900">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-sm font-bold text-foreground">
+                                        {row.task_roles.some((r) => r.includes("ראש צוות")) ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
+                                        {member.full_name}
+                                      </span>
+                                      {canEditBoard ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleCrewMemberInForm(row.crew_member_id)}
+                                          title="הסר מהמשימה"
+                                          className="rounded px-1.5 py-0.2 text-[10.5px] font-semibold text-muted-foreground hover:bg-rose-50 hover:text-rose-700"
+                                        >
+                                          הסר ✕
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-xs font-semibold text-indigo-900">
                                       <Checkbox
                                         checked={row.uses_personal_car}
                                         disabled={!canEditBoard}
@@ -1940,7 +1918,7 @@ export function OfficeBoard() {
                                     </label>
                                   </div>
 
-                                  <div className="mt-2 flex flex-wrap gap-1">
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
                                     {TASK_ROLE_OPTIONS.map((roleOpt) => {
                                       const on = row.task_roles.includes(roleOpt);
                                       return (
@@ -1975,7 +1953,7 @@ export function OfficeBoard() {
                               );
                             })}
                           </div>
-                        ) : null}
+                        )}
                       </div>
 
                       <div className="grid gap-3 sm:grid-cols-2">
@@ -1990,7 +1968,7 @@ export function OfficeBoard() {
                   </div>
                 </div>
 
-                <div className="border-t border-border bg-muted/40 px-4 pt-3 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">
+                <div className="shrink-0 border-t border-border bg-muted/40 px-4 pt-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom))] sm:px-5 sm:pb-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {form.id && canEditBoard ? (
