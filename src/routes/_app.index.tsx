@@ -12,7 +12,10 @@ function HomeRedirect() {
 
   useEffect(() => {
     if (!profile) return;
-    const target = firstAllowedPath((module, action) => canFn(perms, isSuperAdmin, module, action));
+    const target =
+      profile.role === "crew"
+        ? "/attendance"
+        : firstAllowedPath((module, action) => canFn(perms, isSuperAdmin, module, action));
     navigate({ to: target, replace: true });
   }, [profile, perms, isSuperAdmin, navigate]);
 
