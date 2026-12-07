@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, ArrowLeft, Ban, Car, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   Clock, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
-  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Trash2, Truck,
+  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Trash2, Truck, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
@@ -14,7 +15,7 @@ import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/li
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
-import { ConfirmDialog, Dialog } from "@/components/ui/overlay";
+import { ConfirmDialog } from "@/components/ui/overlay";
 import { ErrorState, NoAccess, PageSkeleton } from "@/components/shared";
 import { dateKey, dateShort, sameDisplayName, timeShort, todayISO, weekdayShort } from "@/lib/format";
 import { isFullScope } from "@/lib/scope";
@@ -23,9 +24,10 @@ import {
   CrewMemberScheduleDialog, CrewSelfServiceView, DailyWhatsappDialog, EquipmentChangeDialog,
   TASK_ROLE_OPTIONS, TASK_TYPE_META, TASK_TYPE_ORDER, UnavailabilityDialog,
   buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
-  encodeTaskOpsNotes, formatTaskTypesLabel, formatTaskWatermark, getTaskTypes,
+  encodeTaskOpsNotes, formatTaskTypesLabel, getTaskTypes,
   normalizeWaPhone, taskDisplayTitle,
 } from "./office-window";
+import { TaskDayOverviewPanel } from "./task-day-panel";
 import type {
   CompanyVehicle, CrewMember, CrewUnavailability, DispatchTask, DispatchTaskCrew, DispatchTaskType, EventRow,
 } from "@/lib/types";
@@ -106,6 +108,12 @@ function addDays(d: Date, n: number): Date {
   const c = new Date(d);
   c.setDate(c.getDate() + n);
   return c;
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00`) : new Date();
+  base.setHours(0, 0, 0, 0);
+  return dateKey(addDays(base, deltaDays));
 }
 
 function normalizeHm(t: string | null | undefined): string | null {
@@ -211,6 +219,33 @@ type TaskForm = {
   crew: CrewDraftRow[];
 };
 
+function serializeTaskForm(f: TaskForm): string {
+  return JSON.stringify({
+    id: f.id ?? "",
+    event_id: f.event_id,
+    rollover_to_event_id: f.rollover_to_event_id,
+    task_date: f.task_date,
+    task_types: f.task_types,
+    title_override: f.title_override.trim(),
+    sub_location: f.sub_location.trim(),
+    warehouse_time: f.warehouse_time,
+    start_time: f.start_time,
+    end_time: f.end_time,
+    vehicle_id: f.vehicle_id,
+    extra_vehicle_ids: [...f.extra_vehicle_ids].sort(),
+    equipment_notes: f.equipment_notes.trim(),
+    ops_notes: f.ops_notes.trim(),
+    crew: f.crew.map((c) => ({
+      id: c.crew_member_id,
+      roles: [...c.task_roles].sort(),
+      car: c.uses_personal_car,
+      veh: c.assigned_vehicle_id,
+      rides: c.rides_with_member_id,
+      note: c.personal_note.trim(),
+    })),
+  });
+}
+
 function emptyTaskForm(date: string, event?: EventRow | null, types: DispatchTaskType[] = ["setup"]): TaskForm {
   const ordered = TASK_TYPE_ORDER.filter((t) => types.includes(t));
   const safeTypes: DispatchTaskType[] = ordered.length > 0 ? ordered : ["setup"];
@@ -240,6 +275,10 @@ function defaultRolesForTypes(types: DispatchTaskType[]): string[] {
   if (types.includes("teardown") || types.includes("rollover")) roles.push("עובד פירוק");
   return roles;
 }
+
+type PendingSwitchAction =
+  | { kind: "edit"; task: DispatchTask }
+  | { kind: "new"; dayDate: string };
 
 export function OfficeBoard() {
   const { can, isSuperAdmin, profile, user } = useSession();
@@ -278,8 +317,13 @@ export function OfficeBoard() {
   const [fullscreen, setFullscreen] = useState(false);
   const [liveConnected, setLiveConnected] = useState(() => isLiveSyncConnected());
   const [manualSpin, setManualSpin] = useState(false);
+
   const [editorOpen, setEditorOpen] = useState(false);
   const [form, setForm] = useState<TaskForm>(() => emptyTaskForm(todayISO()));
+  const [initialFormSig, setInitialFormSig] = useState<string>("");
+  const [mobileModalPane, setMobileModalPane] = useState<"form" | "day">("form");
+  const [pendingSwitch, setPendingSwitch] = useState<PendingSwitchAction | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DispatchTask | null>(null);
   const [waDialogOpen, setWaDialogOpen] = useState(false);
@@ -292,6 +336,23 @@ export function OfficeBoard() {
     setEditingActive("office-board-modal", editorOpen || waDialogOpen || unavailOpen || Boolean(eqChangeEvent));
     return () => setEditingActive("office-board-modal", false);
   }, [editorOpen, waDialogOpen, unavailOpen, eqChangeEvent]);
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) {
+        setPendingSwitch(null);
+        setEditorOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [editorOpen, saving]);
 
   useEffect(() => {
     setLiveConnected(isLiveSyncConnected());
@@ -512,20 +573,11 @@ export function OfficeBoard() {
     bankByDate.set(key, list);
   }
 
-  function openNewTask(dayDate: string, event?: EventRow | null, types: DispatchTaskType | DispatchTaskType[] = "setup") {
-    if (!canEditBoard) return;
-    setSelectedDay(dayDate);
-    const arr = Array.isArray(types) ? types : [types];
-    setForm(emptyTaskForm(dayDate, event, arr));
-    setEditorOpen(true);
-  }
-
-  function openEditTask(task: DispatchTask) {
-    setSelectedDay(task.task_date);
+  function buildFormFromTask(task: DispatchTask): TaskForm {
     const tc = crewByTask.get(task.id) ?? [];
     const parsedTypes = getTaskTypes(task);
     const cleanedOps = cleanTaskOpsNotes(task.ops_notes);
-    setForm({
+    return {
       id: task.id,
       event_id: task.event_id ?? "",
       rollover_to_event_id: task.rollover_to_event_id ?? "",
@@ -549,8 +601,57 @@ export function OfficeBoard() {
         rides_with_member_id: c.rides_with_member_id ?? "",
         personal_note: c.personal_note ?? "",
       })),
-    });
+    };
+  }
+
+  function applyFormLoad(nextForm: TaskForm) {
+    setForm(nextForm);
+    setInitialFormSig(serializeTaskForm(nextForm));
+    setPendingSwitch(null);
+    setMobileModalPane("form");
+  }
+
+  function openNewTask(dayDate: string, event?: EventRow | null, types: DispatchTaskType | DispatchTaskType[] = "setup") {
+    if (!canEditBoard) return;
+    setSelectedDay(dayDate);
+    const arr = Array.isArray(types) ? types : [types];
+    applyFormLoad(emptyTaskForm(dayDate, event, arr));
     setEditorOpen(true);
+  }
+
+  function openEditTask(task: DispatchTask) {
+    setSelectedDay(task.task_date);
+    applyFormLoad(buildFormFromTask(task));
+    setEditorOpen(true);
+  }
+
+  const isFormDirty = editorOpen && serializeTaskForm(form) !== initialFormSig;
+
+  function requestSwitchInModal(action: PendingSwitchAction) {
+    if (saving) return;
+    if (action.kind === "edit" && action.task.id === form.id) return;
+    if (!isFormDirty || !canEditBoard) {
+      if (action.kind === "edit") {
+        setSelectedDay(action.task.task_date);
+        applyFormLoad(buildFormFromTask(action.task));
+      } else {
+        setSelectedDay(action.dayDate);
+        applyFormLoad(emptyTaskForm(action.dayDate));
+      }
+      return;
+    }
+    setPendingSwitch(action);
+  }
+
+  function executePendingSwitchWithoutSave() {
+    if (!pendingSwitch) return;
+    if (pendingSwitch.kind === "edit") {
+      setSelectedDay(pendingSwitch.task.task_date);
+      applyFormLoad(buildFormFromTask(pendingSwitch.task));
+    } else {
+      setSelectedDay(pendingSwitch.dayDate);
+      applyFormLoad(emptyTaskForm(pendingSwitch.dayDate));
+    }
   }
 
   function toggleTaskTypeInForm(typeKey: DispatchTaskType) {
@@ -620,11 +721,11 @@ export function OfficeBoard() {
     }));
   }
 
-  async function saveTask() {
-    if (!canEditBoard) return;
+  async function saveTask(afterSaveSwitch?: PendingSwitchAction | null): Promise<boolean> {
+    if (!canEditBoard) return false;
     if (!form.event_id && !form.title_override.trim()) {
       toast.error("נא לבחור אירוע מהרשימה או להזין כותרת משימה חופשית");
-      return;
+      return false;
     }
     setSaving(true);
     const id = form.id ?? crypto.randomUUID();
@@ -651,7 +752,7 @@ export function OfficeBoard() {
     };
 
     const { error: taskErr } = await db.from("dispatch_tasks").upsert(payload);
-    if (taskErr) { setSaving(false); toast.error("לא הצלחנו לשמור את המשימה"); return; }
+    if (taskErr) { setSaving(false); toast.error("לא הצלחנו לשמור את המשימה"); return false; }
 
     await db.from("dispatch_task_crew").delete().eq("task_id", id);
     if (form.crew.length) {
@@ -666,13 +767,26 @@ export function OfficeBoard() {
         personal_note: c.personal_note.trim() || null,
       }));
       const { error: crewErr } = await db.from("dispatch_task_crew").insert(crewRows);
-      if (crewErr) { setSaving(false); toast.error("המשימה נשמרה אך שמירת הצוות נכשלה"); return; }
+      if (crewErr) { setSaving(false); toast.error("המשימה נשמרה אך שמירת הצוות נכשלה"); return false; }
     }
 
     setSaving(false);
-    setEditorOpen(false);
     toast.success(form.id ? "משימת התפעול עודכנה" : "משימת התפעול נוספה ללוח");
     refreshAll();
+
+    if (afterSaveSwitch) {
+      if (afterSaveSwitch.kind === "edit") {
+        setSelectedDay(afterSaveSwitch.task.task_date);
+        applyFormLoad(buildFormFromTask(afterSaveSwitch.task));
+      } else {
+        setSelectedDay(afterSaveSwitch.dayDate);
+        applyFormLoad(emptyTaskForm(afterSaveSwitch.dayDate));
+      }
+    } else {
+      setPendingSwitch(null);
+      setEditorOpen(false);
+    }
+    return true;
   }
 
   async function confirmDeleteTask() {
@@ -849,7 +963,6 @@ export function OfficeBoard() {
           {allDayWatermarks}
         </span>
 
-        {/* כותרת כרטיסיית האירוע + כפתור ישיר לדוח אירוע */}
         <div
           className={`relative flex items-start justify-between gap-1 px-2 pt-1.5 pb-1 ${
             opts?.palette ? opts.palette.headerBg : "border-b border-border/50 bg-background/45"
@@ -911,7 +1024,6 @@ export function OfficeBoard() {
           </div>
         </div>
 
-        {/* סבבי הפעילות של האירוע באותו יום (מאוחדים ברצף באותה כרטיסייה) */}
         <div className={`relative flex-1 divide-y divide-border/60 px-2 py-1 ${isMultiRoundSameDay ? "space-y-1.5" : ""}`}>
           {group.tasks.map((task, idx) => {
             const taskTypes = getTaskTypes(task);
@@ -943,7 +1055,6 @@ export function OfficeBoard() {
                     : ""
                 }`}
               >
-                {/* תגיות הקמה / הפעלה / פירוק / גלגול מוגדלות ומודגשות ב-+30% */}
                 <div className="flex flex-wrap items-center justify-between gap-1">
                   <div className="flex flex-wrap items-center gap-1">
                     {taskTypes.map((tp) => (
@@ -1040,6 +1151,11 @@ export function OfficeBoard() {
   }
 
   const personalCarDriversInForm = form.crew.filter((c) => c.uses_personal_car);
+  const modalDayDate = form.task_date || selectedDay || todayISO();
+  const modalDayTasks = tasksByDay.get(modalDayDate) ?? [];
+  const modalDayUnavail = unavail.filter((u) => u.unavailable_date === modalDayDate);
+  const formStartHm = normalizeHm(form.warehouse_time) ?? normalizeHm(form.start_time);
+  const formEndHm = normalizeHm(form.end_time);
 
   return (
     <div className="space-y-2">
@@ -1191,7 +1307,6 @@ export function OfficeBoard() {
 
             return (
               <Fragment key={rowIdx}>
-                {/* תצוגת מובייל / מסכים צרים — עמודות מאוחדות לפי יום */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:hidden">
                   {colKeys.map((dKey, colIdx) => {
                     const isToday = dKey === todayISO();
@@ -1242,13 +1357,11 @@ export function OfficeBoard() {
                   })}
                 </div>
 
-                {/* תצוגת מחשב ומסך טאץ׳ — יישור מסלולים אופקי (Swimlanes) + חץ חיבור חצי-שקוף בין ימים */}
                 <div
                   className={`hidden lg:grid ${
                     viewMode === "four_days" ? "lg:grid-cols-4 gap-x-2" : "lg:grid-cols-7 gap-x-2"
                   } gap-y-1.5`}
                 >
-                  {/* רקע ומסגרת לכל עמודת יום לכל גובה השורות */}
                   {colKeys.map((dKey, colIdx) => {
                     const isSelected = dKey === selectedDay;
                     const isHighlighted = dKey === highlightEventDate;
@@ -1268,7 +1381,6 @@ export function OfficeBoard() {
                     );
                   })}
 
-                  {/* שורה 1: כותרות הימים */}
                   {colKeys.map((dKey, colIdx) => {
                     const isToday = dKey === todayISO();
                     const dayTasks = tasksByDay.get(dKey) ?? [];
@@ -1305,7 +1417,6 @@ export function OfficeBoard() {
                     );
                   })}
 
-                  {/* שורות המסלולים האופקיים לאירועים רב-יומיים */}
                   {laneCells.map((rowCells, laneIdx) =>
                     rowCells.map((cell, colIdx) => {
                       const dKey = colKeys[colIdx];
@@ -1349,7 +1460,6 @@ export function OfficeBoard() {
                             stretchHeight: true,
                           })}
 
-                          {/* חץ חיבור חצי-שקוף בין עמודת היום הנוכחי ליום ההמשך שמשמאלו */}
                           {cell.showLeftArrow ? (
                             <div
                               aria-hidden="true"
@@ -1366,7 +1476,6 @@ export function OfficeBoard() {
                     }),
                   )}
 
-                  {/* שורת שאר האירועים היומיים בכל עמודה */}
                   {colKeys.map((dKey, colIdx) => {
                     const singles = singleGroupsByCol[colIdx];
                     return (
@@ -1475,290 +1584,466 @@ export function OfficeBoard() {
         ) : null}
       </div>
 
-      <Dialog
-        open={editorOpen}
-        onOpenChange={(v) => { if (!saving) setEditorOpen(v); }}
-        title={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
-        description="ניתן לבחור פעולה אחת או לשלב מספר פעולות באותה משימה (לדוגמה: הקמה + הפעלה + פירוק לאותו צוות)"
-        size="lg"
-        footer={
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {form.id && canEditBoard ? (
-                <Button type="button" variant="ghost" className="text-red-700 hover:bg-red-50" onClick={() => {
-                  const target = tasks.find((t) => t.id === form.id) ?? null;
-                  setEditorOpen(false);
-                  setDeleteTarget(target);
-                }}>
-                  <Trash2 className="size-4" /> מחיקת משימה
-                </Button>
-              ) : null}
-              {form.event_id ? (
-                <Button asChild variant="outline">
-                  <Link to="/events/$id/crew-sheet" params={{ id: form.event_id }}>
-                    <FileText className="size-4 text-indigo-600" /> פתח דוח אירוע
-                  </Link>
-                </Button>
-              ) : null}
-              {form.event_id && canEditBoard ? (
-                <Button type="button" variant="outline" onClick={() => {
-                  const ev = eventsMap.get(form.event_id);
-                  setEqChangeEvent({ id: form.event_id, title: ev?.title ?? "אירוע" });
-                }}>
-                  <PackagePlus className="size-4 text-indigo-600" /> עדכון מפרט ציוד (+/-)
-                </Button>
-              ) : null}
-            </div>
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>{canEditBoard ? "ביטול" : "סגירה"}</Button>
-              {canEditBoard ? <Button type="button" onClick={saveTask} disabled={saving}>{saving ? "שומר…" : "שמירת שיבוץ"}</Button> : null}
-            </div>
-          </div>
-        }
-      >
-        <fieldset disabled={!canEditBoard} className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
-          <div>
-            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-bold text-muted-foreground">
-                סוגי פעולה במשימה (ניתן להדליק כמה אפשרויות יחד):{" "}
-                <strong className="text-foreground">{formatTaskTypesLabel(form.task_types)}</strong>
-              </p>
-              {canEditBoard ? (
-                <div className="flex flex-wrap items-center gap-1">
+      {/* חלון עריכת משימה מפוצל: צד ימין = תמונת מצב יומית ומי פנוי | צד שמאל = טופס השיבוץ */}
+      {editorOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div className="fixed inset-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-3 lg:p-5">
+              <div
+                className="absolute inset-0 bg-black/40 backdrop-blur-[2px]"
+                onClick={() => {
+                  if (!saving) {
+                    setPendingSwitch(null);
+                    setEditorOpen(false);
+                  }
+                }}
+                aria-hidden="true"
+              />
+
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
+                className="relative z-10 flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-w-7xl sm:rounded-2xl"
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-border bg-card px-4 py-3 sm:px-5">
+                  <div className="min-w-0">
+                    <h2 className="text-base font-extrabold text-foreground sm:text-lg">
+                      {!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      בצד ימין מוצגות כל משימות היום ומי פנוי בזמן אמת · לחיצה על עובד פנוי משבצת אותו למשימה הנוכחית
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => applyTaskTypesPreset(["setup", "operation", "teardown"])}
-                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                    disabled={saving}
+                    onClick={() => {
+                      setPendingSwitch(null);
+                      setEditorOpen(false);
+                    }}
+                    aria-label="סגירה"
+                    className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    הקמה + הפעלה + פירוק
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyTaskTypesPreset(["setup", "operation"])}
-                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
-                  >
-                    הקמה + הפעלה
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyTaskTypesPreset(["operation", "teardown"])}
-                    className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
-                  >
-                    הפעלה + פירוק
+                    <X className="size-4" />
                   </button>
                 </div>
-              ) : null}
-            </div>
 
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-              {TASK_TYPE_ORDER.map((typeKey) => {
-                const m = TASK_TYPE_META[typeKey];
-                const active = form.task_types.includes(typeKey);
-                return (
+                <div className="grid grid-cols-2 gap-1 border-b border-border bg-muted/40 p-1.5 lg:hidden">
                   <button
-                    key={typeKey}
                     type="button"
-                    onClick={() => toggleTaskTypeInForm(typeKey)}
-                    className={`rounded-lg border px-2.5 py-2 text-sm font-black transition-all ${
-                      active
-                        ? `${m.strongBadge} ring-2 ring-primary/35 shadow-xs`
-                        : "border-border bg-background text-muted-foreground hover:bg-muted"
+                    onClick={() => setMobileModalPane("form")}
+                    className={`rounded-lg py-1.5 text-xs font-bold transition-colors ${
+                      mobileModalPane === "form" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground"
                     }`}
                   >
-                    {active ? "✓ " : ""}{m.label}
+                    עריכת משימה ושיבוץ
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="שיוך לאירוע מהמשרד" htmlFor="task-event">
-              <Select id="task-event" value={form.event_id} onChange={(e) => {
-                const ev = eventsMap.get(e.target.value);
-                setForm((c) => ({
-                  ...c, event_id: e.target.value,
-                  warehouse_time: c.warehouse_time || ev?.warehouse_time?.slice(0, 5) || "",
-                  start_time: c.start_time || ev?.start_time?.slice(0, 5) || "",
-                  end_time: c.end_time || ev?.end_time?.slice(0, 5) || "",
-                }));
-              }}>
-                <option value="">— משימה עצמאית ללא אירוע —</option>
-                {allEvents.slice().sort((a, b) => b.event_date.localeCompare(a.event_date)).map((ev) => (
-                  <option key={ev.id} value={ev.id}>{dateShort(ev.event_date)} · {ev.title} {ev.venue ? `(${ev.venue})` : ""}</option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="תאריך ביצוע המשימה בלוח *" htmlFor="task-date">
-              <Input id="task-date" type="date" value={form.task_date} onChange={(e) => setForm((c) => ({ ...c, task_date: e.target.value }))} className="h-10" />
-            </Field>
-          </div>
-
-          {form.task_types.includes("rollover") ? (
-            <Field label="גלגול ציוד לאירוע יעד (של לקוח/יום אחר)" htmlFor="task-rollover-target">
-              <Select id="task-rollover-target" value={form.rollover_to_event_id} onChange={(e) => setForm((c) => ({ ...c, rollover_to_event_id: e.target.value }))}>
-                <option value="">בחר אירוע יעד שאליו הציוד מתגלגל…</option>
-                {allEvents.slice().sort((a, b) => b.event_date.localeCompare(a.event_date)).map((ev) => (
-                  <option key={ev.id} value={ev.id}>{dateShort(ev.event_date)} · {ev.title} {ev.venue ? `(${ev.venue})` : ""}</option>
-                ))}
-              </Select>
-            </Field>
-          ) : null}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="תת-מיקום / זירה ספציפית" htmlFor="task-subloc" hint="לדוגמה: חוף ביאנקיני / אולם המלך דוד">
-              <Input id="task-subloc" value={form.sub_location} onChange={(e) => setForm((c) => ({ ...c, sub_location: e.target.value }))} placeholder="אופציונלי" className="h-10" />
-            </Field>
-            <Field label="כותרת חלופית (אם אין אירוע או לשם מקוצר)" htmlFor="task-title">
-              <Input id="task-title" value={form.title_override} onChange={(e) => setForm((c) => ({ ...c, title_override: e.target.value }))} placeholder="לדוגמה: סבב פירוקים צפון" className="h-10" />
-            </Field>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <Field label="הגעה למחסן" htmlFor="task-wh-time">
-              <Input id="task-wh-time" type="time" value={form.warehouse_time} onChange={(e) => setForm((c) => ({ ...c, warehouse_time: e.target.value }))} className="h-10" />
-            </Field>
-            <Field label="תחילת עבודה/אירוע" htmlFor="task-start-time">
-              <Input id="task-start-time" type="time" value={form.start_time} onChange={(e) => setForm((c) => ({ ...c, start_time: e.target.value }))} className="h-10" />
-            </Field>
-            <Field label="סיום משוער" htmlFor="task-end-time">
-              <Input id="task-end-time" type="time" value={form.end_time} onChange={(e) => setForm((c) => ({ ...c, end_time: e.target.value }))} className="h-10" />
-            </Field>
-          </div>
-
-          <div className="rounded-xl border border-border bg-muted/20 p-3">
-            <p className="mb-2 text-xs font-bold text-foreground">רכב חברה ראשי למשימה (לחיצה שנייה מבטלת)</p>
-            <div className="flex flex-wrap gap-1.5">
-              {vehicles.map((v) => {
-                const isPrimary = form.vehicle_id === v.id;
-                const isExtra = form.extra_vehicle_ids.includes(v.id);
-                return (
                   <button
-                    key={v.id} type="button"
-                    onClick={() => setForm((c) => ({ ...c, vehicle_id: c.vehicle_id === v.id ? "" : v.id, extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== v.id) }))}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${isPrimary ? "border-primary bg-primary text-primary-foreground" : isExtra ? "border-indigo-400 bg-indigo-100 text-indigo-900" : "border-border bg-background text-foreground hover:bg-muted"}`}
+                    type="button"
+                    onClick={() => setMobileModalPane("day")}
+                    className={`rounded-lg py-1.5 text-xs font-bold transition-colors ${
+                      mobileModalPane === "day" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground"
+                    }`}
                   >
-                    <Truck className="size-3.5" /> {v.name}
+                    תמונת מצב יומית ({modalDayTasks.filter((t) => t.id !== form.id).length + 1})
                   </button>
-                );
-              })}
-            </div>
-            {form.vehicle_id ? (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-muted-foreground">רכב חברה משלים (אם צריך עוד רכב):</span>
-                {vehicles.filter((v) => v.id !== form.vehicle_id).map((v) => {
-                  const checked = form.extra_vehicle_ids.includes(v.id);
-                  return (
-                    <button
-                      key={v.id} type="button"
-                      onClick={() => setForm((c) => ({ ...c, extra_vehicle_ids: checked ? c.extra_vehicle_ids.filter((x) => x !== v.id) : [...c.extra_vehicle_ids, v.id] }))}
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${checked ? "border-indigo-500 bg-indigo-100 text-indigo-900" : "border-border bg-background text-muted-foreground"}`}
-                    >
-                      + {v.name}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
+                </div>
 
-          <div className="rounded-xl border border-border bg-muted/20 p-3">
-            <p className="mb-2 text-xs font-bold text-foreground">אנשי צוות במשימה ({form.crew.length} נבחרו)</p>
-            {canEditBoard ? (
-              <div className="flex flex-wrap gap-1.5">
-                {activeCrew.map((m) => {
-                  const selected = form.crew.some((c) => c.crew_member_id === m.id);
-                  const blocked = unavail.find((u) => u.crew_member_id === m.id && u.unavailable_date === form.task_date);
-                  return (
-                    <button
-                      key={m.id} type="button"
-                      onClick={() => {
-                        if (blocked && !selected) toast.warning(`שים לב: ${m.full_name} דיווח אי-זמינות ביום זה (${blocked.reason || "ללא סיבה"})`);
-                        toggleCrewMemberInForm(m.id);
-                      }}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${selected ? "border-primary bg-primary text-primary-foreground" : blocked ? "border-red-300 bg-red-50 text-red-800" : "border-border bg-background text-foreground hover:bg-muted"}`}
-                    >
-                      {shortNameOf(m.id)}
-                      {shortNameOf(m.id) !== m.full_name ? <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span> : null}{" "}
-                      {blocked ? "⛔" : ""}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
+                {pendingSwitch ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
+                    <span className="font-bold">
+                      בוצעו שינויים במשימה הנוכחית שטרם נשמרו — איך תרצה לעבור למשימה שבחרת?
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        disabled={saving}
+                        onClick={() => void saveTask(pendingSwitch)}
+                      >
+                        {saving ? "שומר…" : "שמור שינויים ועבור"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 bg-white px-2.5 text-xs"
+                        disabled={saving}
+                        onClick={executePendingSwitchWithoutSave}
+                      >
+                        עבור ללא שמירה
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        disabled={saving}
+                        onClick={() => setPendingSwitch(null)}
+                      >
+                        ביטול
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
-            {form.crew.length > 0 ? (
-              <div className="mt-3 space-y-2.5 border-t border-border pt-3">
-                {form.crew.map((row) => {
-                  const member = crewMap.get(row.crew_member_id);
-                  if (!member) return null;
-                  const otherCarDrivers = personalCarDriversInForm.filter((d) => d.crew_member_id !== row.crew_member_id);
-                  return (
-                    <div key={row.crew_member_id} className="rounded-lg border border-border bg-background p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-bold text-foreground">
-                          {row.task_roles.some((r) => r.includes("ראש צוות")) ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
-                          {member.full_name}
-                        </span>
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-900">
-                          <Checkbox
-                            checked={row.uses_personal_car}
-                            disabled={!canEditBoard}
-                            onCheckedChange={(val) => patchCrewRow(row.crew_member_id, { uses_personal_car: val, rides_with_member_id: val ? "" : row.rides_with_member_id })}
-                            label={`רכב אישי ל${member.full_name}`}
-                          />
-                          <Car className="size-3.5" /> יוצא עם רכב אישי (דיווח ק״מ בשעון)
-                        </label>
+                <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
+                  {/* עמודה ימנית ב-RTL: תמונת מצב יומית מלאה */}
+                  <aside
+                    className={`${
+                      mobileModalPane === "day" ? "flex" : "hidden"
+                    } min-h-0 flex-col border-border bg-muted/20 lg:col-span-5 lg:flex lg:border-e`}
+                  >
+                    <TaskDayOverviewPanel
+                      form={form}
+                      dayTasks={modalDayTasks}
+                      dayUnavail={modalDayUnavail}
+                      activeCrew={activeCrew}
+                      crewMap={crewMap}
+                      shortNameOf={shortNameOf}
+                      crewByTask={crewByTask}
+                      vehicles={vehicles}
+                      vehicleMap={vehicleMap}
+                      eventsMap={eventsMap}
+                      clientsMap={clientsMap}
+                      canEdit={canEditBoard}
+                      onShiftDate={(delta) => setForm((c) => ({ ...c, task_date: shiftIsoDate(modalDayDate, delta) }))}
+                      onToggleCrewMember={(memberId) => toggleCrewMemberInForm(memberId)}
+                      onTogglePrimaryVehicle={(vid) =>
+                        setForm((c) => ({
+                          ...c,
+                          vehicle_id: c.vehicle_id === vid ? "" : vid,
+                          extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== vid),
+                        }))
+                      }
+                      onSelectOtherTask={(otherTask) => requestSwitchInModal({ kind: "edit", task: otherTask })}
+                      onCreateNewOnDay={() => requestSwitchInModal({ kind: "new", dayDate: modalDayDate })}
+                    />
+                  </aside>
+
+                  {/* עמודה שמאלית ב-RTL: טופס עריכת המשימה */}
+                  <div
+                    className={`${
+                      mobileModalPane === "form" ? "block" : "hidden"
+                    } min-h-0 overflow-y-auto p-4 sm:p-5 lg:col-span-7 lg:block`}
+                  >
+                    <fieldset disabled={!canEditBoard} className="space-y-4">
+                      <div>
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-muted-foreground">
+                            סוגי פעולה במשימה (ניתן להדליק כמה אפשרויות יחד):{" "}
+                            <strong className="text-foreground">{formatTaskTypesLabel(form.task_types)}</strong>
+                          </p>
+                          {canEditBoard ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => applyTaskTypesPreset(["setup", "operation", "teardown"])}
+                                className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                              >
+                                הקמה + הפעלה + פירוק
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyTaskTypesPreset(["setup", "operation"])}
+                                className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                              >
+                                הקמה + הפעלה
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyTaskTypesPreset(["operation", "teardown"])}
+                                className="rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-bold text-foreground hover:bg-muted"
+                              >
+                                הפעלה + פירוק
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                          {TASK_TYPE_ORDER.map((typeKey) => {
+                            const m = TASK_TYPE_META[typeKey];
+                            const active = form.task_types.includes(typeKey);
+                            return (
+                              <button
+                                key={typeKey}
+                                type="button"
+                                onClick={() => toggleTaskTypeInForm(typeKey)}
+                                className={`rounded-lg border px-2.5 py-2 text-sm font-black transition-all ${
+                                  active
+                                    ? `${m.strongBadge} ring-2 ring-primary/35 shadow-xs`
+                                    : "border-border bg-background text-muted-foreground hover:bg-muted"
+                                }`}
+                              >
+                                {active ? "✓ " : ""}{m.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {TASK_ROLE_OPTIONS.map((roleOpt) => {
-                          const on = row.task_roles.includes(roleOpt);
-                          return (
-                            <button key={roleOpt} type="button" onClick={() => toggleCrewRole(row.crew_member_id, roleOpt)} className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${on ? "border-indigo-600 bg-indigo-600 text-white" : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"}`}>
-                              {roleOpt}
-                            </button>
-                          );
-                        })}
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="שיוך לאירוע מהמשרד" htmlFor="task-event">
+                          <Select id="task-event" value={form.event_id} onChange={(e) => {
+                            const ev = eventsMap.get(e.target.value);
+                            setForm((c) => ({
+                              ...c, event_id: e.target.value,
+                              warehouse_time: c.warehouse_time || ev?.warehouse_time?.slice(0, 5) || "",
+                              start_time: c.start_time || ev?.start_time?.slice(0, 5) || "",
+                              end_time: c.end_time || ev?.end_time?.slice(0, 5) || "",
+                            }));
+                          }}>
+                            <option value="">— משימה עצמאית ללא אירוע —</option>
+                            {allEvents.slice().sort((a, b) => b.event_date.localeCompare(a.event_date)).map((ev) => (
+                              <option key={ev.id} value={ev.id}>{dateShort(ev.event_date)} · {ev.title} {ev.venue ? `(${ev.venue})` : ""}</option>
+                            ))}
+                          </Select>
+                        </Field>
+                        <Field label="תאריך ביצוע המשימה בלוח *" htmlFor="task-date">
+                          <Input id="task-date" type="date" value={form.task_date} onChange={(e) => setForm((c) => ({ ...c, task_date: e.target.value }))} className="h-10" />
+                        </Field>
                       </div>
 
-                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                        {!row.uses_personal_car && (otherCarDrivers.length > 0 || form.extra_vehicle_ids.length > 0) ? (
-                          <select
-                            value={row.rides_with_member_id ? `member:${row.rides_with_member_id}` : row.assigned_vehicle_id ? `veh:${row.assigned_vehicle_id}` : ""}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val.startsWith("member:")) patchCrewRow(row.crew_member_id, { rides_with_member_id: val.slice(7), assigned_vehicle_id: "" });
-                              else if (val.startsWith("veh:")) patchCrewRow(row.crew_member_id, { assigned_vehicle_id: val.slice(4), rides_with_member_id: "" });
-                              else patchCrewRow(row.crew_member_id, { assigned_vehicle_id: "", rides_with_member_id: "" });
-                            }}
-                            className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-                          >
-                            <option value="">נוסע ברכב הראשי ({form.vehicle_id ? vehicleMap.get(form.vehicle_id)?.name : "ברירת מחדל"})</option>
-                            {form.extra_vehicle_ids.map((vid) => <option key={vid} value={`veh:${vid}`}>נוסע ב-{vehicleMap.get(vid)?.name}</option>)}
-                            {otherCarDrivers.map((d) => <option key={d.crew_member_id} value={`member:${d.crew_member_id}`}>נוסע עם {crewMap.get(d.crew_member_id)?.full_name} (ברכבו האישי)</option>)}
-                          </select>
+                      {form.task_types.includes("rollover") ? (
+                        <Field label="גלגול ציוד לאירוע יעד (של לקוח/יום אחר)" htmlFor="task-rollover-target">
+                          <Select id="task-rollover-target" value={form.rollover_to_event_id} onChange={(e) => setForm((c) => ({ ...c, rollover_to_event_id: e.target.value }))}>
+                            <option value="">בחר אירוע יעד שאליו הציוד מתגלגל…</option>
+                            {allEvents.slice().sort((a, b) => b.event_date.localeCompare(a.event_date)).map((ev) => (
+                              <option key={ev.id} value={ev.id}>{dateShort(ev.event_date)} · {ev.title} {ev.venue ? `(${ev.venue})` : ""}</option>
+                            ))}
+                          </Select>
+                        </Field>
+                      ) : null}
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="תת-מיקום / זירה ספציפית" htmlFor="task-subloc" hint="לדוגמה: חוף ביאנקיני / אולם המלך דוד">
+                          <Input id="task-subloc" value={form.sub_location} onChange={(e) => setForm((c) => ({ ...c, sub_location: e.target.value }))} placeholder="אופציונלי" className="h-10" />
+                        </Field>
+                        <Field label="כותרת חלופית (אם אין אירוע או לשם מקוצר)" htmlFor="task-title">
+                          <Input id="task-title" value={form.title_override} onChange={(e) => setForm((c) => ({ ...c, title_override: e.target.value }))} placeholder="לדוגמה: סבב פירוקים צפון" className="h-10" />
+                        </Field>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        <Field label="הגעה למחסן" htmlFor="task-wh-time">
+                          <Input id="task-wh-time" type="time" value={form.warehouse_time} onChange={(e) => setForm((c) => ({ ...c, warehouse_time: e.target.value }))} className="h-10" />
+                        </Field>
+                        <Field label="תחילת עבודה/אירוע" htmlFor="task-start-time">
+                          <Input id="task-start-time" type="time" value={form.start_time} onChange={(e) => setForm((c) => ({ ...c, start_time: e.target.value }))} className="h-10" />
+                        </Field>
+                        <Field label="סיום משוער" htmlFor="task-end-time">
+                          <Input id="task-end-time" type="time" value={form.end_time} onChange={(e) => setForm((c) => ({ ...c, end_time: e.target.value }))} className="h-10" />
+                        </Field>
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-muted/20 p-3">
+                        <p className="mb-2 text-xs font-bold text-foreground">רכב חברה ראשי למשימה (לחיצה שנייה מבטלת)</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {vehicles.map((v) => {
+                            const isPrimary = form.vehicle_id === v.id;
+                            const isExtra = form.extra_vehicle_ids.includes(v.id);
+                            return (
+                              <button
+                                key={v.id} type="button"
+                                onClick={() => setForm((c) => ({ ...c, vehicle_id: c.vehicle_id === v.id ? "" : v.id, extra_vehicle_ids: c.extra_vehicle_ids.filter((x) => x !== v.id) }))}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors ${isPrimary ? "border-primary bg-primary text-primary-foreground" : isExtra ? "border-indigo-400 bg-indigo-100 text-indigo-900" : "border-border bg-background text-foreground hover:bg-muted"}`}
+                              >
+                                <Truck className="size-3.5" /> {v.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {form.vehicle_id ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] text-muted-foreground">רכב חברה משלים (אם צריך עוד רכב):</span>
+                            {vehicles.filter((v) => v.id !== form.vehicle_id).map((v) => {
+                              const checked = form.extra_vehicle_ids.includes(v.id);
+                              return (
+                                <button
+                                  key={v.id} type="button"
+                                  onClick={() => setForm((c) => ({ ...c, extra_vehicle_ids: checked ? c.extra_vehicle_ids.filter((x) => x !== v.id) : [...c.extra_vehicle_ids, v.id] }))}
+                                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${checked ? "border-indigo-500 bg-indigo-100 text-indigo-900" : "border-border bg-background text-muted-foreground"}`}
+                                >
+                                  + {v.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="rounded-xl border border-border bg-muted/20 p-3">
+                        <p className="mb-2 text-xs font-bold text-foreground">אנשי צוות במשימה ({form.crew.length} נבחרו)</p>
+                        {canEditBoard ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {activeCrew.map((m) => {
+                              const selected = form.crew.some((c) => c.crew_member_id === m.id);
+                              const blocked = modalDayUnavail.find((u) => u.crew_member_id === m.id);
+                              const otherMemberTasks = modalDayTasks.filter(
+                                (t) => t.id !== form.id && (crewByTask.get(t.id) ?? []).some((c) => c.crew_member_id === m.id),
+                              );
+                              const overlaps = otherMemberTasks.some((t) =>
+                                timesOverlap(formStartHm, formEndHm, t.warehouse_time || t.start_time, t.end_time),
+                              );
+                              return (
+                                <button
+                                  key={m.id} type="button"
+                                  onClick={() => {
+                                    if (blocked && !selected) toast.warning(`שים לב: ${m.full_name} דיווח אי-זמינות ביום זה (${blocked.reason || "ללא סיבה"})`);
+                                    else if (overlaps && !selected) toast.warning(`שים לב: ל-${m.full_name} יש חפיפת שעות במשימה אחרת ביום זה`);
+                                    toggleCrewMemberInForm(m.id);
+                                  }}
+                                  className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+                                    selected
+                                      ? "border-primary bg-primary text-primary-foreground"
+                                      : blocked
+                                        ? "border-red-300 bg-red-50 text-red-800"
+                                        : overlaps
+                                          ? "border-rose-300 bg-rose-50 text-rose-900"
+                                          : otherMemberTasks.length > 0
+                                            ? "border-sky-300 bg-sky-50 text-sky-950 hover:bg-sky-100"
+                                            : "border-emerald-300 bg-emerald-50/70 text-emerald-950 hover:bg-emerald-100"
+                                  }`}
+                                >
+                                  {shortNameOf(m.id)}
+                                  {shortNameOf(m.id) !== m.full_name ? <span className="ms-1 text-[10px] font-normal opacity-80">({m.full_name})</span> : null}
+                                  {blocked ? " ⛔" : overlaps ? " ⚠" : ""}
+                                </button>
+                              );
+                            })}
+                          </div>
                         ) : null}
 
-                        <Input value={row.personal_note} onChange={(e) => patchCrewRow(row.crew_member_id, { personal_note: e.target.value })} placeholder={`דגש אישי ל-${member.full_name} (אופציונלי)`} className="h-8 text-xs" />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
+                        {form.crew.length > 0 ? (
+                          <div className="mt-3 space-y-2.5 border-t border-border pt-3">
+                            {form.crew.map((row) => {
+                              const member = crewMap.get(row.crew_member_id);
+                              if (!member) return null;
+                              const otherCarDrivers = personalCarDriversInForm.filter((d) => d.crew_member_id !== row.crew_member_id);
+                              return (
+                                <div key={row.crew_member_id} className="rounded-lg border border-border bg-background p-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-sm font-bold text-foreground">
+                                      {row.task_roles.some((r) => r.includes("ראש צוות")) ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
+                                      {member.full_name}
+                                    </span>
+                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-900">
+                                      <Checkbox
+                                        checked={row.uses_personal_car}
+                                        disabled={!canEditBoard}
+                                        onCheckedChange={(val) => patchCrewRow(row.crew_member_id, { uses_personal_car: val, rides_with_member_id: val ? "" : row.rides_with_member_id })}
+                                        label={`רכב אישי ל${member.full_name}`}
+                                      />
+                                      <Car className="size-3.5" /> יוצא עם רכב אישי (דיווח ק״מ בשעון)
+                                    </label>
+                                  </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="שינויי ציוד / השלמות / תצורת גלגול" htmlFor="task-eq-notes">
-              <Textarea id="task-eq-notes" value={form.equipment_notes} onChange={(e) => setForm((c) => ({ ...c, equipment_notes: e.target.value }))} placeholder="לדוגמה: הלדים נשארים באולם — לשנות מ-5x4 ל-2 מסכי צד 4x2.5 ולהביא פרוססור שני" rows={2} className="min-h-16 text-xs" />
-            </Field>
-            <Field label="הערות תפעול כלליות למשימה" htmlFor="task-ops-notes">
-              <Textarea id="task-ops-notes" value={form.ops_notes} onChange={(e) => setForm((c) => ({ ...c, ops_notes: e.target.value }))} placeholder="לדוגמה: פריקה מהשער הדרומי, לתאם כניסה עם הקב״ט" rows={2} className="min-h-16 text-xs" />
-            </Field>
-          </div>
-        </fieldset>
-      </Dialog>
+                                  <div className="mt-2 flex flex-wrap gap-1">
+                                    {TASK_ROLE_OPTIONS.map((roleOpt) => {
+                                      const on = row.task_roles.includes(roleOpt);
+                                      return (
+                                        <button key={roleOpt} type="button" onClick={() => toggleCrewRole(row.crew_member_id, roleOpt)} className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${on ? "border-indigo-600 bg-indigo-600 text-white" : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"}`}>
+                                          {roleOpt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                    {!row.uses_personal_car && (otherCarDrivers.length > 0 || form.extra_vehicle_ids.length > 0) ? (
+                                      <select
+                                        value={row.rides_with_member_id ? `member:${row.rides_with_member_id}` : row.assigned_vehicle_id ? `veh:${row.assigned_vehicle_id}` : ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          if (val.startsWith("member:")) patchCrewRow(row.crew_member_id, { rides_with_member_id: val.slice(7), assigned_vehicle_id: "" });
+                                          else if (val.startsWith("veh:")) patchCrewRow(row.crew_member_id, { assigned_vehicle_id: val.slice(4), rides_with_member_id: "" });
+                                          else patchCrewRow(row.crew_member_id, { assigned_vehicle_id: "", rides_with_member_id: "" });
+                                        }}
+                                        className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+                                      >
+                                        <option value="">נוסע ברכב הראשי ({form.vehicle_id ? vehicleMap.get(form.vehicle_id)?.name : "ברירת מחדל"})</option>
+                                        {form.extra_vehicle_ids.map((vid) => <option key={vid} value={`veh:${vid}`}>נוסע ב-{vehicleMap.get(vid)?.name}</option>)}
+                                        {otherCarDrivers.map((d) => <option key={d.crew_member_id} value={`member:${d.crew_member_id}`}>נוסע עם {crewMap.get(d.crew_member_id)?.full_name} (ברכבו האישי)</option>)}
+                                      </select>
+                                    ) : null}
+
+                                    <Input value={row.personal_note} onChange={(e) => patchCrewRow(row.crew_member_id, { personal_note: e.target.value })} placeholder={`דגש אישי ל-${member.full_name} (אופציונלי)`} className="h-8 text-xs" />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Field label="שינויי ציוד / השלמות / תצורת גלגול" htmlFor="task-eq-notes">
+                          <Textarea id="task-eq-notes" value={form.equipment_notes} onChange={(e) => setForm((c) => ({ ...c, equipment_notes: e.target.value }))} placeholder="לדוגמה: הלדים נשארים באולם — לשנות מ-5x4 ל-2 מסכי צד 4x2.5 ולהביא פרוססור שני" rows={2} className="min-h-16 text-xs" />
+                        </Field>
+                        <Field label="הערות תפעול כלליות למשימה" htmlFor="task-ops-notes">
+                          <Textarea id="task-ops-notes" value={form.ops_notes} onChange={(e) => setForm((c) => ({ ...c, ops_notes: e.target.value }))} placeholder="לדוגמה: פריקה מהשער הדרומי, לתאם כניסה עם הקב״ט" rows={2} className="min-h-16 text-xs" />
+                        </Field>
+                      </div>
+                    </fieldset>
+                  </div>
+                </div>
+
+                <div className="border-t border-border bg-muted/40 px-4 pt-3 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {form.id && canEditBoard ? (
+                        <Button type="button" variant="ghost" className="text-red-700 hover:bg-red-50" onClick={() => {
+                          const target = tasks.find((t) => t.id === form.id) ?? null;
+                          setPendingSwitch(null);
+                          setEditorOpen(false);
+                          setDeleteTarget(target);
+                        }}>
+                          <Trash2 className="size-4" /> מחיקת משימה
+                        </Button>
+                      ) : null}
+                      {form.event_id ? (
+                        <Button asChild variant="outline">
+                          <Link to="/events/$id/crew-sheet" params={{ id: form.event_id }}>
+                            <FileText className="size-4 text-indigo-600" /> פתח דוח אירוע
+                          </Link>
+                        </Button>
+                      ) : null}
+                      {form.event_id && canEditBoard ? (
+                        <Button type="button" variant="outline" onClick={() => {
+                          const ev = eventsMap.get(form.event_id);
+                          setEqChangeEvent({ id: form.event_id, title: ev?.title ?? "אירוע" });
+                        }}>
+                          <PackagePlus className="size-4 text-indigo-600" /> עדכון מפרט ציוד (+/-)
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setPendingSwitch(null);
+                          setEditorOpen(false);
+                        }}
+                        disabled={saving}
+                      >
+                        {canEditBoard ? "ביטול" : "סגירה"}
+                      </Button>
+                      {canEditBoard ? (
+                        <Button type="button" onClick={() => void saveTask(null)} disabled={saving}>
+                          {saving ? "שומר…" : "שמירת שיבוץ"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       <DailyWhatsappDialog
         open={waDialogOpen} onOpenChange={setWaDialogOpen} dayDate={selectedDay} dayTasks={selectedDayTasks}
