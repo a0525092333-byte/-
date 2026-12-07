@@ -98,6 +98,7 @@ function Login() {
       if (mode === "signin") await signIn(email.trim(), password);
       else await signUp(email.trim(), password, fullName.trim());
       let mustChange = false;
+      let userRole: string | null = null;
       try {
         const token = await dataApiToken();
         const res = await fetch("/api/account/password-status", {
@@ -106,11 +107,15 @@ function Login() {
         if (res.ok) {
           const data = await res.json();
           mustChange = data?.mustChangePassword === true;
+          userRole = typeof data?.role === "string" ? data.role : null;
         }
       } catch {
         /* fail-open — never block sign-in on a status check */
       }
-      navigate({ to: mustChange ? "/set-password" : "/", replace: true });
+      navigate({
+        to: mustChange ? "/set-password" : userRole === "crew" ? "/attendance" : "/",
+        replace: true,
+      });
     } catch (err: any) {
       setError(hebrewAuthError(err?.message ?? "", err?.status));
     } finally {
@@ -337,15 +342,14 @@ function Login() {
         }
       >
         <div className="space-y-3">
-          <
-          Field label="כתובת אימייל" htmlFor="forgot-email">
+          <Field label="כתובת אימייל" htmlFor="forgot-email">
             <Input
-  id="forgot-email"
-  type="email"
-  dir="ltr"
-  value={forgotEmail}
-  readOnly
-  className="h-11 text-start bg-muted"
+              id="forgot-email"
+              type="email"
+              dir="ltr"
+              value={forgotEmail}
+              readOnly
+              className="h-11 bg-muted text-start"
             />
           </Field>
           {forgotMessage ? (
