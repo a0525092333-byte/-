@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CircleDollarSign, Download, Plus, Wallet } from "lucide-react";
+import { CircleDollarSign, Download, MessageCircle, Plus, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useEvents, useFinance } from "@/hooks/use-data";
@@ -11,13 +11,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, Select, Textarea } from "@/components/ui/controls";
 import { Dialog } from "@/components/ui/overlay";
-import type { EventRow, FinanceEntry } from "@/lib/types";
+import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
+import type { EventRow } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/finance")({ component: FinancePage });
 
 type Row = {
   event: EventRow;
   clientName: string;
+  clientPhone: string | null;
   invoiced: number;
   received: number;
   expenses: number;
@@ -34,15 +36,23 @@ function FinancePage() {
   const [month, setMonth] = useState("");
   const [status, setStatus] = useState("all");
   const [entryOpen, setEntryOpen] = useState(false);
+  const [waTarget, setWaTarget] = useState<{
+    eventId: string;
+    eventTitle: string;
+    clientId: string | null;
+    clientName: string | null;
+    clientPhone: string | null;
+  } | null>(null);
 
   const events = eventsQ.data ?? [];
   const finance = financeQ.data ?? [];
   const clients = clientsQ.data ?? [];
 
   const rows = useMemo<Row[]>(() => {
-    const clientById = new Map(clients.map((c) => [c.id, c.name]));
+    const clientById = new Map(clients.map((c) => [c.id, c]));
     return events
       .map((event) => {
+        const cl = event.client_id ? clientById.get(event.client_id) : undefined;
         const entries = finance.filter((f) => f.event_id === event.id);
         const invoiced = entries.filter((f) => f.kind === "חשבונית").reduce((s, f) => s + Number(f.amount ?? 0), 0);
         const received = entries.filter((f) => f.kind === "תשלום" && f.status === "שולם").reduce((s, f) => s + Number(f.amount ?? 0), 0);
@@ -52,7 +62,8 @@ function FinancePage() {
         const status: Row["status"] = due <= 0 ? "שולם" : received > 0 ? "חלקי" : "לא שולם";
         return {
           event,
-          clientName: event.client_id ? clientById.get(event.client_id) ?? "—" : "—",
+          clientName: cl?.name ?? "—",
+          clientPhone: cl?.phone ?? null,
           invoiced,
           received,
           expenses,
@@ -130,7 +141,7 @@ function FinancePage() {
     <div>
       <PageHeader
         title="כספים"
-        description="תיעוד הכנסות, הוצאות ויתרות לפי אירוע — המערכת אינה מפיקה חשבוניות או קבלות"
+        description="תיעוד הכנסות, הוצאות, יתרות ושליחת מסמכים ללקוחות בוואטסאפ"
         actions={
           <>
             <Button type="button" size="sm" variant="outline" onClick={exportCsv}>
@@ -197,6 +208,7 @@ function FinancePage() {
                     <th className="px-4 py-2.5 text-start font-medium">הוצאות</th>
                     <th className="px-4 py-2.5 text-start font-medium">יתרה</th>
                     <th className="px-4 py-2.5 text-start font-medium">סטטוס</th>
+                    <th className="px-4 py-2.5 text-end font-medium">מסמכים</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
@@ -215,6 +227,25 @@ function FinancePage() {
                       <td className="num px-4 py-3 text-muted-foreground">{money(r.expenses)}</td>
                       <td className={`num px-4 py-3 font-semibold ${r.due > 0 ? "text-amber-700" : "text-emerald-700"}`}>{money(r.due)}</td>
                       <td className="px-4 py-2.5"><StatusPill status={r.status} /></td>
+                      <td className="px-4 py-2.5 text-end">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 border-emerald-200 bg-emerald-50/70 text-xs text-emerald-900 hover:bg-emerald-100"
+                          onClick={() =>
+                            setWaTarget({
+                              eventId: r.event.id,
+                              eventTitle: r.event.title,
+                              clientId: r.event.client_id ?? null,
+                              clientName: r.clientName !== "—" ? r.clientName : null,
+                              clientPhone: r.clientPhone,
+                            })
+                          }
+                        >
+                          <MessageCircle className="size-3.5 text-emerald-600" /> וואטסאפ
+                        </Button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -226,7 +257,7 @@ function FinancePage() {
                     <td className="num px-4 py-3 text-emerald-700">{money(totals.received)}</td>
                     <td className="num px-4 py-3">{money(totals.expenses)}</td>
                     <td className="num px-4 py-3 text-amber-700">{money(totals.due)}</td>
-                    <td />
+                    <td colSpan={2} />
                   </tr>
                 </tfoot>
               </table>
@@ -260,6 +291,25 @@ function FinancePage() {
                     <p className="text-muted-foreground">יתרה</p>
                     <p className={`num font-semibold ${r.due > 0 ? "text-amber-700" : "text-emerald-700"}`}>{money(r.due)}</p>
                   </div>
+                </div>
+                <div className="mt-3 flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 border-emerald-200 bg-emerald-50/70 text-xs text-emerald-900 hover:bg-emerald-100"
+                    onClick={() =>
+                      setWaTarget({
+                        eventId: r.event.id,
+                        eventTitle: r.event.title,
+                        clientId: r.event.client_id ?? null,
+                        clientName: r.clientName !== "—" ? r.clientName : null,
+                        clientPhone: r.clientPhone,
+                      })
+                    }
+                  >
+                    <MessageCircle className="size-3.5 text-emerald-600" /> שלח מסמך בוואטסאפ
+                  </Button>
                 </div>
               </div>
             ))}
@@ -297,6 +347,17 @@ function FinancePage() {
         events={events}
         userId={user?.id}
         onSaved={() => financeQ.refetch()}
+      />
+
+      <ClientDocumentWhatsappDialog
+        open={Boolean(waTarget)}
+        onOpenChange={(next) => { if (!next) setWaTarget(null); }}
+        eventId={waTarget?.eventId ?? null}
+        clientId={waTarget?.clientId ?? null}
+        clientName={waTarget?.clientName ?? null}
+        eventTitle={waTarget?.eventTitle ?? null}
+        initialPhone={waTarget?.clientPhone ?? null}
+        initialRecipientName={waTarget?.clientName ?? null}
       />
     </div>
   );
@@ -426,3 +487,4 @@ function FinanceEntryDialog({
     </Dialog>
   );
 }
+// END OF FILE - src/routes/_app.finance.tsx
