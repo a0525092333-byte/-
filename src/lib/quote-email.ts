@@ -1,8 +1,9 @@
 import { getAccessToken } from "@/integrations/neon/auth";
 
-export const OFFICIAL_OFFICE_EMAIL = "office@nessled.com";
-export const OFFICIAL_OFFICE_PHONE = "02-5001138";
-export const OFFICIAL_OFFICE_WA_URL = "https://wa.me/97225001138";
+export const OFFICE_EMAIL = "office@nessled.com";
+export const OFFICE_PHONE = "02-5001138";
+export const OFFICE_PHONE_DIGITS = "025001138";
+export const OFFICE_WHATSAPP_URL = "https://wa.me/97225001138";
 
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -11,22 +12,6 @@ export type ReplyAgent = {
   name: string;
   email: string;
 };
-
-export function formatOfficePhoneDisplay(raw?: string | null): string {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return OFFICIAL_OFFICE_PHONE;
-  const digits = trimmed.replace(/\D/g, "");
-  if (digits === "025001138" || digits === "97225001138") return "02-5001138";
-  return trimmed;
-}
-
-export function officeWhatsappHref(rawPhone?: string | null): string {
-  const digits = String(rawPhone || "").replace(/\D/g, "");
-  if (!digits) return OFFICIAL_OFFICE_WA_URL;
-  if (digits.startsWith("972")) return `https://wa.me/${digits}`;
-  if (digits.startsWith("0")) return `https://wa.me/972${digits.slice(1)}`;
-  return `https://wa.me/972${digits}`;
-}
 
 export function parseEmailInput(raw: string): string[] {
   return raw
@@ -108,48 +93,36 @@ export async function saveQuoteCcEmails(
   }
 }
 
-export async function fetchReplyAgents(): Promise<{
-  officeEmail: string;
-  canManage: boolean;
-  agents: ReplyAgent[];
-}> {
+export async function fetchReplyAgents(): Promise<ReplyAgent[]> {
   try {
     const headers = await buildQuoteAuthHeaders(false);
-    const res = await fetch("/api/email-settings/reply-agents", {
+    const res = await fetch("/api/office-mail/reply-agents", {
       method: "GET",
       cache: "no-store",
       credentials: "include",
       headers,
     });
-    if (!res.ok) {
-      return { officeEmail: OFFICIAL_OFFICE_EMAIL, canManage: false, agents: [] };
-    }
+    if (!res.ok) return [];
     const data = await res.json().catch(() => null);
-    const agents: ReplyAgent[] = Array.isArray(data?.agents)
-      ? data.agents
-          .map((a: any) => ({
-            id: String(a?.id ?? ""),
-            name: String(a?.name ?? "").trim(),
-            email: String(a?.email ?? "").trim().toLowerCase(),
-          }))
-          .filter((a: ReplyAgent) => Boolean(a.id && a.name && EMAIL_REGEX.test(a.email)))
-      : [];
-    return {
-      officeEmail: typeof data?.officeEmail === "string" && data.officeEmail ? data.officeEmail : OFFICIAL_OFFICE_EMAIL,
-      canManage: Boolean(data?.canManage),
-      agents,
-    };
+    if (!Array.isArray(data?.agents)) return [];
+    return data.agents
+      .map((a: any) => ({
+        id: String(a?.id || ""),
+        name: String(a?.name || "").trim(),
+        email: String(a?.email || "").trim().toLowerCase(),
+      }))
+      .filter((a: ReplyAgent) => a.id && a.name && EMAIL_REGEX.test(a.email));
   } catch {
-    return { officeEmail: OFFICIAL_OFFICE_EMAIL, canManage: false, agents: [] };
+    return [];
   }
 }
 
 export async function saveReplyAgents(
-  agents: { id?: string; name: string; email: string }[],
+  agents: ReplyAgent[],
 ): Promise<{ ok: true; agents: ReplyAgent[] } | { ok: false; message: string }> {
   try {
     const headers = await buildQuoteAuthHeaders(true);
-    const res = await fetch("/api/email-settings/reply-agents", {
+    const res = await fetch("/api/office-mail/reply-agents", {
       method: "POST",
       credentials: "include",
       headers,
@@ -157,11 +130,11 @@ export async function saveReplyAgents(
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.ok) {
-      return { ok: false, message: data?.message || "לא הצלחנו לשמור את רשימת הסוכנים" };
+      return { ok: false, message: data?.message || "לא הצלחנו לשמור את רשימת הסוכנים למענה" };
     }
     return {
       ok: true,
-      agents: Array.isArray(data.agents) ? (data.agents as ReplyAgent[]) : [],
+      agents: Array.isArray(data.agents) ? data.agents : agents,
     };
   } catch {
     return { ok: false, message: "לא הצלחנו לשמור את רשימת הסוכנים — בדוק את החיבור ונסה שוב" };
@@ -173,11 +146,8 @@ export async function sendQuoteEmail(
   to: string,
   message: string,
   cc?: string[],
-  replyAgentId?: string | null,
-): Promise<
-  | { ok: true; to: string; cc: string[]; replyTo: string[]; replyAgent: ReplyAgent | null }
-  | { ok: false; message: string }
-> {
+  replyAgent?: { name: string; email: string } | null,
+): Promise<{ ok: true; to: string; cc: string[]; replyTo: string[] } | { ok: false; message: string }> {
   try {
     const headers = await buildQuoteAuthHeaders(true);
     const res = await fetch(`/api/quotes/${quoteId}/send-email`, {
@@ -188,18 +158,12 @@ export async function sendQuoteEmail(
         to,
         message,
         ...(cc !== undefined ? { cc } : {}),
-        ...(replyAgentId ? { replyAgentId } : {}),
+        replyAgentEmail: replyAgent?.email || null,
+        replyAgentName: replyAgent?.name || null,
       }),
     });
     const text = await res.text();
-    let data: {
-      ok?: boolean;
-      to?: string;
-      cc?: string[];
-      replyTo?: string[];
-      replyAgent?: ReplyAgent | null;
-      message?: string;
-    } | null = null;
+    let data: { ok?: boolean; to?: string; cc?: string[]; replyTo?: string[]; message?: string } | null = null;
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
@@ -212,8 +176,7 @@ export async function sendQuoteEmail(
       ok: true,
       to: data.to || to,
       cc: Array.isArray(data.cc) ? data.cc : [],
-      replyTo: Array.isArray(data.replyTo) ? data.replyTo : [OFFICIAL_OFFICE_EMAIL],
-      replyAgent: data.replyAgent ?? null,
+      replyTo: Array.isArray(data.replyTo) ? data.replyTo : [OFFICE_EMAIL],
     };
   } catch {
     return { ok: false, message: "לא הצלחנו לשלוח את ההצעה — בדוק את החיבור ונסה שוב" };
