@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Loader2, LogOut, ShieldAlert, UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -8,7 +8,7 @@ import { useAutoBackup } from "@/hooks/use-auto-backup";
 import { signOut } from "@/integrations/neon/auth";
 import { dataApiToken, db } from "@/integrations/neon/client";
 import { AppShell } from "@/components/app-shell";
-import { ErrorState, PageSkeleton } from "@/components/shared";
+import { ErrorState } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { site } from "@/content/site";
 import { isFullScope } from "@/lib/scope";
@@ -29,14 +29,28 @@ function FullScreenLoader() {
 }
 
 function AppLayout() {
-  const { user, authLoading, profile, profileLoading, profileError, permsLoading, adminLoading, superAdminLoading, isAdmin, isSuperAdmin, can, refetchProfile } =
-    useSession();
+  const {
+    user,
+    authLoading,
+    profile,
+    profileLoading,
+    profileError,
+    permsLoading,
+    adminLoading,
+    superAdminLoading,
+    isAdmin,
+    isSuperAdmin,
+    can,
+    refetchProfile,
+  } = useSession();
   useAutoBackup();
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+
   const passwordStatusQ = useQuery({
     queryKey: ["password_status", user?.id],
     enabled: !!user?.id,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const token = await dataApiToken();
       const res = await fetch("/api/account/password-status", {
@@ -45,9 +59,11 @@ function AppLayout() {
       if (!res.ok) return null;
       return (await res.json()) as { mustChangePassword?: boolean; role?: string | null };
     },
-    staleTime: 0,
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
     retry: 0,
   });
+
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [fullNameState, setFullNameState] = useState("");
@@ -56,8 +72,6 @@ function AppLayout() {
     if (!authLoading && !user) navigate({ to: "/login", search: { invite: undefined } });
   }, [authLoading, user, navigate]);
 
-  // Force a password change after a temporary password. Fail-open: a missing
-  // profile or a failed status check never blocks the app.
   useEffect(() => {
     if (!user) return;
     if (profile?.approval_status !== "approved" || profile?.is_active === false) return;
@@ -93,11 +107,13 @@ function AppLayout() {
     toast.success("הפרופיל נוצר בהצלחה");
   }
 
-  if (authLoading) return <FullScreenLoader />;
+  if (authLoading && !user) return <FullScreenLoader />;
   if (!user) return <FullScreenLoader />;
-  if (profileLoading || adminLoading || superAdminLoading || permsLoading) return <FullScreenLoader />;
+  if (!profile && (profileLoading || adminLoading || superAdminLoading || permsLoading)) {
+    return <FullScreenLoader />;
+  }
 
-  if (profileError) {
+  if (profileError && !profile) {
     return (
       <div className="min-h-screen bg-background">
         <ErrorState message={profileError.message} onRetry={() => refetchProfile()} />
@@ -148,7 +164,7 @@ function AppLayout() {
     );
   }
 
-  if (!isAdmin && profile.approval_status !== "approved") {
+  if (!isAdmin && !isSuperAdmin && profile.approval_status !== "approved") {
     const rejected = profile.approval_status === "rejected";
     return (
       <div className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
@@ -180,7 +196,7 @@ function AppLayout() {
     );
   }
 
-  if (!profile.is_active) {
+  if (!isSuperAdmin && !profile.is_active) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
         <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm sm:p-8">
@@ -200,7 +216,7 @@ function AppLayout() {
     );
   }
 
-  const fullScope = isFullScope(profile, isAdmin);
+  const fullScope = isFullScope(profile, isAdmin || isSuperAdmin);
   const blocked = fullScope
     ? !canAccessPath(pathname, can)
     : pathname === "/clients" ||
@@ -220,3 +236,4 @@ function AppLayout() {
     </AppShell>
   );
 }
+// END OF FILE - src/routes/_app.tsx
