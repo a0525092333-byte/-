@@ -716,13 +716,42 @@ export function useEventDayCrewNames(eventId: string | undefined, enabled = true
     queryKey: ["event_day_crew_names", eventId],
     enabled: enabled && Boolean(eventId),
     placeholderData: keepPreviousData,
+    staleTime: 30_000,
     retry: 0,
     queryFn: async () => {
-      const { data, error } = await db.rpc<Record<string, EventDayCrewName[]>>("event_day_crew_names", {
-        p_event: eventId,
-      });
-      if (error) return {};
-      return data ?? {};
+      if (!eventId) return {};
+      const daysRes = await db
+        .from<EventDay[]>("event_days")
+        .select("id, day_date")
+        .eq("event_id", eventId);
+      if (daysRes.error || !daysRes.data?.length) return {};
+      const dayIds = daysRes.data.map((d) => d.id);
+      const [dcRes, cmRes] = await Promise.all([
+        db.from<EventDayCrew[]>("event_day_crew").select("*").in("event_day_id", dayIds),
+        db.from<CrewMember[]>("crew_members").select("id, full_name, role_title, crew_roles"),
+      ]);
+      if (dcRes.error || !dcRes.data?.length) return {};
+      const memberMap = new Map((cmRes.data ?? []).map((m) => [m.id, m]));
+      const out: Record<string, EventDayCrewName[]> = {};
+      for (const d of daysRes.data) {
+        const list: EventDayCrewName[] = [];
+        for (const row of dcRes.data) {
+          if (row.event_day_id !== d.id) continue;
+          const m = memberMap.get(row.crew_member_id);
+          if (!m) continue;
+          const role =
+            row.role_text?.trim() ||
+            (Array.isArray(m.crew_roles) && m.crew_roles.length ? m.crew_roles.join(", ") : null) ||
+            m.role_title ||
+            null;
+          list.push({ name: m.full_name, role });
+        }
+        if (list.length) {
+          out[d.id] = list;
+          if (d.day_date) out[String(d.day_date).slice(0, 10)] = list;
+        }
+      }
+      return out;
     },
   });
 }
