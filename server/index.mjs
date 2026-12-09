@@ -9,8 +9,14 @@ import { handleEventReportApi } from "./event-report.mjs";
 import { handleBackupApi } from "./backup.mjs";
 import { handlePaperlessApi } from "./paperless.mjs";
 import { handleAttendanceReceiptsApi } from "./attendance-receipts.mjs";
-import { handleDirectDataApi, invalidateDirectDataCallerCache } from "./direct-data.mjs";
-import { ensureOfficeContactDefaults, handleOfficeMailApi } from "./office-mail.mjs";
+import {
+  OFFICIAL_OFFICE_EMAIL,
+  handleOfficeMailApi,
+  injectWhatsappBadgeIntoQuotePdf,
+  syncOfficialOfficeSettings,
+} from "./office-mail.mjs";
+
+const directDataMod = await import("./direct-data.mjs").catch(() => null);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -33,6 +39,7 @@ for (const envFile of [".env.local", ".env"]) {
 }
 
 process.env.NEON_DATA_API_URL = process.env.NEON_DATA_API_URL || process.env.VITE_NEON_DATA_API_URL || "";
+process.env.INVITE_FROM_EMAIL = OFFICIAL_OFFICE_EMAIL;
 
 for (const oid of [1082, 1083]) {
   pg.types.setTypeParser(oid, (val) => val);
@@ -68,7 +75,7 @@ const db = {
   },
 };
 
-void ensureOfficeContactDefaults(db);
+void syncOfficialOfficeSettings(db);
 
 const sseClients = new Set();
 let liveSyncSeq = 1;
@@ -158,8 +165,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/live-sync/notify") {
       let body = {};
       try { body = json() || {}; } catch { body = {}; }
-      if (Array.isArray(body.scopes) && (body.scopes.includes("users") || body.scopes.includes("crew") || body.scopes.includes("all"))) {
-        invalidateDirectDataCallerCache();
+      if (
+        directDataMod?.invalidateDirectDataCallerCache &&
+        Array.isArray(body.scopes) &&
+        (body.scopes.includes("users") || body.scopes.includes("crew") || body.scopes.includes("all"))
+      ) {
+        directDataMod.invalidateDirectDataCallerCache();
       }
       broadcastLiveSync(body.scopes, body.senderId);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
@@ -183,31 +194,45 @@ const server = http.createServer(async (req, res) => {
 
     let result;
     try {
-      const mailResult = await handleOfficeMailApi(reqCtx);
-      if (mailResult) {
-        result = mailResult;
+      const officeMailRes = await handleOfficeMailApi(reqCtx);
+      if (officeMailRes) {
+        result = officeMailRes;
+      } else if (url.pathname.startsWith("/api/direct-data/")) {
+        result = directDataMod?.handleDirectDataApi
+          ? await directDataMod.handleDirectDataApi(reqCtx)
+          : { status: 404, body: { ok: false, fallback: true, message: "Direct data gateway not installed" } };
+      } else if (url.pathname.startsWith("/api/attendance/receipts")) {
+        result = await handleAttendanceReceiptsApi(reqCtx);
+      } else if (eventReportMatch) {
+        result = await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] });
+      } else if (url.pathname.startsWith("/api/backup/")) {
+        result = await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx });
+      } else if (url.pathname.startsWith("/api/paperless/")) {
+        result = await handlePaperlessApi(reqCtx);
+      } else if (url.pathname.startsWith("/api/whatsapp/")) {
+        result = await handleWhatsappApi(reqCtx);
+        if (
+          url.pathname.startsWith("/api/whatsapp/doc/") &&
+          Buffer.isBuffer(result?.body) &&
+          String(result?.headers?.["content-type"] || "").includes("application/pdf")
+        ) {
+          result = { ...result, body: injectWhatsappBadgeIntoQuotePdf(result.body) };
+        }
       } else {
-        result = url.pathname.startsWith("/api/direct-data/")
-          ? await handleDirectDataApi(reqCtx)
-          : url.pathname.startsWith("/api/attendance/receipts")
-            ? await handleAttendanceReceiptsApi(reqCtx)
-            : eventReportMatch
-              ? await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] })
-              : url.pathname.startsWith("/api/backup/")
-                ? await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx })
-                : url.pathname.startsWith("/api/paperless/")
-                  ? await handlePaperlessApi(reqCtx)
-                  : url.pathname.startsWith("/api/whatsapp/")
-                    ? await handleWhatsappApi(reqCtx)
-                    : await handler(reqCtx);
+        result = await handler(reqCtx);
       }
     } catch (err) {
       console.error("[server] unhandled error", url.pathname, err);
       result = { status: 500, body: { ok: false, error: "server", message: err?.message || "שגיאת שרת פנימית" } };
     }
 
-    if (req.method === "POST" && (result.status || 200) < 400 && url.pathname === "/api/users/permission-reset") {
-      invalidateDirectDataCallerCache();
+    if (
+      directDataMod?.invalidateDirectDataCallerCache &&
+      req.method === "POST" &&
+      (result.status || 200) < 400 &&
+      url.pathname === "/api/users/permission-reset"
+    ) {
+      directDataMod.invalidateDirectDataCallerCache();
     }
     if (req.method === "POST" && (result.status || 200) < 400 && url.pathname.startsWith("/api/whatsapp/send")) {
       broadcastLiveSync(["office"], "server-wa");
