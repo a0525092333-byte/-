@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Mail, Paperclip, Plus, UserCheck, Users, X } from "lucide-react";
+import { useSession } from "@/hooks/use-session";
 import { Dialog } from "@/components/ui/overlay";
 import { Button } from "@/components/ui/button";
 import { Field, Select, Textarea } from "@/components/ui/controls";
 import { Input } from "@/components/ui/input";
 import {
   EMAIL_REGEX,
-  OFFICIAL_OFFICE_EMAIL,
+  OFFICE_EMAIL,
   fetchQuoteCcEmails,
   fetchReplyAgents,
   parseEmailInput,
@@ -33,23 +34,18 @@ export function QuoteEmailDialog({
   quote: Quote | null;
   defaultEmail: string;
 }) {
+  const { profile } = useSession();
   const [to, setTo] = useState(defaultEmail);
-  const [officeEmail, setOfficeEmail] = useState(OFFICIAL_OFFICE_EMAIL);
   const [agents, setAgents] = useState<ReplyAgent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [ccItems, setCcItems] = useState<CcItem[]>([]);
-  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [loadingMeta, setLoadingMeta] = useState(false);
   const [extraCcInput, setExtraCcInput] = useState("");
   const [ccError, setCcError] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sentResult, setSentResult] = useState<{
-    to: string;
-    cc: string[];
-    replyTo: string[];
-    replyAgent: ReplyAgent | null;
-  } | null>(null);
+  const [sentResult, setSentResult] = useState<{ to: string; cc: string[]; replyTo: string[] } | null>(null);
   const defaultEmailRef = useRef(defaultEmail);
 
   useEffect(() => {
@@ -60,26 +56,38 @@ export function QuoteEmailDialog({
     if (!open) return;
     let cancelled = false;
     setTo(defaultEmailRef.current);
-    setSelectedAgentId("");
     setMessage("");
     setError(null);
     setCcError(null);
     setExtraCcInput("");
     setSentResult(null);
-    setLoadingSettings(true);
+    setSelectedAgentId("");
+    setLoadingMeta(true);
 
-    Promise.all([fetchQuoteCcEmails(), fetchReplyAgents()]).then(([savedCc, replyConfig]) => {
+    Promise.all([fetchQuoteCcEmails(), fetchReplyAgents()]).then(([savedCc, savedAgents]) => {
       if (cancelled) return;
-      setCcItems(savedCc.map((email) => ({ email, checked: true, permanent: true })));
-      setOfficeEmail(replyConfig.officeEmail || OFFICIAL_OFFICE_EMAIL);
-      setAgents(replyConfig.agents);
-      setLoadingSettings(false);
+      setCcItems(
+        savedCc
+          .filter((addr) => addr.toLowerCase() !== OFFICE_EMAIL)
+          .map((email) => ({ email, checked: true, permanent: true })),
+      );
+      setAgents(savedAgents);
+
+      const myEmail = profile?.email?.trim().toLowerCase() || "";
+      const matchingAgent = myEmail ? savedAgents.find((a) => a.email === myEmail) : undefined;
+      setSelectedAgentId(matchingAgent ? matchingAgent.id : "");
+      setLoadingMeta(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, profile?.email]);
+
+  const selectedAgent = useMemo(
+    () => agents.find((a) => a.id === selectedAgentId) ?? null,
+    [agents, selectedAgentId],
+  );
 
   function toggleCc(email: string) {
     setCcItems((prev) =>
@@ -103,6 +111,7 @@ export function QuoteEmailDialog({
     setCcItems((prev) => {
       const next = [...prev];
       for (const addr of parsed) {
+        if (addr === OFFICE_EMAIL) continue;
         const existingIdx = next.findIndex((item) => item.email === addr);
         if (existingIdx >= 0) {
           next[existingIdx] = { ...next[existingIdx], checked: true };
@@ -134,28 +143,32 @@ export function QuoteEmailDialog({
     }
 
     const selectedCc = uniqueEmails(
-      [...ccItems.filter((item) => item.checked).map((item) => item.email), ...pendingExtra],
+      [
+        OFFICE_EMAIL,
+        ...(selectedAgent ? [selectedAgent.email] : []),
+        ...ccItems.filter((item) => item.checked).map((item) => item.email),
+        ...pendingExtra,
+      ],
       email,
     );
 
     setBusy(true);
     setError(null);
     setCcError(null);
-    const result = await sendQuoteEmail(quote.id, email, message, selectedCc, selectedAgentId || null);
+    const result = await sendQuoteEmail(
+      quote.id,
+      email,
+      message,
+      selectedCc,
+      selectedAgent ? { name: selectedAgent.name, email: selectedAgent.email } : null,
+    );
     setBusy(false);
     if (!result.ok) {
       setError(result.message);
       return;
     }
-    setSentResult({
-      to: result.to,
-      cc: result.cc,
-      replyTo: result.replyTo,
-      replyAgent: result.replyAgent,
-    });
+    setSentResult({ to: result.to, cc: result.cc, replyTo: result.replyTo });
   }
-
-  const chosenAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
 
   return (
     <Dialog
@@ -189,8 +202,8 @@ export function QuoteEmailDialog({
             נשלחה אל <span dir="ltr" className="font-medium text-foreground">{sentResult.to}</span> עם קובץ PDF מצורף.
           </p>
           <p className="text-xs text-muted-foreground">
-            כתובות למענה מהלקוח (השב / השב לכולם):{" "}
-            <span dir="ltr" className="font-semibold text-foreground">{sentResult.replyTo.join(", ")}</span>
+            כתובות למענה (&quot;השב&quot; / &quot;השב לכולם&quot;):{" "}
+            <span dir="ltr" className="font-medium text-foreground">{sentResult.replyTo.join(", ")}</span>
           </p>
           {sentResult.cc.length > 0 ? (
             <p className="text-xs text-muted-foreground">
@@ -200,12 +213,12 @@ export function QuoteEmailDialog({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
-            <span className="inline-flex items-center gap-1.5 font-semibold">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-950">
               <Building2 className="size-3.5 text-indigo-700" />
-              נשלח ממייל המשרד הרשמי:
+              נשלח מכתובת המשרד הרשמית:
             </span>
-            <span dir="ltr" className="font-bold text-indigo-900">{officeEmail}</span>
+            <span dir="ltr" className="font-bold text-indigo-900">{OFFICE_EMAIL}</span>
           </div>
 
           <Field label="אימייל הלקוח *" htmlFor="quote-email-to" error={error ?? undefined}>
@@ -215,61 +228,171 @@ export function QuoteEmailDialog({
               dir="ltr"
               value={to}
               onChange={(e) => setTo(e.target.value)}
-              className="h-11 text-start"
+              className="h-10 text-start"
               placeholder="client@example.com"
             />
           </Field>
 
-          {/* בחירת סוכן למענה מתוך הרשימה הקבועה שנבנתה בפרופיל האישי */}
-          <div className="space-y-2 rounded-lg border border-emerald-200/90 bg-emerald-50/40 p-3">
-            <label htmlFor="quote-reply-agent" className="inline-flex items-center gap-1.5 text-xs font-bold text-foreground">
-              <UserCheck className="size-3.5 text-emerald-700" />
-              לאיזה סוכן הלקוח יגיב? (נוסף למענה המשרד בלחיצה על &quot;השב לכולם&quot;)
-            </label>
-            <Select
-              id="quote-reply-agent"
-              value={selectedAgentId}
-              onChange={(e) => setSelectedAgentId(e.target.value)}
-              className="h-10 bg-background text-xs font-medium"
-            >
-              <option value="">משרד בלבד — ללא סוכן נוסף ({officeEmail})</option>
-              {agents.map((ag) => (
-                <option key={ag.id} value={ag.id}>
-                  {ag.name} — {ag.email}
-                </option>
-              ))}
-            </Select>
-            {chosenAgent ? (
-              <p className="text-[11px] leading-relaxed text-emerald-900">
-                ✓ המייל של <strong>{chosenAgent.name}</strong> (<span dir="ltr">{chosenAgent.email}</span>) יצורף לעותק הגלוי ולכתובת המענה יחד עם <span dir="ltr">{officeEmail}</span>, כך שכל תשובה של הלקוח תגיע גם למשרד וגם לסוכן.
+          <Field
+            label="לאיזה סוכן יחזור מענה מהלקוח? (מתווסף למענה ולעותק גלוי עבור 'השב לכולם')"
+            htmlFor="quote-reply-agent"
+            hint="מייל המשרד תמיד מקבל את המענה; בחירת סוכן מצרפת גם אותו למענה ול-CC"
+          >
+            <div className="relative">
+              <Select
+                id="quote-reply-agent"
+                value={selectedAgentId}
+                onChange={(e) => setSelectedAgentId(e.target.value)}
+                disabled={loadingMeta}
+                className="h-10"
+              >
+                <option value="">משרד בלבד ({OFFICE_EMAIL} — ללא סוכן נוסף)</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name} — {agent.email}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            {selectedAgent ? (
+              <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                <UserCheck className="size-3.5" />
+                מענה מהלקוח יגיע גם ל-{OFFICE_EMAIL} וגם ל-{selectedAgent.name} ({selectedAgent.email})
               </p>
-            ) : agents.length === 0 && !loadingSettings ? (
-              <p className="text-[11px] text-muted-foreground">
-                ניתן להוסיף סוכני מכירות קבועים לבחירה בדף &quot;הפרופיל שלי&quot;.
+            ) : agents.length === 0 && !loadingMeta ? (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                ניתן להוסיף רשימת סוכנים קבועה במסך &quot;הפרופיל שלי&quot; בתפריט.
               </p>
             ) : null}
-          </div>
+          </Field>
 
           <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <Users className="size-3.5 text-muted-foreground" />
-                עותק גלוי נוסף (CC — נמענים קבועים וחד-פעמיים)
+                נמענים בעותק גלוי (CC — עבור &quot;השב לכולם&quot;)
               </span>
             </div>
 
-            {loadingSettings ? (
-              <p className="text-xs text-muted-foreground">טוען נמענים קבועים…</p>
-            ) : ccItems.length > 0 ? (
-              <div className="space-y-1.5">
-                {ccItems.map((item) => (
-                  <div
-                    key={item.email}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1.5 text-xs"
-                  >
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={item.checked}
-                        onChange={() => toggleCc(item.email)}
-                        className="size
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 rounded-md border border-indigo-200/80 bg-indigo-50/40 px-2.5 py-1.5 text-xs">
+                <span dir="ltr" className="truncate font-semibold text-indigo-950">{OFFICE_EMAIL}</span>
+                <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                  מייל משרד (תמיד)
+                </span>
+              </div>
+
+              {selectedAgent && selectedAgent.email !== OFFICE_EMAIL ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-xs">
+                  <span className="truncate font-semibold text-emerald-950">
+                    {selectedAgent.name} · <span dir="ltr">{selectedAgent.email}</span>
+                  </span>
+                  <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                    סוכן נבחר
+                  </span>
+                </div>
+              ) : null}
+
+              {loadingMeta ? (
+                <p className="text-xs text-muted-foreground">טוען נמענים קבועים…</p>
+              ) : (
+                ccItems
+                  .filter((item) => item.email !== selectedAgent?.email)
+                  .map((item) => (
+                    <div
+                      key={item.email}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1.5 text-xs"
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={item.checked}
+                          onChange={() => toggleCc(item.email)}
+                          className="size-4 cursor-pointer rounded border-border accent-primary"
+                        />
+                        <span
+                          dir="ltr"
+                          className={`truncate ${item.checked ? "font-medium text-foreground" : "text-muted-foreground line-through"}`}
+                        >
+                          {item.email}
+                        </span>
+                      </label>
+                      {item.permanent ? (
+                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                          קבוע
+                        </span>
+                      ) : (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] text-blue-700">
+                            חד-פעמי
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeOneTimeCc(item.email)}
+                            title="הסר כתובת חד-פעמית"
+                            className="rounded p-0.5 text-muted-foreground hover:text-red-600"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+              )}
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <Input
+                id="quote-email-extra-cc"
+                type="text"
+                inputMode="email"
+                dir="ltr"
+                value={extraCcInput}
+                onChange={(e) => {
+                  setExtraCcInput(e.target.value);
+                  if (ccError) setCcError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddOneTimeCc();
+                  }
+                }}
+                placeholder="הוסף כתובת חד-פעמית נוספת לעותק (CC)…"
+                className="h-9 flex-1 text-start text-xs"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleAddOneTimeCc}
+                disabled={!extraCcInput.trim()}
+              >
+                <Plus className="size-3.5" /> הוסף
+              </Button>
+            </div>
+
+            {ccError ? (
+              <p role="alert" className="text-xs font-medium text-red-600">
+                {ccError}
+              </p>
+            ) : null}
+          </div>
+
+          <Field label="הודעה ללקוח (אופציונלי)" htmlFor="quote-email-message">
+            <Textarea
+              id="quote-email-message"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="הודעה קצרה שתופיע בגוף המייל מעל הקובץ המצורף"
+            />
+          </Field>
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            <Paperclip className="size-4 shrink-0" />
+            <span>קובץ מצורף: הצעת-מחיר-{quote?.quote_number}.pdf (PDF)</span>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+// END OF FILE - src/components/quotes/quote-email-dialog.tsx
