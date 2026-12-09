@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, CalendarPlus, Copy, ExternalLink, FileText, Mail, Pencil, Printer } from "lucide-react";
+import { ArrowRight, CalendarPlus, Copy, ExternalLink, FileText, Mail, MessageCircle, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useCompanySettings, useEvents, useQuote, useQuoteImages, useQuoteItems, useQuoteSections, useQuotes } from "@/hooks/use-data";
@@ -24,6 +24,7 @@ import {
 } from "@/lib/quotes";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
+import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
 import { useQuoteTechnicalSpecs } from "@/components/specs/technical-specs";
 
 export const Route = createFileRoute("/_app/quotes/$id_/print")({ component: QuotePrintPage });
@@ -67,6 +68,7 @@ function QuotePrintPage() {
   const eventsQ = useEvents(canView);
   const [busy, setBusy] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
+  const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [paperlessOpen, setPaperlessOpen] = useState(false);
 
   const quote = quoteQ.data;
@@ -272,6 +274,16 @@ function QuotePrintPage() {
           <Button type="button" onClick={() => setEmailOpen(true)} disabled={!canEdit}>
             <Mail className="size-4" /> שלח הצעה ללקוח במייל
           </Button>
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100"
+              onClick={() => setWhatsappOpen(true)}
+            >
+              <MessageCircle className="size-4 text-emerald-600" /> שלח בוואטסאפ
+            </Button>
+          ) : null}
           {canEdit ? (
             <Button type="button" variant="outline" onClick={() => setPaperlessOpen(true)}>
               <FileText className="size-4" /> הפק מסמך ב-Paperless
@@ -487,6 +499,17 @@ function QuotePrintPage() {
         onOpenChange={setEmailOpen}
         quote={quote}
         defaultEmail={client?.email ?? ""}
+      />
+      <ClientDocumentWhatsappDialog
+        open={whatsappOpen}
+        onOpenChange={setWhatsappOpen}
+        quoteId={quote.id}
+        eventId={quote.event_id ?? null}
+        clientId={quote.client_id ?? null}
+        clientName={quote.client_name ?? null}
+        eventTitle={resolvedVenue || quote.subject || event?.title || null}
+        initialPhone={quote.event_contact_phone || client?.phone || null}
+        initialRecipientName={quote.event_contact_name || quote.client_name || null}
       />
       <PaperlessIssueDialog
         open={paperlessOpen}
