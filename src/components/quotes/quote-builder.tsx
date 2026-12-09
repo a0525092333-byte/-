@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, MessageCircle, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -36,6 +36,7 @@ import {
   useQuoteTechnicalSpecs,
   type PendingTechnicalSpec,
 } from "@/components/specs/technical-specs";
+import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
 type QuoteForm = {
@@ -152,6 +153,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [activeGrossEdit, setActiveGrossEdit] = useState<{ id: string; value: string } | null>(null);
   const [pendingSpecs, setPendingSpecs] = useState<PendingTechnicalSpec[]>([]);
   const [specsOpen, setSpecsOpen] = useState(false);
+  const [whatsappOpen, setWhatsappOpen] = useState(false);
   const specsSectionRef = useRef<HTMLDetailsElement>(null);
 
   const versionsQ = useQuoteVersions(savedId, !!savedId);
@@ -582,6 +584,17 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button asChild variant="outline" size="sm" className="h-9"><Link to="/quotes">חזרה להצעות</Link></Button>
+            {savedId ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100"
+                onClick={() => setWhatsappOpen(true)}
+              >
+                <MessageCircle className="size-4 text-emerald-600" /> שלח בוואטסאפ
+              </Button>
+            ) : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => navigate({ to: "/quotes/$id/print", params: { id: savedId } })}><Printer className="size-4" /> הדפסה / PDF</Button> : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> גרסאות</Button> : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> שכפול</Button> : null}
@@ -1088,6 +1101,20 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           if (sid) void applyCopy(sid);
         }}
       />
+
+      {savedId ? (
+        <ClientDocumentWhatsappDialog
+          open={whatsappOpen}
+          onOpenChange={setWhatsappOpen}
+          quoteId={savedId}
+          eventId={form.event_id || null}
+          clientId={form.client_id || null}
+          clientName={form.client_name || null}
+          eventTitle={form.venue || form.subject || null}
+          initialPhone={form.event_contact_phone || clients.find((c) => c.id === form.client_id)?.phone || null}
+          initialRecipientName={form.event_contact_name || form.client_name || null}
+        />
+      ) : null}
     </div>
   );
 }
