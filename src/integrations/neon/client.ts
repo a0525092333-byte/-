@@ -18,11 +18,15 @@ export async function dataApiToken(forceRefresh = false): Promise<string> {
 const enc = encodeURIComponent;
 export type Result<T> = { data: T | null; error: { message: string; code?: string } | null };
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type StructuredFilter = { col: string; op: string; val: unknown };
+type StructuredOrder = { col: string; ascending: boolean };
 
 class Query<T = any> implements PromiseLike<Result<T>> {
   private _filters: string[] = [];
+  private _structuredFilters: StructuredFilter[] = [];
   private _select = "*";
   private _orders: string[] = [];
+  private _structuredOrders: StructuredOrder[] = [];
   private _limit?: number;
   private _offset?: number;
   private _single = false;
@@ -35,6 +39,7 @@ class Query<T = any> implements PromiseLike<Result<T>> {
 
   private f(col: string, op: string, val: unknown) {
     this._filters.push(`${col}=${op}.${enc(String(val))}`);
+    this._structuredFilters.push({ col, op, val });
     return this;
   }
   eq(col: string, val: unknown) { return this.f(col, "eq", val); }
@@ -47,10 +52,12 @@ class Query<T = any> implements PromiseLike<Result<T>> {
   ilike(col: string, val: string) { return this.f(col, "ilike", val); }
   is(col: string, val: "null" | "true" | "false") {
     this._filters.push(`${col}=is.${val}`);
+    this._structuredFilters.push({ col, op: "is", val });
     return this;
   }
   in(col: string, vals: unknown[]) {
     this._filters.push(`${col}=in.(${vals.map((v) => enc(String(v))).join(",")})`);
+    this._structuredFilters.push({ col, op: "in", val: vals });
     return this;
   }
 
@@ -60,7 +67,9 @@ class Query<T = any> implements PromiseLike<Result<T>> {
     return this;
   }
   order(col: string, opts?: { ascending?: boolean }) {
-    this._orders.push(`${col}.${opts?.ascending === false ? "desc" : "asc"}`);
+    const asc = opts?.ascending !== false;
+    this._orders.push(`${col}.${asc ? "asc" : "desc"}`);
+    this._structuredOrders.push({ col, ascending: asc });
     return this;
   }
   limit(n: number) { this._limit = n; return this; }
@@ -91,6 +100,65 @@ class Query<T = any> implements PromiseLike<Result<T>> {
     return `${DATA_API_URL}/${this.table}${parts.length ? `?${parts.join("&")}` : ""}`;
   }
 
+  private async runDirectGet(signal: AbortSignal): Promise<{ handled: true; result: Result<T> } | { handled: false }> {
+    const payload = JSON.stringify({
+      table: this.table,
+      select: this._select,
+      filters: this._structuredFilters,
+      orders: this._structuredOrders,
+      limit: this._limit ?? null,
+      offset: this._offset ?? null,
+      single: this._single,
+    });
+
+    let res = await fetch("/api/direct-data/query", {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: payload,
+      signal,
+    });
+
+    if (res.status === 401 && isUserSignedIn()) {
+      const token = await getAccessToken(false).catch(() => null);
+      if (token) {
+        res = await fetch("/api/direct-data/query", {
+          method: "POST",
+          credentials: "include",
+          cache: "no-store",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: payload,
+          signal,
+        });
+      }
+    }
+
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : null;
+
+    if (res.status === 404 && json?.fallback === true) {
+      return { handled: false };
+    }
+    if (!res.ok || !json?.ok) {
+      return {
+        handled: true,
+        result: {
+          data: null,
+          error: { message: json?.message || res.statusText || "שגיאה בטעינת נתונים", code: json?.code },
+        },
+      };
+    }
+    return {
+      handled: true,
+      result: { data: (json.data as T) ?? null, error: null },
+    };
+  }
+
   private async runOnce(signal: AbortSignal): Promise<{ res: Response; text: string; usedToken: string }> {
     const token = await dataApiToken(false);
     const headers: Record<string, string> = {
@@ -110,7 +178,6 @@ class Query<T = any> implements PromiseLike<Result<T>> {
   }
 
   private async exec(): Promise<Result<T>> {
-    if (!configured) return { data: null, error: { message: "Backend not configured yet (preview)." } };
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 30_000);
     if (this._signal) {
@@ -118,9 +185,16 @@ class Query<T = any> implements PromiseLike<Result<T>> {
       else this._signal.addEventListener("abort", () => ctrl.abort(), { once: true });
     }
     try {
-      let { res, text, usedToken } = await this.runOnce(ctrl.signal);
+      if (this._method === "GET") {
+        const direct = await this.runDirectGet(ctrl.signal);
+        if (direct.handled) return direct.result;
+      }
+
+      if (!configured) return { data: null, error: { message: "Backend not configured yet (preview)." } };
+
+      let { res, text } = await this.runOnce(ctrl.signal);
       if (res.status === 401 && isUserSignedIn()) {
-        invalidateAccessToken(usedToken);
+        invalidateAccessToken();
         ({ res, text } = await this.runOnce(ctrl.signal));
       }
       const json = text ? JSON.parse(text) : null;
@@ -153,14 +227,61 @@ class Query<T = any> implements PromiseLike<Result<T>> {
   }
 }
 
+const DIRECT_RPCS = new Set([
+  "is_super_admin",
+  "is_admin",
+  "is_approved",
+  "has_permission",
+  "claim_invite",
+  "event_crew_sheet",
+]);
+
 export async function rpc<T = unknown>(
   fn: string,
   args?: Record<string, unknown>,
 ): Promise<Result<T>> {
-  if (!configured) return { data: null, error: { message: "המערכת עדיין לא מחוברת לנתונים. נסה שוב מאוחר יותר." } };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 30_000);
   try {
+    if (DIRECT_RPCS.has(fn)) {
+      const payload = JSON.stringify({ fn, args: args ?? {} });
+      let directRes = await fetch("/api/direct-data/rpc", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: payload,
+        signal: ctrl.signal,
+      });
+      if (directRes.status === 401 && isUserSignedIn()) {
+        const token = await getAccessToken(false).catch(() => null);
+        if (token) {
+          directRes = await fetch("/api/direct-data/rpc", {
+            method: "POST",
+            credentials: "include",
+            cache: "no-store",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              authorization: `Bearer ${token}`,
+            },
+            body: payload,
+            signal: ctrl.signal,
+          });
+        }
+      }
+      const directText = await directRes.text();
+      const directJson = directText ? JSON.parse(directText) : null;
+      if (!(directRes.status === 404 && directJson?.fallback === true)) {
+        if (!directRes.ok || !directJson?.ok) {
+          return { data: null, error: { message: directJson?.message || directRes.statusText } };
+        }
+        return { data: (directJson.data as T) ?? null, error: null };
+      }
+    }
+
+    if (!configured) return { data: null, error: { message: "המערכת עדיין לא מחוברת לנתונים. נסה שוב מאוחר יותר." } };
+
     let token = await dataApiToken(false);
     let res = await fetch(`${DATA_API_URL}/rpc/${fn}`, {
       method: "POST",
@@ -173,7 +294,7 @@ export async function rpc<T = unknown>(
       signal: ctrl.signal,
     });
     if (res.status === 401 && isUserSignedIn()) {
-      invalidateAccessToken(token);
+      invalidateAccessToken();
       token = await dataApiToken(false);
       res = await fetch(`${DATA_API_URL}/rpc/${fn}`, {
         method: "POST",
