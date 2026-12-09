@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { Archive, LogOut, Mail, Phone, ShieldCheck, UserRound } from "lucide-react";
+import { Archive, LogOut, Mail, Phone, Plus, ShieldCheck, Trash2, UserCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { signOut } from "@/integrations/neon/auth";
@@ -12,16 +12,33 @@ import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/controls";
 import { CompanyQuoteSettings } from "@/components/quotes/company-settings";
 import { AuditViewer } from "@/components/settings/audit-viewer";
+import {
+  EMAIL_REGEX,
+  OFFICE_EMAIL,
+  OFFICE_PHONE,
+  fetchReplyAgents,
+  saveReplyAgents,
+  type ReplyAgent,
+} from "@/lib/quote-email";
 
 export const Route = createFileRoute("/_app/settings")({ component: SettingsPage });
 
 function SettingsPage() {
-  const { user, profile, perms, isSuperAdmin, effectiveRole, can, refetchProfile } = useSession();
+  const { profile, perms, isAdmin, isSuperAdmin, effectiveRole, can, refetchProfile } = useSession();
   const navigate = useNavigate();
+  const canManageAgents = isSuperAdmin || isAdmin;
+
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [agents, setAgents] = useState<ReplyAgent[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsSaving, setAgentsSaving] = useState(false);
+  const [newAgentName, setNewAgentName] = useState("");
+  const [newAgentEmail, setNewAgentEmail] = useState("");
+  const [agentError, setAgentError] = useState<string | null>(null);
 
   useEffect(() => {
     if (profile) {
@@ -29,6 +46,19 @@ function SettingsPage() {
       setPhone(profile.phone ?? "");
     }
   }, [profile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAgentsLoading(true);
+    fetchReplyAgents().then((list) => {
+      if (cancelled) return;
+      setAgents(list);
+      setAgentsLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -52,16 +82,64 @@ function SettingsPage() {
     refetchProfile();
   }
 
+  async function persistAgents(nextList: ReplyAgent[], successToast: string) {
+    setAgentsSaving(true);
+    setAgentError(null);
+    const res = await saveReplyAgents(nextList);
+    setAgentsSaving(false);
+    if (!res.ok) {
+      setAgentError(res.message);
+      toast.error(res.message);
+      return false;
+    }
+    setAgents(res.agents);
+    toast.success(successToast);
+    return true;
+  }
+
+  async function handleAddAgent(e: React.FormEvent) {
+    e.preventDefault();
+    setAgentError(null);
+    const name = newAgentName.trim();
+    const email = newAgentEmail.trim().toLowerCase();
+    if (!name) {
+      setAgentError("נא להזין את שם הסוכן / הנציג.");
+      return;
+    }
+    if (!EMAIL_REGEX.test(email)) {
+      setAgentError("נא להזין כתובת אימייל תקינה לסוכן.");
+      return;
+    }
+    if (agents.some((a) => a.email.toLowerCase() === email)) {
+      setAgentError("כתובת האימייל הזו כבר קיימת ברשימת הסוכנים.");
+      return;
+    }
+    const nextList: ReplyAgent[] = [
+      ...agents,
+      { id: crypto.randomUUID(), name, email },
+    ];
+    const ok = await persistAgents(nextList, `${name} נוסף לרשימת הסוכנים למענה`);
+    if (ok) {
+      setNewAgentName("");
+      setNewAgentEmail("");
+    }
+  }
+
+  async function handleRemoveAgent(target: ReplyAgent) {
+    const nextList = agents.filter((a) => a.id !== target.id);
+    await persistAgents(nextList, `${target.name} הוסר מרשימת הסוכנים`);
+  }
+
   async function logout() {
     await signOut();
-      navigate({ to: "/login", search: { invite: undefined } });
+    navigate({ to: "/login", search: { invite: undefined } });
   }
 
   if (!profile) return null;
 
   return (
     <div>
-      <PageHeader title="הפרופיל שלי" description="פרטים אישיים וההרשאות שלך במערכת" />
+      <PageHeader title="הפרופיל שלי" description="פרטים אישיים, רשימת סוכנים למענה במייל וההרשאות שלך במערכת" />
 
       <div className="grid gap-5 lg:grid-cols-3">
         <div className="space-y-5 lg:col-span-2">
@@ -86,7 +164,7 @@ function SettingsPage() {
                   <Input id="settings-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="050-0000000" dir="ltr" className="h-11 ps-9 text-start" />
                 </div>
               </Field>
-              <Field label="כתובת אימייל" htmlFor="settings-email" hint="לא ניתן לשנות את כתובת האימייל">
+              <Field label="כתובת אימייל להתחברות" htmlFor="settings-email" hint="כתובת זו משמשת להתחברות בלבד — המיילים ללקוחות יוצאים תמיד ממייל המשרד">
                 <div className="relative">
                   <Mail className="pointer-events-none absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input id="settings-email" value={profile.email} readOnly dir="ltr" className="h-11 bg-muted ps-9 text-start" />
@@ -97,6 +175,94 @@ function SettingsPage() {
                 <Button type="submit" disabled={busy}>{busy ? "שומר…" : "שמירת שינויים"}</Button>
               </div>
             </form>
+          </SectionCard>
+
+          <SectionCard
+            title="רשימת סוכנים קבועה למענה מלקוחות במייל"
+            description={`כל המיילים מהמערכת יוצאים ממייל המשרד (${OFFICE_EMAIL}). בעת שליחת הצעת מחיר או חשבון עסקה ניתן לבחור סוכן מרשימה זו כך שבלחיצה על "השב" או "השב לכולם" המענה יגיע גם למשרד וגם לסוכן שנבחר.`}
+          >
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-indigo-950">מייל וטלפון רשמיים של המשרד בכל המסמכים:</span>
+                <span dir="ltr" className="font-bold text-indigo-900">
+                  {OFFICE_EMAIL} · {OFFICE_PHONE}
+                </span>
+              </div>
+
+              {agentsLoading ? (
+                <p className="text-xs text-muted-foreground">טוען רשימת סוכנים…</p>
+              ) : agents.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                  עדיין לא הוגדרו סוכנים ברשימה. כאשר הרשימה ריקה, כל מענה מלקוח חוזר למייל המשרד ({OFFICE_EMAIL}) בלבד.
+                </p>
+              ) : (
+                <ul className="divide-y divide-border/70 rounded-xl border border-border bg-background">
+                  {agents.map((agent) => (
+                    <li key={agent.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <UserCheck className="size-4 shrink-0 text-emerald-600" />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">{agent.name}</p>
+                          <p dir="ltr" className="truncate text-start text-xs text-muted-foreground">{agent.email}</p>
+                        </div>
+                      </div>
+                      {canManageAgents ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={agentsSaving}
+                          onClick={() => void handleRemoveAgent(agent)}
+                          className="text-red-700 hover:bg-red-50 hover:text-red-800"
+                        >
+                          <Trash2 className="size-3.5" /> הסר
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {canManageAgents ? (
+                <form onSubmit={handleAddAgent} className="space-y-3 rounded-xl border border-border bg-muted/25 p-3.5">
+                  <p className="text-xs font-bold text-foreground">הוספת סוכן / נציג לרשימת הבחירה</p>
+                  <div className="grid gap-2.5 sm:grid-cols-12">
+                    <div className="sm:col-span-4">
+                      <Input
+                        value={newAgentName}
+                        onChange={(e) => setNewAgentName(e.target.value)}
+                        placeholder="שם הסוכן (לדוגמה: שמואל)"
+                        className="h-10 bg-background text-sm"
+                        aria-label="שם הסוכן"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <Input
+                        type="email"
+                        dir="ltr"
+                        value={newAgentEmail}
+                        onChange={(e) => setNewAgentEmail(e.target.value)}
+                        placeholder="agent@example.com"
+                        className="h-10 bg-background text-start text-sm"
+                        aria-label="אימייל הסוכן"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Button type="submit" disabled={agentsSaving} className="h-10 w-full">
+                        <Plus className="size-4" /> {agentsSaving ? "שומר…" : "הוסף סוכן"}
+                      </Button>
+                    </div>
+                  </div>
+                  {agentError ? (
+                    <p role="alert" className="text-xs font-medium text-red-600">{agentError}</p>
+                  ) : null}
+                </form>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  עריכת רשימת הסוכנים הקבועה מתבצעת על ידי מנהל המערכת בלבד.
+                </p>
+              )}
+            </div>
           </SectionCard>
 
           <SectionCard title="ההרשאות שלי" description="מה המנהל אישר לך לגשת אליו">
@@ -180,3 +346,4 @@ function SettingsPage() {
     </div>
   );
 }
+// END OF FILE - src/routes/_app.settings.tsx
