@@ -1,15 +1,16 @@
 import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useAuth } from "./use-auth";
 import { db } from "@/integrations/neon/client";
 import type { Module, Profile, UserPermission } from "@/lib/types";
 import { can as canFn, isSuperAdmin as isSuperAdminEmail } from "@/lib/permissions";
 
+const SESSION_STALE_MS = 5 * 60_000;
+
 export function useSession() {
   const { user, loading: authLoading } = useAuth();
+  const isOwnerByEmail = isSuperAdminEmail(user?.email);
 
-  // Claiming runs before profile loading so a newly registered invitee receives
-  // the invited role instead of being offered the generic profile wizard.
   const inviteClaimQuery = useQuery({
     queryKey: ["claim_invite", user?.id],
     enabled: !!user?.id,
@@ -18,12 +19,15 @@ export function useSession() {
       return data === true;
     },
     staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnWindowFocus: false,
     retry: 0,
   });
 
   const profileQuery = useQuery({
     queryKey: ["profile", user?.id],
     enabled: !!user?.id && !inviteClaimQuery.isLoading,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<Profile[]>("profiles")
@@ -32,12 +36,15 @@ export function useSession() {
       if (error) throw new Error(error.message);
       return (data ?? [])[0] ?? null;
     },
-    staleTime: 20_000,
+    staleTime: SESSION_STALE_MS,
+    gcTime: 60 * 60_000,
+    retry: 2,
   });
 
   const permsQuery = useQuery({
     queryKey: ["permissions", user?.id],
     enabled: !!user?.id,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db
         .from<UserPermission[]>("user_permissions")
@@ -46,51 +53,51 @@ export function useSession() {
       if (error) throw new Error(error.message);
       return data ?? [];
     },
-    staleTime: 20_000,
+    staleTime: SESSION_STALE_MS,
+    gcTime: 60 * 60_000,
+    retry: 2,
   });
 
-  // The authoritative admin flag is the DB function auth.is_admin(), which reads
-  // the Neon Auth role. profiles.role is only a fallback (it may lag behind the
-  // platform grant). A failed call must never block the app or log the user out.
   const adminQuery = useQuery({
     queryKey: ["is_admin", user?.id],
-    enabled: !!user?.id,
+    enabled: !!user?.id && !isOwnerByEmail,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.rpc<boolean>("is_admin");
-      if (error) return false;
+      if (error) throw new Error(error.message);
       return data === true;
     },
-    staleTime: 20_000,
-    retry: 0,
+    staleTime: SESSION_STALE_MS,
+    gcTime: 60 * 60_000,
+    retry: 2,
   });
 
   const superAdminQuery = useQuery({
     queryKey: ["is_super_admin", user?.id],
-    enabled: !!user?.id,
+    enabled: !!user?.id && !isOwnerByEmail,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const { data, error } = await db.rpc<boolean>("is_super_admin");
-      if (error) return false;
+      if (error) throw new Error(error.message);
       return data === true;
     },
-    staleTime: 20_000,
-    retry: 0,
+    staleTime: SESSION_STALE_MS,
+    gcTime: 60 * 60_000,
+    retry: 2,
   });
 
   const profile = profileQuery.data ?? null;
+  const isSuperAdmin = isOwnerByEmail || superAdminQuery.data === true;
   const isAdmin =
+    isSuperAdmin ||
     adminQuery.data === true ||
     (profile?.role === "admin" && profile?.is_active !== false) ||
     user?.role === "admin";
-  const isSuperAdmin = superAdminQuery.data === true || isSuperAdminEmail(user?.email);
   const effectiveRole = isAdmin ? "admin" : profile?.role ?? "sales";
   const perms = permsQuery.data ?? [];
 
-  // Self-heal: the Neon Auth role is authoritative. If the auth role is admin but
-  // the profile row still says sales, update the caller's own profile. The existing
-  // self-update policy allows this, and the protect trigger permits it because
-  // is_admin() is true for this user. Never blocks the app or logs the user out.
   useEffect(() => {
-    if (adminQuery.data !== true) return;
+    if (adminQuery.data !== true && !isOwnerByEmail) return;
     if (!profile || profile.role === "admin") return;
     let cancelled = false;
     db.from("profiles")
@@ -102,12 +109,15 @@ export function useSession() {
     return () => {
       cancelled = true;
     };
-  }, [adminQuery.data, profile?.id, profile?.role]);
+  }, [adminQuery.data, isOwnerByEmail, profile?.id, profile?.role]);
 
   const can = (module: Module, action: "view" | "edit" = "view") =>
     canFn(perms, isSuperAdmin, module, action);
   const canView = (module: Module) => canFn(perms, isSuperAdmin, module, "view");
   const canEdit = (module: Module) => canFn(perms, isSuperAdmin, module, "edit");
+
+  const adminLoading = !isOwnerByEmail && !profile && adminQuery.isLoading && !adminQuery.isError;
+  const superAdminLoading = !isOwnerByEmail && !profile && superAdminQuery.isLoading && !superAdminQuery.isError;
 
   return {
     user,
@@ -117,8 +127,8 @@ export function useSession() {
     profileError: profileQuery.error as Error | null,
     perms,
     permsLoading: permsQuery.isLoading,
-    adminLoading: adminQuery.isLoading,
-    superAdminLoading: superAdminQuery.isLoading,
+    adminLoading,
+    superAdminLoading,
     isAdmin,
     isSuperAdmin,
     effectiveRole,
@@ -129,3 +139,4 @@ export function useSession() {
     refetchPerms: permsQuery.refetch,
   };
 }
+// END OF FILE - src/hooks/use-session.ts
