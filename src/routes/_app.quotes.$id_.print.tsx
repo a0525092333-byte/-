@@ -22,12 +22,30 @@ import {
   splitLines,
   weekdayLetter,
 } from "@/lib/quotes";
+import { OFFICE_EMAIL, OFFICE_PHONE, OFFICE_WHATSAPP_URL } from "@/lib/quote-email";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
 import { useQuoteTechnicalSpecs } from "@/components/specs/technical-specs";
 
 export const Route = createFileRoute("/_app/quotes/$id_/print")({ component: QuotePrintPage });
+
+function OfficialWhatsappBadge() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-label="WhatsApp"
+      className="inline-block size-3.5 shrink-0 align-[-2px]"
+      style={{ printColorAdjust: "exact", WebkitPrintColorAdjust: "exact" }}
+    >
+      <circle cx="12" cy="12" r="11" fill="#25D366" />
+      <path
+        fill="#FFFFFF"
+        d="M17.47 14.38c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.03-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.21 3.07c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.69.25-1.29.17-1.41-.07-.13-.27-.2-.57-.35Z"
+      />
+    </svg>
+  );
+}
 
 function buildQuoteFileTitle(
   clientName?: string | null,
@@ -331,8 +349,23 @@ function QuotePrintPage() {
               <h1 className="text-xl font-bold">{settings?.company_name || "נס מולטימדיה"}</h1>
               <div className="mt-1 space-y-0.5 text-xs text-gray-700">
                 {settings?.tax_id ? <p>ח.פ/ע.מ: {settings.tax_id}</p> : null}
-                {settings?.phone ? <p dir="ltr">{settings.phone}</p> : null}
-                {settings?.email ? <p dir="ltr">{settings.email}</p> : null}
+                <p className="flex items-center gap-1.5">
+                  <span>טלפון:</span>
+                  <a
+                    href={OFFICE_WHATSAPP_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-gray-800 no-underline hover:underline"
+                    title="טלפון ווואטסאפ המשרד"
+                  >
+                    <span dir="ltr">{OFFICE_PHONE}</span>
+                    <OfficialWhatsappBadge />
+                  </a>
+                </p>
+                <p>
+                  <span>אימייל: </span>
+                  <span dir="ltr" className="font-medium text-gray-800">{OFFICE_EMAIL}</span>
+                </p>
               </div>
             </div>
             <div className="text-start sm:text-end">
