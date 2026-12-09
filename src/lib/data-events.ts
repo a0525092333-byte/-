@@ -13,6 +13,20 @@ export type DataScope =
   | "users"
   | "all";
 
+const DATA_ONLY_SCOPES: DataScope[] = [
+  "events",
+  "office",
+  "crew",
+  "clients",
+  "quotes",
+  "equipment",
+  "attendance",
+  "finance",
+  "meetings",
+  "documents",
+  "catalog",
+];
+
 const CHANNEL = "nes-data";
 const DATA_EVENT = "nes:data-changed";
 const EDITING_EVENT = "nes:editing-changed";
@@ -28,14 +42,26 @@ let liveConnected = false;
 let lastSeenSeq = 0;
 let sseStarted = false;
 let notifyTimer: ReturnType<typeof setTimeout> | null = null;
+let localEmitTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingLocalScopes = new Set<DataScope>();
 const pendingRemoteScopes = new Set<DataScope>();
 
-function emitLocalOnly(scopes: DataScope[]) {
-  try {
-    window.dispatchEvent(new CustomEvent(DATA_EVENT, { detail: { scopes } }));
-  } catch {
-    /* window unavailable */
-  }
+function emitLocalDebounced(scopes: DataScope[]) {
+  if (typeof window === "undefined") return;
+  const normalized = scopes.includes("all") ? DATA_ONLY_SCOPES : scopes;
+  for (const s of normalized) pendingLocalScopes.add(s);
+  if (localEmitTimer) return;
+  localEmitTimer = setTimeout(() => {
+    localEmitTimer = null;
+    const batch = Array.from(pendingLocalScopes);
+    pendingLocalScopes.clear();
+    if (!batch.length) return;
+    try {
+      window.dispatchEvent(new CustomEvent(DATA_EVENT, { detail: { scopes: batch } }));
+    } catch {
+      /* window unavailable */
+    }
+  }, 180);
 }
 
 function setLiveConnected(next: boolean) {
@@ -82,7 +108,7 @@ function scheduleRemoteBroadcast(scopes: DataScope[]) {
       credentials: "include",
       body: JSON.stringify({ scopes: batch, senderId: TAB_ID }),
     }).catch(() => {});
-  }, 120);
+  }, 150);
 }
 
 function ensureServerLiveStream() {
@@ -104,10 +130,11 @@ function ensureServerLiveStream() {
           const data = JSON.parse(ev.data || "{}");
           if (typeof data.seq === "number") {
             if (data.type === "hello") {
-              if (lastSeenSeq === 0) lastSeenSeq = data.seq;
-              else if (data.seq > lastSeenSeq) {
+              if (lastSeenSeq === 0) {
                 lastSeenSeq = data.seq;
-                emitLocalOnly(["all"]);
+              } else if (data.seq !== lastSeenSeq) {
+                lastSeenSeq = data.seq;
+                emitLocalDebounced(DATA_ONLY_SCOPES);
               }
               return;
             }
@@ -116,8 +143,8 @@ function ensureServerLiveStream() {
           }
           if (data.senderId && data.senderId === TAB_ID) return;
           const scopes: DataScope[] =
-            Array.isArray(data.scopes) && data.scopes.length ? data.scopes : ["all"];
-          emitLocalOnly(scopes);
+            Array.isArray(data.scopes) && data.scopes.length ? data.scopes : DATA_ONLY_SCOPES;
+          emitLocalDebounced(scopes);
         } catch {
           /* ignore malformed frame */
         }
@@ -134,7 +161,7 @@ function ensureServerLiveStream() {
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
-          }, 4000);
+          }, 5000);
         }
       };
     } catch {
@@ -145,6 +172,7 @@ function ensureServerLiveStream() {
   connect();
 
   setInterval(async () => {
+    if (liveConnected) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     try {
       const res = await fetch("/api/live-sync/state", { cache: "no-store", credentials: "include" });
@@ -156,19 +184,19 @@ function ensureServerLiveStream() {
         } else if (data.seq > lastSeenSeq) {
           lastSeenSeq = data.seq;
           if (data.senderId !== TAB_ID) {
-            emitLocalOnly(Array.isArray(data.scopes) && data.scopes.length ? data.scopes : ["all"]);
+            emitLocalDebounced(Array.isArray(data.scopes) && data.scopes.length ? data.scopes : DATA_ONLY_SCOPES);
           }
         }
       }
     } catch {
       /* ignore */
     }
-  }, 25_000);
+  }, 45_000);
 }
 
 export function notifyDataChanged(scope: DataScope | DataScope[] = "all") {
   const scopes = Array.isArray(scope) ? scope : [scope];
-  emitLocalOnly(scopes);
+  emitLocalDebounced(scopes);
   try {
     const channel = new BroadcastChannel(CHANNEL);
     channel.postMessage({ scopes, senderId: TAB_ID });
@@ -183,7 +211,7 @@ export function subscribeDataChanged(handler: (scopes: DataScope[]) => void): ()
   ensureServerLiveStream();
   const onLocal = (event: Event) => {
     const detail = (event as CustomEvent<{ scopes?: DataScope[] }>).detail;
-    handler(detail?.scopes?.length ? detail.scopes : ["all"]);
+    handler(detail?.scopes?.length ? detail.scopes : DATA_ONLY_SCOPES);
   };
   window.addEventListener(DATA_EVENT, onLocal);
   let channel: BroadcastChannel | null = null;
@@ -191,7 +219,7 @@ export function subscribeDataChanged(handler: (scopes: DataScope[]) => void): ()
     channel = new BroadcastChannel(CHANNEL);
     channel.onmessage = (event: MessageEvent<{ scopes?: DataScope[]; senderId?: string }>) => {
       if (event.data?.senderId === TAB_ID) return;
-      handler(event.data?.scopes?.length ? event.data.scopes : ["all"]);
+      handler(event.data?.scopes?.length ? event.data.scopes : DATA_ONLY_SCOPES);
     };
   } catch {
     channel = null;
