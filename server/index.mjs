@@ -9,6 +9,7 @@ import { handleEventReportApi } from "./event-report.mjs";
 import { handleBackupApi } from "./backup.mjs";
 import { handlePaperlessApi } from "./paperless.mjs";
 import { handleAttendanceReceiptsApi } from "./attendance-receipts.mjs";
+import { handleDirectDataApi, invalidateDirectDataCallerCache } from "./direct-data.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -154,6 +155,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/live-sync/notify") {
       let body = {};
       try { body = json() || {}; } catch { body = {}; }
+      if (Array.isArray(body.scopes) && (body.scopes.includes("users") || body.scopes.includes("crew") || body.scopes.includes("all"))) {
+        invalidateDirectDataCallerCache();
+      }
       broadcastLiveSync(body.scopes, body.senderId);
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true, seq: liveSyncSeq }));
@@ -169,28 +173,34 @@ const server = http.createServer(async (req, res) => {
       json,
       env: process.env,
       db,
+      pool,
     };
 
     const eventReportMatch = req.method === "GET" ? url.pathname.match(/^\/api\/events\/([^/]+)\/report$/) : null;
 
     let result;
     try {
-      result = url.pathname.startsWith("/api/attendance/receipts")
-        ? await handleAttendanceReceiptsApi(reqCtx)
-        : eventReportMatch
-          ? await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] })
-          : url.pathname.startsWith("/api/backup/")
-            ? await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx })
-            : url.pathname.startsWith("/api/paperless/")
-              ? await handlePaperlessApi(reqCtx)
-              : url.pathname.startsWith("/api/whatsapp/")
-                ? await handleWhatsappApi(reqCtx)
-                : await handler(reqCtx);
+      result = url.pathname.startsWith("/api/direct-data/")
+        ? await handleDirectDataApi(reqCtx)
+        : url.pathname.startsWith("/api/attendance/receipts")
+          ? await handleAttendanceReceiptsApi(reqCtx)
+          : eventReportMatch
+            ? await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] })
+            : url.pathname.startsWith("/api/backup/")
+              ? await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx })
+              : url.pathname.startsWith("/api/paperless/")
+                ? await handlePaperlessApi(reqCtx)
+                : url.pathname.startsWith("/api/whatsapp/")
+                  ? await handleWhatsappApi(reqCtx)
+                  : await handler(reqCtx);
     } catch (err) {
       console.error("[server] unhandled error", url.pathname, err);
       result = { status: 500, body: { ok: false, error: "server", message: err?.message || "שגיאת שרת פנימית" } };
     }
 
+    if (req.method === "POST" && (result.status || 200) < 400 && url.pathname === "/api/users/permission-reset") {
+      invalidateDirectDataCallerCache();
+    }
     if (req.method === "POST" && (result.status || 200) < 400 && url.pathname.startsWith("/api/whatsapp/send")) {
       broadcastLiveSync(["office"], "server-wa");
     }
