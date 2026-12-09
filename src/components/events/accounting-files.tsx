@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { MessageCircle } from "lucide-react";
 import { ImageUpload } from "@/components/image-upload";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +10,10 @@ import { SectionCard } from "@/components/shared";
 import { accountingCopy as common, accountingFilesCopy as copy } from "@/content/event-accounting";
 import { accountingRequest, type AccountingFile } from "@/hooks/use-event-accounting";
 import { dateShort, num } from "@/lib/format";
+import {
+  ClientDocumentWhatsappDialog,
+  type SendableClientDocument,
+} from "@/components/whatsapp/client-document-whatsapp-dialog";
 
 type Review = { doc_type: string; doc_number: string; document_date: string; supplier: string; customer: string; amount: string; vat: string; notes: string };
 type Duplicate = { kind: "upload"; file: File } | { kind: "reference"; file: AccountingFile; values: Review };
@@ -40,7 +45,33 @@ export function AccountingFiles({ eventId, files, canEdit, scanAvailable }: { ev
   const [rescanTarget, setRescanTarget] = useState<AccountingFile | null>(null);
   const [preview, setPreview] = useState<{ url: string; mime: string; name: string; bytes: Uint8Array } | null>(null);
   const [opening, setOpening] = useState(false);
+  const [waOpen, setWaOpen] = useState(false);
+  const [waPreloadedDoc, setWaPreloadedDoc] = useState<SendableClientDocument | null>(null);
+  const [waCustomerName, setWaCustomerName] = useState<string | null>(null);
+
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
+
+  function openWhatsappForEvent() {
+    setWaPreloadedDoc(null);
+    setWaCustomerName(null);
+    setWaOpen(true);
+  }
+
+  function openWhatsappForFile(file: AccountingFile) {
+    const docLabel = (file.doc_type && common.docTypes[file.doc_type]) || "מסמך הנה״ח";
+    setWaPreloadedDoc({
+      key: `acc:${file.id}`,
+      sourceType: "accounting_file",
+      sourceId: String(file.id),
+      docKindLabel: docLabel,
+      title: file.doc_number ? `${docLabel} מס׳ ${file.doc_number}` : `${docLabel} — ${file.file_name}`,
+      subtitle: [file.file_name, file.amount != null ? `${num(Number(file.amount))} ₪` : null].filter(Boolean).join(" · "),
+      fileName: file.file_name,
+      externalUrl: null,
+    });
+    setWaCustomerName(file.customer?.trim() || null);
+    setWaOpen(true);
+  }
 
   function refresh() { return queryClient.invalidateQueries({ queryKey: ["event-accounting"] }); }
   function startReview(file: AccountingFile) {
@@ -140,78 +171,112 @@ export function AccountingFiles({ eventId, files, canEdit, scanAvailable }: { ev
     return { ...data, bytes: Uint8Array.from(atob(data.data), (character) => character.charCodeAt(0)) };
   }
 
-  return <SectionCard title={copy.title} description={copy.description}>
-    <p className="mb-3 text-xs leading-relaxed text-muted-foreground">{copy.formats}</p>
-    {!scanAvailable ? <p role="status" className="mb-3 text-sm text-amber-900">{copy.scanUnavailable}</p> : null}
-    {canEdit ? <div className="mb-4 flex flex-wrap gap-2" aria-busy={busy}>
-      <ImageUpload key={`upload-${files.length}`} preview={false} disabled={busy} accept="application/pdf,image/jpeg,image/png,image/webp" label={copy.upload} busyLabel={copy.uploading} onChange={() => {}} uploadFile={pick} />
-      <ImageUpload key={`camera-${files.length}`} preview={false} disabled={busy} accept="image/jpeg,image/png,image/webp" capture="environment" label={copy.camera} busyLabel={copy.uploading} onChange={() => {}} uploadFile={pick} />
-      {scan.isPending ? <p role="status" className="self-center text-sm">{copy.scanning}</p> : null}
-    </div> : null}
-    {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error}</p> : null}
-    <div className="space-y-3">
-      {(files ?? []).map((file) => <article key={file.id} className="min-w-0 space-y-2 rounded-lg border border-border p-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <p className="min-w-0 break-all text-sm font-semibold">{file.file_name}</p>
-          <span className="text-xs text-muted-foreground">{file.confirmed_at ? copy.filed : copy.statuses[file.scan_status] ?? copy.statuses.pending}</span>
-        </div>
-        <p className="text-xs text-muted-foreground">{dateShort(file.uploaded_at)} · {file.mime} · {Math.ceil((file.size_bytes ?? 0) / 1024)} KB</p>
-        {file.confirmed_at ? <div className="space-y-1 text-sm">
-          <p className="break-words">{common.docTypes[file.doc_type] ?? common.docTypes.other}{file.doc_number ? <> - <bdi dir="ltr">{file.doc_number}</bdi></> : null}</p>
-          {file.document_date ? <p>{dateShort(file.document_date)}</p> : null}
-          {file.supplier ? <p className="break-words">{copy.supplier}: {file.supplier}</p> : null}
-          {file.customer ? <p className="break-words">{copy.customer}: {file.customer}</p> : null}
-          {file.amount != null ? <p>{copy.amount}: {num(Number(file.amount))}</p> : null}
-          {file.vat != null ? <p>{copy.vat}: {num(Number(file.vat))}</p> : null}
-          {file.notes ? <p className="whitespace-pre-wrap break-words">{file.notes}</p> : null}
-        </div> : null}
-        {file.scan_status === "failed" || file.scan_status === "unavailable" ? <p className="text-xs text-amber-900">{scanMessage(file)}</p> : null}
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={opening} onClick={() => void openFile(file, false)}>{copy.open}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={opening} onClick={() => void openFile(file, true)}>{copy.download}</Button>
-          {canEdit ? <>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => startReview(file)}>{file.confirmed_at ? copy.edit : copy.review}</Button>
-            {!file.confirmed_at ? <Button type="button" size="sm" variant="outline" disabled={busy || (!scanAvailable && file.mime !== "application/pdf")} onClick={() => file.scan_status === "scanned" ? setRescanTarget(file) : scan.mutate({ file })}>{file.scan_status === "scanned" ? copy.rescan : copy.scan}</Button> : null}
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setDeleting(file)}>{copy.remove}</Button>
-          </> : null}
-        </div>
-      </article>)}
-      {!files.length ? <p className="text-sm text-muted-foreground">{copy.empty}</p> : null}
-    </div>
+  return (
+    <SectionCard
+      title={copy.title}
+      description={copy.description}
+      action={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="border-emerald-300 bg-emerald-50/70 text-xs text-emerald-900 hover:bg-emerald-100"
+          onClick={openWhatsappForEvent}
+        >
+          <MessageCircle className="size-3.5 text-emerald-600" /> שלח מסמך ללקוח בוואטסאפ
+        </Button>
+      }
+    >
+      <p className="mb-3 text-xs leading-relaxed text-muted-foreground">{copy.formats}</p>
+      {!scanAvailable ? <p role="status" className="mb-3 text-sm text-amber-900">{copy.scanUnavailable}</p> : null}
+      {canEdit ? <div className="mb-4 flex flex-wrap gap-2" aria-busy={busy}>
+        <ImageUpload key={`upload-${files.length}`} preview={false} disabled={busy} accept="application/pdf,image/jpeg,image/png,image/webp" label={copy.upload} busyLabel={copy.uploading} onChange={() => {}} uploadFile={pick} />
+        <ImageUpload key={`camera-${files.length}`} preview={false} disabled={busy} accept="image/jpeg,image/png,image/webp" capture="environment" label={copy.camera} busyLabel={copy.uploading} onChange={() => {}} uploadFile={pick} />
+        {scan.isPending ? <p role="status" className="self-center text-sm">{copy.scanning}</p> : null}
+      </div> : null}
+      {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error}</p> : null}
+      <div className="space-y-3">
+        {(files ?? []).map((file) => <article key={file.id} className="min-w-0 space-y-2 rounded-lg border border-border p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <p className="min-w-0 break-all text-sm font-semibold">{file.file_name}</p>
+            <span className="text-xs text-muted-foreground">{file.confirmed_at ? copy.filed : copy.statuses[file.scan_status] ?? copy.statuses.pending}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">{dateShort(file.uploaded_at)} · {file.mime} · {Math.ceil((file.size_bytes ?? 0) / 1024)} KB</p>
+          {file.confirmed_at ? <div className="space-y-1 text-sm">
+            <p className="break-words">{common.docTypes[file.doc_type] ?? common.docTypes.other}{file.doc_number ? <> - <bdi dir="ltr">{file.doc_number}</bdi></> : null}</p>
+            {file.document_date ? <p>{dateShort(file.document_date)}</p> : null}
+            {file.supplier ? <p className="break-words">{copy.supplier}: {file.supplier}</p> : null}
+            {file.customer ? <p className="break-words">{copy.customer}: {file.customer}</p> : null}
+            {file.amount != null ? <p>{copy.amount}: {num(Number(file.amount))}</p> : null}
+            {file.vat != null ? <p>{copy.vat}: {num(Number(file.vat))}</p> : null}
+            {file.notes ? <p className="whitespace-pre-wrap break-words">{file.notes}</p> : null}
+          </div> : null}
+          {file.scan_status === "failed" || file.scan_status === "unavailable" ? <p className="text-xs text-amber-900">{scanMessage(file)}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={opening} onClick={() => void openFile(file, false)}>{copy.open}</Button>
+            <Button type="button" size="sm" variant="outline" disabled={opening} onClick={() => void openFile(file, true)}>{copy.download}</Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100"
+              onClick={() => openWhatsappForFile(file)}
+            >
+              <MessageCircle className="size-3.5 text-emerald-600" /> שלח בוואטסאפ
+            </Button>
+            {canEdit ? <>
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => startReview(file)}>{file.confirmed_at ? copy.edit : copy.review}</Button>
+              {!file.confirmed_at ? <Button type="button" size="sm" variant="outline" disabled={busy || (!scanAvailable && file.mime !== "application/pdf")} onClick={() => file.scan_status === "scanned" ? setRescanTarget(file) : scan.mutate({ file })}>{file.scan_status === "scanned" ? copy.rescan : copy.scan}</Button> : null}
+              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setDeleting(file)}>{copy.remove}</Button>
+            </> : null}
+          </div>
+        </article>)}
+        {!files.length ? <p className="text-sm text-muted-foreground">{copy.empty}</p> : null}
+      </div>
 
-    <Dialog open={!!reviewing && !!review && canEdit} onOpenChange={(open) => { if (!open && !busy) { setReviewing(null); setReview(null); } }} title={copy.review} size="lg">
-      {review && reviewing ? <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); confirm.mutate({ file: reviewing, values: review }); }}>
-        <p className="break-all text-sm font-medium">{reviewing.file_name}</p>
-        <p className="text-sm leading-relaxed text-muted-foreground">{copy.reviewNote}</p>
-        {reviewing.confirmed_at ? <p className="text-xs leading-relaxed text-muted-foreground">{copy.retainedReferenceNote}</p> : null}
-        {!review.doc_number || !review.document_date || !review.amount || (reviewing.scan_result?.warnings ?? []).length ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{copy.missing}</p> : null}
-        {reviewing.scan_status === "failed" || reviewing.scan_status === "unavailable" ? <p className="text-sm text-amber-900">{scanMessage(reviewing)}</p> : null}
-        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-        <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
-          <Field label={common.type} htmlFor="file-doc-type"><Select id="file-doc-type" required value={review.doc_type} onChange={(event) => setReview({ ...review, doc_type: event.target.value })}>
-            <option value="">{copy.chooseType}</option>{common.manualTypes.map((type) => <option key={type} value={type}>{common.docTypes[type]}</option>)}
-          </Select></Field>
-          <Field label={copy.number} htmlFor="file-doc-number"><Input id="file-doc-number" type="text" maxLength={120} value={review.doc_number} onChange={(event) => setReview({ ...review, doc_number: event.target.value })} /></Field>
-          <Field label={common.date} htmlFor="file-doc-date"><Input id="file-doc-date" type="date" value={review.document_date} onChange={(event) => setReview({ ...review, document_date: event.target.value })} /></Field>
-          <Field label={copy.supplier} htmlFor="file-doc-supplier"><Input id="file-doc-supplier" maxLength={250} value={review.supplier} onChange={(event) => setReview({ ...review, supplier: event.target.value })} /></Field>
-          <Field label={copy.customer} htmlFor="file-doc-customer"><Input id="file-doc-customer" maxLength={250} value={review.customer} onChange={(event) => setReview({ ...review, customer: event.target.value })} /></Field>
-          <Field label={copy.amount} htmlFor="file-doc-amount"><Input id="file-doc-amount" type="number" step="0.01" inputMode="decimal" value={review.amount} onChange={(event) => setReview({ ...review, amount: event.target.value })} /></Field>
-          <Field label={copy.vat} htmlFor="file-doc-vat"><Input id="file-doc-vat" type="number" step="0.01" inputMode="decimal" value={review.vat} onChange={(event) => setReview({ ...review, vat: event.target.value })} /></Field>
-          <Field label={common.notes} htmlFor="file-doc-notes" className="sm:col-span-2"><Textarea id="file-doc-notes" maxLength={2000} value={review.notes} onChange={(event) => setReview({ ...review, notes: event.target.value })} /></Field>
-        </fieldset>
-        <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy}>{confirm.isPending ? copy.confirming : copy.confirm}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setReviewing(null); setReview(null); }}>{copy.cancel}</Button></div>
-      </form> : null}
-    </Dialog>
-    <Dialog open={!!preview} onOpenChange={(open) => { if (!open) setPreview(null); }} title={preview?.name ?? copy.open} size="lg">
-      {preview?.mime === "application/pdf" ? <Suspense fallback={<p role="status">{copy.previewLoading}</p>}><ProtectedPdfPreview bytes={preview.bytes} /></Suspense> : preview ? <img src={preview.url} alt={preview.name} className="mx-auto max-h-[60vh] max-w-full object-contain" /> : null}
-      {preview ? <a href={preview.url} download={preview.name} className="mt-2 inline-flex min-h-11 items-center text-sm text-primary underline">{copy.download}</a> : null}
-      <Button type="button" variant="outline" className="mt-3" onClick={() => setPreview(null)}>{copy.close}</Button>
-    </Dialog>
-    <ConfirmDialog open={!!deleting} onOpenChange={(open) => { if (!open && !remove.isPending) setDeleting(null); }} title={copy.deleteTitle} description={copy.deleteNote} confirmLabel={copy.remove} busy={remove.isPending} onConfirm={() => { if (deleting) remove.mutate(deleting); }} />
-    <ConfirmDialog open={!!rescanTarget} onOpenChange={(open) => { if (!open) setRescanTarget(null); }} title={copy.rescanTitle} description={copy.rescanNote} confirmLabel={copy.rescanConfirm} onConfirm={() => { if (rescanTarget) { scan.mutate({ file: rescanTarget, rescan: true }); setRescanTarget(null); } }} />
-    <ConfirmDialog open={!!duplicate} onOpenChange={(open) => { if (!open && !busy) setDuplicate(null); }} title={copy.duplicateTitle} description={copy.duplicateNote} confirmLabel={copy.duplicateConfirm} busy={busy} onConfirm={() => {
-      if (duplicate?.kind === "upload") upload.mutate({ file: duplicate.file, allowDuplicate: true });
-      else if (duplicate?.kind === "reference") confirm.mutate({ file: duplicate.file, values: duplicate.values, allowDuplicate: true });
-    }} />
-  </SectionCard>;
+      <Dialog open={!!reviewing && !!review && canEdit} onOpenChange={(open) => { if (!open && !busy) { setReviewing(null); setReview(null); } }} title={copy.review} size="lg">
+        {review && reviewing ? <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); confirm.mutate({ file: reviewing, values: review }); }}>
+          <p className="break-all text-sm font-medium">{reviewing.file_name}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground">{copy.reviewNote}</p>
+          {reviewing.confirmed_at ? <p className="text-xs leading-relaxed text-muted-foreground">{copy.retainedReferenceNote}</p> : null}
+          {!review.doc_number || !review.document_date || !review.amount || (reviewing.scan_result?.warnings ?? []).length ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{copy.missing}</p> : null}
+          {reviewing.scan_status === "failed" || reviewing.scan_status === "unavailable" ? <p className="text-sm text-amber-900">{scanMessage(reviewing)}</p> : null}
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+          <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+            <Field label={common.type} htmlFor="file-doc-type"><Select id="file-doc-type" required value={review.doc_type} onChange={(event) => setReview({ ...review, doc_type: event.target.value })}>
+              <option value="">{copy.chooseType}</option>{common.manualTypes.map((type) => <option key={type} value={type}>{common.docTypes[type]}</option>)}
+            </Select></Field>
+            <Field label={copy.number} htmlFor="file-doc-number"><Input id="file-doc-number" type="text" maxLength={120} value={review.doc_number} onChange={(event) => setReview({ ...review, doc_number: event.target.value })} /></Field>
+            <Field label={common.date} htmlFor="file-doc-date"><Input id="file-doc-date" type="date" value={review.document_date} onChange={(event) => setReview({ ...review, document_date: event.target.value })} /></Field>
+            <Field label={copy.supplier} htmlFor="file-doc-supplier"><Input id="file-doc-supplier" maxLength={250} value={review.supplier} onChange={(event) => setReview({ ...review, supplier: event.target.value })} /></Field>
+            <Field label={copy.customer} htmlFor="file-doc-customer"><Input id="file-doc-customer" maxLength={250} value={review.customer} onChange={(event) => setReview({ ...review, customer: event.target.value })} /></Field>
+            <Field label={copy.amount} htmlFor="file-doc-amount"><Input id="file-doc-amount" type="number" step="0.01" inputMode="decimal" value={review.amount} onChange={(event) => setReview({ ...review, amount: event.target.value })} /></Field>
+            <Field label={copy.vat} htmlFor="file-doc-vat"><Input id="file-doc-vat" type="number" step="0.01" inputMode="decimal" value={review.vat} onChange={(event) => setReview({ ...review, vat: event.target.value })} /></Field>
+            <Field label={common.notes} htmlFor="file-doc-notes" className="sm:col-span-2"><Textarea id="file-doc-notes" maxLength={2000} value={review.notes} onChange={(event) => setReview({ ...review, notes: event.target.value })} /></Field>
+          </fieldset>
+          <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy}>{confirm.isPending ? copy.confirming : copy.confirm}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setReviewing(null); setReview(null); }}>{copy.cancel}</Button></div>
+        </form> : null}
+      </Dialog>
+      <Dialog open={!!preview} onOpenChange={(open) => { if (!open) setPreview(null); }} title={preview?.name ?? copy.open} size="lg">
+        {preview?.mime === "application/pdf" ? <Suspense fallback={<p role="status">{copy.previewLoading}</p>}><ProtectedPdfPreview bytes={preview.bytes} /></Suspense> : preview ? <img src={preview.url} alt={preview.name} className="mx-auto max-h-[60vh] max-w-full object-contain" /> : null}
+        {preview ? <a href={preview.url} download={preview.name} className="mt-2 inline-flex min-h-11 items-center text-sm text-primary underline">{copy.download}</a> : null}
+        <Button type="button" variant="outline" className="mt-3" onClick={() => setPreview(null)}>{copy.close}</Button>
+      </Dialog>
+      <ConfirmDialog open={!!deleting} onOpenChange={(open) => { if (!open && !remove.isPending) setDeleting(null); }} title={copy.deleteTitle} description={copy.deleteNote} confirmLabel={copy.remove} busy={remove.isPending} onConfirm={() => { if (deleting) remove.mutate(deleting); }} />
+      <ConfirmDialog open={!!rescanTarget} onOpenChange={(open) => { if (!open) setRescanTarget(null); }} title={copy.rescanTitle} description={copy.rescanNote} confirmLabel={copy.rescanConfirm} onConfirm={() => { if (rescanTarget) { scan.mutate({ file: rescanTarget, rescan: true }); setRescanTarget(null); } }} />
+      <ConfirmDialog open={!!duplicate} onOpenChange={(open) => { if (!open && !busy) setDuplicate(null); }} title={copy.duplicateTitle} description={copy.duplicateNote} confirmLabel={copy.duplicateConfirm} busy={busy} onConfirm={() => {
+        if (duplicate?.kind === "upload") upload.mutate({ file: duplicate.file, allowDuplicate: true });
+        else if (duplicate?.kind === "reference") confirm.mutate({ file: duplicate.file, values: duplicate.values, allowDuplicate: true });
+      }} />
+
+      <ClientDocumentWhatsappDialog
+        open={waOpen}
+        onOpenChange={setWaOpen}
+        eventId={eventId}
+        clientName={waCustomerName}
+        preloadedDoc={waPreloadedDoc}
+      />
+    </SectionCard>
+  );
 }
+// END OF FILE - src/components/events/accounting-files.tsx
