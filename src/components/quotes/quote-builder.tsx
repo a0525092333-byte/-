@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowRight, BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, MessageCircle, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, MessageCircle, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -37,7 +37,7 @@ import {
   type PendingTechnicalSpec,
 } from "@/components/specs/technical-specs";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
-import { useSmartBack } from "@/lib/nav-memory";
+import { useRegisterBeforeBack } from "@/lib/nav-memory";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
 type QuoteForm = {
@@ -70,6 +70,26 @@ type ImageDraft = { id: string; data_url: string; mime: string; caption: string 
 
 const MAX_QUOTE_IMAGES = 12;
 const MAX_IMAGE_BYTES = 400 * 1024;
+
+function makeQuoteSnapshot(
+  f: QuoteForm,
+  sec: SectionDraft[],
+  itm: ItemDraft[],
+  img: ImageDraft[],
+): string {
+  return JSON.stringify({
+    f,
+    sec,
+    itm,
+    img: img.map((x) => ({
+      mime: x.mime,
+      caption: x.caption,
+      len: x.data_url.length,
+      head: x.data_url.slice(0, 64),
+      tail: x.data_url.slice(-32),
+    })),
+  });
+}
 
 async function compressQuoteImage(file: File): Promise<{ dataUrl: string; mime: string } | { error: string }> {
   try {
@@ -127,6 +147,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [imageError, setImageError] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const quickNameRef = useRef<HTMLInputElement>(null);
+  const baselineSnapRef = useRef<string | null>(null);
+  const initialFieldNotesRef = useRef<string>("");
   const [initialized, setInitialized] = useState(false);
   const [savedId, setSavedId] = useState<string | undefined>(quoteId);
   const [saving, setSaving] = useState(false);
@@ -157,9 +179,6 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [whatsappOpen, setWhatsappOpen] = useState(false);
   const specsSectionRef = useRef<HTMLDetailsElement>(null);
 
-  const effectiveEventId = form.event_id || quoteQ.data?.event_id || initialEventId || "";
-  const smartBack = useSmartBack("quote", effectiveEventId ? `/events/${effectiveEventId}` : "/quotes");
-
   const versionsQ = useQuoteVersions(savedId, !!savedId);
   const specsQ = useQuoteTechnicalSpecs(savedId ?? quoteId, form.event_id || initialEventId, true);
   const contactsQ = useQuery({ queryKey: ["client_contacts", form.client_id], queryFn: () => listContacts(form.client_id), enabled: !!form.client_id, retry: 0 });
@@ -167,6 +186,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
   useEffect(() => {
     if (!fieldNotesReady && quoteId && fieldNotesQ.data !== undefined) {
+      initialFieldNotesRef.current = fieldNotesQ.data;
       setFieldNotes(fieldNotesQ.data);
       setFieldNotesReady(true);
     }
@@ -178,7 +198,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       if (quoteQ.isLoading || sectionsQ.isLoading || itemsQ.isLoading || imagesQ.isLoading) return;
       const q = quoteQ.data;
       if (!q) return;
-      setForm({
+      const loadedForm: QuoteForm = {
         quote_number: q.quote_number, client_id: q.client_id ?? "", client_name: q.client_name,
         client_address: q.client_address ?? "", venue: q.venue ?? "", event_address: q.event_address ?? "",
         event_contact_id: q.event_contact_id ?? "", event_contact_name: q.event_contact_name ?? "",
@@ -188,17 +208,25 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         discount_type: q.discount_type === "fixed" ? "amount" : q.discount_type,
         discount_value: String(q.discount_value ?? 0), vat_rate: String(q.vat_rate ?? 18),
         notes: q.notes ?? "", termsText: quoteTermsText(q),
-      });
-      setSections((sectionsQ.data ?? []).map((s) => ({ id: s.id, name: s.name, show_section_totals: s.show_section_totals })));
-      const loaded = (itemsQ.data ?? []).map((it) => ({
+      };
+      const loadedSections: SectionDraft[] = (sectionsQ.data ?? []).map((s) => ({
+        id: s.id, name: s.name, show_section_totals: s.show_section_totals,
+      }));
+      const loadedItems: ItemDraft[] = (itemsQ.data ?? []).map((it) => ({
         id: it.id, section_id: it.section_id, name: it.name, description: it.description ?? "",
         qty: String(it.qty ?? 1), unit: it.unit ?? "", unit_price: String(it.unit_price ?? 0), is_optional: it.is_optional,
       }));
-      setItems(loaded);
+      const loadedImages: ImageDraft[] = (imagesQ.data ?? []).map((img) => ({
+        id: String(img.id), data_url: img.data_url, mime: img.mime, caption: img.caption ?? "",
+      }));
+      setForm(loadedForm);
+      setSections(loadedSections);
+      setItems(loadedItems);
       const exp: Record<string, boolean> = {};
-      for (const it of loaded) if (it.description.trim()) exp[it.id] = true;
+      for (const it of loadedItems) if (it.description.trim()) exp[it.id] = true;
       setExpandedDescIds(exp);
-      setImages((imagesQ.data ?? []).map((img) => ({ id: String(img.id), data_url: img.data_url, mime: img.mime, caption: img.caption ?? "" })));
+      setImages(loadedImages);
+      baselineSnapRef.current = makeQuoteSnapshot(loadedForm, loadedSections, loadedItems, loadedImages);
       setInitialized(true);
       return;
     }
@@ -213,7 +241,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const cl = ev?.client_id ? (clientsQ.data ?? []).find((c) => c.id === ev.client_id) : undefined;
     setEventNotice(initialEventId && !ev ? "האירוע לא נטען — ייתכן שאין הרשאה או שהאירוע נמחק." : null);
     const sid = crypto.randomUUID();
-    setForm({
+    const initForm: QuoteForm = {
       ...emptyForm(),
       quote_number: nextQuoteNumber((quotesQ.data ?? []).map((q) => q.quote_number), s?.quote_number_prefix ?? ""),
       vat_rate: String(s?.default_vat_rate ?? 18), notes: s?.default_notes ?? "",
@@ -221,9 +249,14 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       event_id: ev?.id ?? "", event_date: ev?.event_date ?? initialDate ?? todayISO(),
       venue: ev?.venue || ev?.title || "", event_address: ev?.address || "", subject: ev?.title ?? "",
       client_id: cl?.id ?? "", client_name: cl?.name || ev?.title || "", client_address: cl?.address || ev?.address || "",
-    });
-    setSections([{ id: sid, name: "כללי", show_section_totals: true }]);
+    };
+    const initSections: SectionDraft[] = [{ id: sid, name: "כללי", show_section_totals: true }];
+    setForm(initForm);
+    setSections(initSections);
     setItems([]);
+    setImages([]);
+    initialFieldNotesRef.current = "";
+    baselineSnapRef.current = makeQuoteSnapshot(initForm, initSections, [], []);
     setInitialized(true);
   }, [
     initialized, quoteId, quoteQ.isLoading, quoteQ.data, sectionsQ.isLoading, sectionsQ.data,
@@ -239,10 +272,144 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const settings = settingsQ.data;
   const vatRateNum = Math.max(0, Number(form.vat_rate) || 0);
   const vatFactor = 1 + vatRateNum / 100;
+  const defaultSectionId = sections[0]?.id ?? null;
+  const nextSaveStatus = (cur: QuoteStatus): QuoteStatus => (cur === "rejected" || cur === "cancelled" ? cur : "approved");
+
   const totals = computeQuoteTotals(
     items.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
     form.discount_type, Number(form.discount_value) || 0, vatRateNum,
   );
+
+  function hasUnsavedChanges(): boolean {
+    if (!canEdit || !initialized || baselineSnapRef.current === null) return false;
+    const hasQuick =
+      Boolean(stripBidiMarks(quickDraft.name).trim()) ||
+      Boolean(stripBidiMarks(quickDraft.description).trim()) ||
+      Number(quickDraft.unit_price) > 0;
+    if (hasQuick) return true;
+    if (pendingSpecs.length > 0) return true;
+    if (fieldNotesReady && fieldNotes !== initialFieldNotesRef.current) return true;
+    return makeQuoteSnapshot(form, sections, items, images) !== baselineSnapRef.current;
+  }
+
+  async function performSave(
+    status: QuoteStatus,
+    opts: { navigateToPrint: boolean; silentAutoSave?: boolean },
+  ): Promise<boolean> {
+    setError(null);
+    if (!form.quote_number.trim()) {
+      const msg = "נא להזין מספר הצעה לפני השמירה.";
+      setError(msg);
+      if (opts.silentAutoSave) toast.error(msg);
+      return false;
+    }
+    if (!form.client_name.trim()) {
+      const msg = "נא להזין שם לקוח לפני השמירה.";
+      setError(msg);
+      if (opts.silentAutoSave) toast.error(msg);
+      return false;
+    }
+
+    let effItems = items;
+    if (stripBidiMarks(quickDraft.name).trim() || Number(quickDraft.unit_price) > 0) {
+      effItems = [...items, {
+        id: crypto.randomUUID(), section_id: defaultSectionId,
+        name: stripBidiMarks(quickDraft.name).trim(), description: stripBidiMarks(quickDraft.description).trim(),
+        qty: quickDraft.qty.trim() || "1", unit: "", unit_price: quickDraft.unit_price.trim() || "0", is_optional: false,
+      }];
+      setItems(effItems);
+      setQuickDraft({ name: "", unit_price: "", qty: "1", description: "" });
+    }
+
+    const effTotals = computeQuoteTotals(
+      effItems.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
+      form.discount_type, Number(form.discount_value) || 0, Number(form.vat_rate) || 0,
+    );
+
+    setSaving(true);
+    const id = savedId ?? crypto.randomUUID();
+    const nextFormSnapshot: QuoteForm = { ...form, status };
+    const res = await saveQuote({
+      quote: {
+        id, quote_number: form.quote_number.trim(), client_id: form.client_id || null,
+        client_name: form.client_name.trim(), client_address: form.client_address.trim() || null,
+        venue: form.venue.trim() || null, event_address: form.event_address.trim() || null,
+        event_contact_id: form.event_contact_id || null, event_contact_name: form.event_contact_name.trim() || null,
+        event_contact_phone: form.event_contact_phone.trim() || null, subject: form.subject.trim() || null,
+        event_id: form.event_id || null, event_date: form.event_date || null,
+        quote_date: form.quote_date || todayISO(), issue_date: form.quote_date || todayISO(),
+        valid_until: form.valid_until || null, print_date: todayISO(), currency: form.currency || "ILS",
+        status, discount_type: form.discount_type, discount_value: Number(form.discount_value) || 0,
+        vat_rate: Number(form.vat_rate) || 0, notes: form.notes.trim() || null,
+        terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
+        terms_text: form.termsText.trim() || null, subtotal: effTotals.subtotal,
+        discount_amount: effTotals.discountAmount, total_before_vat: effTotals.afterDiscount,
+        vat_amount: effTotals.vatAmount, grand_total: effTotals.grandTotal,
+      },
+      sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
+      items: effItems.map((it, idx) => ({
+        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
+        description: it.description.trim() || null, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
+        unit: it.unit.trim() || null, unit_price: Number(it.unit_price) || 0,
+        line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
+      })),
+      images: images.map((img, idx) => ({ position: idx, mime: img.mime, data_url: img.data_url, caption: img.caption.trim() || null })),
+      ...(fieldNotesReady ? { fieldNotes } : {}),
+    });
+    setSaving(false);
+    if (!res.ok) {
+      if (res.error === "event_has_quote" && res.existingId) {
+        toast.error("לאירוע זה כבר קיימת הצעת מחיר — נפתחת ההצעה הקיימת");
+        if (opts.navigateToPrint) {
+          navigate({ to: "/quotes/$id", params: { id: res.existingId }, replace: true });
+        }
+        return false;
+      }
+      setError(res.message);
+      if (opts.silentAutoSave) toast.error(res.message);
+      return false;
+    }
+
+    if (!savedId) setSavedId(id);
+    setForm(nextFormSnapshot);
+    if (pendingSpecs.length > 0) {
+      await flushPendingQuoteSpecs({
+        quoteId: id,
+        eventId: form.event_id || null,
+        pendingSpecs,
+        userId: user?.id ?? null,
+        userName: profile?.full_name ?? null,
+      });
+      setPendingSpecs([]);
+    }
+    baselineSnapRef.current = makeQuoteSnapshot(nextFormSnapshot, sections, effItems, images);
+    if (fieldNotesReady) initialFieldNotesRef.current = fieldNotes;
+
+    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"], ["events"]]) {
+      qc.invalidateQueries({ queryKey: k });
+    }
+
+    if (opts.silentAutoSave) {
+      toast.success("השינויים בהצעה נשמרו אוטומטית");
+    } else {
+      toast.success(savedId ? "ההצעה עודכנה — המצב הקודם נשמר בהיסטוריית הגרסאות" : "ההצעה נשמרה");
+    }
+
+    if (opts.navigateToPrint) {
+      navigate({ to: "/quotes/$id/print", params: { id } });
+    }
+    return true;
+  }
+
+  useRegisterBeforeBack(async () => {
+    if (saving) return { status: "blocked" };
+    if (!hasUnsavedChanges()) return { status: "clean" };
+    const ok = await performSave(nextSaveStatus(form.status), {
+      navigateToPrint: false,
+      silentAutoSave: true,
+    });
+    return ok ? { status: "saved" } : { status: "blocked" };
+  });
 
   function formatGrossInputFromNet(netStr: string): string {
     if (netStr.trim() === "") return "";
@@ -290,10 +457,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   if (!initialized) return <PageSkeleton />;
 
   const contacts: ClientContact[] = contactsQ.data ?? [];
-  const defaultSectionId = sections[0]?.id ?? null;
   const updateForm = (patch: Partial<QuoteForm>) => setForm((cur) => ({ ...cur, ...patch }));
   const updateItem = (id: string, patch: Partial<ItemDraft>) => setItems((cur) => cur.map((it) => (it.id === id ? { ...it, ...patch } : it)));
-  const nextSaveStatus = (cur: QuoteStatus): QuoteStatus => (cur === "rejected" || cur === "cancelled" ? cur : "approved");
 
   function onClientChange(id: string) {
     const cl = clients.find((it) => it.id === id);
@@ -438,81 +603,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   }
 
   async function save(status: QuoteStatus) {
-    setError(null);
-    if (!form.quote_number.trim()) { setError("נא להזין מספר הצעה."); return; }
-    if (!form.client_name.trim()) { setError("נא להזין שם לקוח."); return; }
-
-    let effItems = items;
-    if (quickDraft.name.trim() || Number(quickDraft.unit_price) > 0) {
-      effItems = [...items, {
-        id: crypto.randomUUID(), section_id: defaultSectionId,
-        name: stripBidiMarks(quickDraft.name).trim(), description: stripBidiMarks(quickDraft.description).trim(),
-        qty: quickDraft.qty.trim() || "1", unit: "", unit_price: quickDraft.unit_price.trim() || "0", is_optional: false,
-      }];
-      setItems(effItems);
-      setQuickDraft({ name: "", unit_price: "", qty: "1", description: "" });
-    }
-
-    const effTotals = computeQuoteTotals(
-      effItems.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
-      form.discount_type, Number(form.discount_value) || 0, Number(form.vat_rate) || 0,
-    );
-
-    setSaving(true);
-    const id = savedId ?? crypto.randomUUID();
-    const res = await saveQuote({
-      quote: {
-        id, quote_number: form.quote_number.trim(), client_id: form.client_id || null,
-        client_name: form.client_name.trim(), client_address: form.client_address.trim() || null,
-        venue: form.venue.trim() || null, event_address: form.event_address.trim() || null,
-        event_contact_id: form.event_contact_id || null, event_contact_name: form.event_contact_name.trim() || null,
-        event_contact_phone: form.event_contact_phone.trim() || null, subject: form.subject.trim() || null,
-        event_id: form.event_id || null, event_date: form.event_date || null,
-        quote_date: form.quote_date || todayISO(), issue_date: form.quote_date || todayISO(),
-        valid_until: form.valid_until || null, print_date: todayISO(), currency: form.currency || "ILS",
-        status, discount_type: form.discount_type, discount_value: Number(form.discount_value) || 0,
-        vat_rate: Number(form.vat_rate) || 0, notes: form.notes.trim() || null,
-        terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
-        terms_text: form.termsText.trim() || null, subtotal: effTotals.subtotal,
-        discount_amount: effTotals.discountAmount, total_before_vat: effTotals.afterDiscount,
-        vat_amount: effTotals.vatAmount, grand_total: effTotals.grandTotal,
-      },
-      sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
-      items: effItems.map((it, idx) => ({
-        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
-        description: it.description.trim() || null, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
-        unit: it.unit.trim() || null, unit_price: Number(it.unit_price) || 0,
-        line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
-      })),
-      images: images.map((img, idx) => ({ position: idx, mime: img.mime, data_url: img.data_url, caption: img.caption.trim() || null })),
-      ...(fieldNotesReady ? { fieldNotes } : {}),
-    });
-    setSaving(false);
-    if (!res.ok) {
-      if (res.error === "event_has_quote" && res.existingId) {
-        toast.error("לאירוע זה כבר קיימת הצעת מחיר — נפתחת ההצעה הקיימת");
-        navigate({ to: "/quotes/$id", params: { id: res.existingId }, replace: true });
-        return;
-      }
-      setError(res.message);
-      return;
-    }
-    if (!savedId) setSavedId(id);
-    if (pendingSpecs.length > 0) {
-      await flushPendingQuoteSpecs({
-        quoteId: id,
-        eventId: form.event_id || null,
-        pendingSpecs,
-        userId: user?.id ?? null,
-        userName: profile?.full_name ?? null,
-      });
-      setPendingSpecs([]);
-    }
-    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"]]) {
-      qc.invalidateQueries({ queryKey: k });
-    }
-    toast.success(savedId ? "ההצעה עודכנה — המצב הקודם נשמר בהיסטוריית הגרסאות" : "ההצעה נשמרה");
-    navigate({ to: "/quotes/$id/print", params: { id } });
+    await performSave(status, { navigateToPrint: true, silentAutoSave: false });
   }
 
   async function duplicateCurrent() {
@@ -558,6 +649,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setSaving(false);
     toast.success("ההצעה שוכפלה כהצעה עצמאית ללא שיוך לאירוע");
     qc.invalidateQueries({ queryKey: ["quotes"] });
+    baselineSnapRef.current = null;
     navigate({ to: "/quotes/$id", params: { id: newId } });
   }
 
@@ -576,6 +668,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setRestoreTarget(null);
     setPreviewVersion(null);
     setVersionsOpen(false);
+    baselineSnapRef.current = null;
     setInitialized(false);
     toast.success("הגרסה שוחזרה — המצב הקודם נשמר כגרסה חדשה");
   }
@@ -587,14 +680,6 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         description="לקוח, אירוע, פריטים ומחירים"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" className="h-9" onClick={smartBack.goBack}>
-              <ArrowRight className="size-4" /> {smartBack.primary.label}
-            </Button>
-            {smartBack.hubShortcut ? (
-              <Button type="button" variant="ghost" size="sm" className="h-9 text-xs" onClick={smartBack.goToHubShortcut}>
-                {smartBack.hubShortcut.label}
-              </Button>
-            ) : null}
             {savedId ? (
               <Button
                 type="button"
@@ -609,7 +694,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => navigate({ to: "/quotes/$id/print", params: { id: savedId } })}><Printer className="size-4" /> הדפסה / PDF</Button> : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> גרסאות</Button> : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> שכפול</Button> : null}
-            <Button type="button" size="sm" className="h-9 px-4" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
+            <Button type="button" size="sm" className="h-9 px-4" onClick={() => void save(nextSaveStatus(form.status))} disabled={saving}>
               <Save className="size-4" /> {saving ? "שומר…" : "עדכון"}
             </Button>
           </div>
@@ -1011,7 +1096,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
               <span className="num text-lg font-bold text-primary">{money0(totals.grandTotal)}</span>
             </div>
           </div>
-          <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => save(nextSaveStatus(form.status))} disabled={saving}>
+          <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => void save(nextSaveStatus(form.status))} disabled={saving}>
             <Save className="size-4" /> {saving ? "שומר…" : "עדכון ושמירה"}
           </Button>
         </div>
