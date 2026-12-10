@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Copy, ExternalLink, FileText, Loader2, MessageCircle, Send, Share2 } from "lucide-react";
+import { CheckCircle2, Copy, ExternalLink, Eye, FileText, Loader2, MessageCircle, Send, Share2 } from "lucide-react";
 import { toast } from "sonner";
 import { dataApiToken } from "@/integrations/neon/client";
 import { Dialog } from "@/components/ui/overlay";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, Select, Textarea } from "@/components/ui/controls";
+import { Checkbox, Field, Textarea } from "@/components/ui/controls";
 
 export type SendableClientDocument = {
   key: string;
@@ -68,6 +68,8 @@ export function ClientDocumentWhatsappDialog({
   preloadedDoc?: SendableClientDocument | null;
 }) {
   const [selectedDocKey, setSelectedDocKey] = useState<string>("");
+  const [verifiedByKey, setVerifiedByKey] = useState<Record<string, boolean>>({});
+  const [showInlinePreview, setShowInlinePreview] = useState(true);
   const [phone, setPhone] = useState<string>("");
   const [recipientName, setRecipientName] = useState<string>("");
   const [message, setMessage] = useState<string>("");
@@ -139,7 +141,8 @@ export function ClientDocumentWhatsappDialog({
     [documents, selectedDocKey],
   );
 
-  // הכנת קישור ה-PDF מראש ברקע כדי שפתיחת WhatsApp Web תתבצע מיד ללא חסימת חלונות קופצים
+  const isCurrentVerified = Boolean(selectedDoc && verifiedByKey[selectedDoc.key]);
+
   const preparedLinkQ = useQuery({
     queryKey: ["wa_prepared_doc_link", selectedDoc?.key ?? ""],
     enabled: open && Boolean(selectedDoc),
@@ -169,11 +172,14 @@ export function ClientDocumentWhatsappDialog({
   useEffect(() => {
     if (!open) {
       setMessageTouched(false);
+      setVerifiedByKey({});
       return;
     }
     setPhone(initialPhone?.trim() || "");
     setRecipientName(initialRecipientName?.trim() || clientName?.trim() || "");
     setSelectedDocKey(preloadedDoc?.key || "");
+    setVerifiedByKey({});
+    setShowInlinePreview(true);
   }, [open, initialPhone, initialRecipientName, clientName, preloadedDoc?.key]);
 
   useEffect(() => {
@@ -208,18 +214,26 @@ export function ClientDocumentWhatsappDialog({
     return refetched.data?.shareUrl ?? null;
   }
 
-  async function handleOpenLocalWhatsapp() {
+  function requireVerified(): boolean {
     if (!selectedDoc) {
       toast.error("לא נבחר מסמך לשליחה");
-      return;
+      return false;
     }
+    if (!isCurrentVerified) {
+      toast.error("חובה לבדוק את המסמך ולסמן אישור בדיקה לפני השליחה ללקוח");
+      return false;
+    }
+    return true;
+  }
+
+  async function handleOpenLocalWhatsapp() {
+    if (!requireVerified() || !selectedDoc) return;
     const digits = normalizeWaDigits(phone);
     if (!digits) {
       toast.error("נא להזין מספר טלפון תקין של הלקוח");
       return;
     }
 
-    // אם הקישור כבר מוכן — פותח מיד סינכרונית ללא חסימת Pop-up
     if (preparedLinkQ.data?.shareUrl) {
       const fullText = `${message.trim()}\n\n📄 לצפייה והורדת המסמך (PDF):\n${preparedLinkQ.data.shareUrl}`;
       window.open(`https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`, "_blank", "noopener,noreferrer");
@@ -242,10 +256,7 @@ export function ClientDocumentWhatsappDialog({
   }
 
   async function handleSendDirectGreenApi() {
-    if (!selectedDoc) {
-      toast.error("לא נבחר מסמך לשליחה");
-      return;
-    }
+    if (!requireVerified() || !selectedDoc) return;
     const digits = normalizeWaDigits(phone);
     if (!digits) {
       toast.error("נא להזין מספר טלפון תקין של הלקוח");
@@ -285,8 +296,9 @@ export function ClientDocumentWhatsappDialog({
   }
 
   async function handleNativeShareOrCopy() {
+    if (!requireVerified() || !selectedDoc) return;
     const shareUrl = await ensureShareUrl();
-    if (!shareUrl || !selectedDoc) {
+    if (!shareUrl) {
       toast.error("לא הצלחנו להכין את המסמך");
       return;
     }
@@ -309,7 +321,7 @@ export function ClientDocumentWhatsappDialog({
           }
         }
       } catch {
-        /* אם המשתמש ביטל או שהדפדפן לא תומך בשיתוף קובץ — נעתיק קישור */
+        /* fallback to clipboard */
       }
       setSharingNative(false);
     }
@@ -323,6 +335,7 @@ export function ClientDocumentWhatsappDialog({
   }
 
   const greenReady = Boolean(waStatusQ.data?.authorized);
+  const previewUrl = preparedLinkQ.data?.shareUrl || selectedDoc?.externalUrl || null;
 
   return (
     <Dialog
@@ -330,10 +343,10 @@ export function ClientDocumentWhatsappDialog({
       onOpenChange={(next) => {
         if (!sendingGreen) onOpenChange(next);
       }}
-      title="שליחת מסמך ללקוח בוואטסאפ"
+      title="שליחת מסמכים ללקוח בוואטסאפ"
       description={
         [clientName, eventTitle].filter(Boolean).join(" · ") ||
-        "בחר מסמך, בדוק את מספר הטלפון ושלח ללקוח כקישור PDF או כקובץ מצורף"
+        "בחר מסמך מהמסמכים המקושרים לאירוע, בדוק ואשר אותו בתצוגה המקדימה ושלח ללקוח"
       }
       size="lg"
       footer={
@@ -343,17 +356,17 @@ export function ClientDocumentWhatsappDialog({
               type="button"
               variant="outline"
               size="sm"
-              disabled={!selectedDoc || sharingNative || preparedLinkQ.isLoading}
+              disabled={!selectedDoc || !isCurrentVerified || sharingNative || preparedLinkQ.isLoading}
               onClick={handleNativeShareOrCopy}
-              title="בנייד משתף את קובץ ה-PDF עצמו לאפליקציות, ובמחשב מעתיק קישור ישיר ל-PDF"
+              title="זמין לאחר בדיקה ואישור המסמך"
             >
               {sharingNative ? <Loader2 className="size-3.5 animate-spin" /> : <Share2 className="size-3.5" />}
               שתף קובץ / העתק קישור
             </Button>
-            {preparedLinkQ.data?.shareUrl ? (
+            {previewUrl ? (
               <Button asChild variant="ghost" size="sm">
-                <a href={preparedLinkQ.data.shareUrl} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink className="size-3.5" /> תצוגת ה-PDF
+                <a href={previewUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="size-3.5" /> פתח מסמך בחלון מלא
                 </a>
               </Button>
             ) : null}
@@ -368,18 +381,18 @@ export function ClientDocumentWhatsappDialog({
               <Button
                 type="button"
                 variant="outline"
-                disabled={!selectedDoc || sendingGreen}
+                disabled={!selectedDoc || !isCurrentVerified || sendingGreen}
                 onClick={handleSendDirectGreenApi}
                 className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
               >
                 {sendingGreen ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4 text-emerald-700" />}
-                {sendingGreen ? "שולח קובץ…" : "שלח קובץ PDF אוטומטית (Green-API)"}
+                {sendingGreen ? "שולח קובץ…" : "שלח PDF אוטומטית (Green-API)"}
               </Button>
             ) : null}
 
             <Button
               type="button"
-              disabled={!selectedDoc || sendingGreen}
+              disabled={!selectedDoc || !isCurrentVerified || sendingGreen}
               onClick={handleOpenLocalWhatsapp}
               className="bg-emerald-600 text-white hover:bg-emerald-700"
             >
@@ -390,48 +403,130 @@ export function ClientDocumentWhatsappDialog({
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-3.5">
         {docsQ.isLoading && !documents.length ? (
           <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> טוען מסמכים ואנשי קשר…
+            <Loader2 className="size-4 animate-spin" /> טוען את המסמכים המקושרים לאירוע…
           </div>
         ) : !documents.length ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-            לא נמצאו עדיין מסמכים שמורים לאירוע זה (הצעת מחיר, מסמך Paperless או קובץ הנה״ח מצורף).
+            לא נמצאו עדיין מסמכים שמורים לאירוע זה (הצעת מחיר, חשבון עסקה, חשבונית מס או קובץ מצורף).
           </div>
         ) : (
           <>
-            <Field label="המסמך לשליחה" htmlFor="wa-doc-select">
-              {documents.length === 1 ? (
-                <div className="flex items-center gap-2.5 rounded-xl border border-border bg-muted/30 px-3 py-2.5">
-                  <FileText className="size-4 shrink-0 text-primary" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-foreground">{documents[0].title}</p>
-                    {documents[0].subtitle ? (
-                      <p className="truncate text-xs text-muted-foreground">{documents[0].subtitle}</p>
+            <div className="space-y-1.5">
+              <p className="text-xs font-extrabold text-foreground">
+                1. בחר איזה מסמך לשלוח מתוך המסמכים המקושרים לאירוע ({documents.length}):
+              </p>
+              <div className="grid max-h-40 gap-1.5 overflow-y-auto pe-0.5 sm:grid-cols-2">
+                {documents.map((doc) => {
+                  const active = selectedDoc?.key === doc.key;
+                  const checked = Boolean(verifiedByKey[doc.key]);
+                  return (
+                    <button
+                      key={doc.key}
+                      type="button"
+                      onClick={() => setSelectedDocKey(doc.key)}
+                      className={`flex items-start gap-2 rounded-xl border p-2.5 text-start transition-all ${
+                        active
+                          ? "border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500/40"
+                          : "border-border bg-muted/25 hover:bg-muted/60"
+                      }`}
+                    >
+                      <FileText className={`mt-0.5 size-4 shrink-0 ${active ? "text-emerald-700" : "text-muted-foreground"}`} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="rounded bg-background px-1.5 py-0.2 text-[10px] font-extrabold text-primary ring-1 ring-border">
+                            {doc.docKindLabel}
+                          </span>
+                          {checked ? (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700">
+                              <CheckCircle2 className="size-3" /> נבדק
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-1 truncate text-xs font-bold text-foreground">{doc.title}</p>
+                        {doc.subtitle ? <p className="truncate text-[11px] text-muted-foreground">{doc.subtitle}</p> : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {selectedDoc ? (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/35 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-indigo-950">
+                    2. בדיקת המסמך לפני שליחה: {selectedDoc.title}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 bg-white px-2.5 text-xs"
+                      onClick={() => setShowInlinePreview((v) => !v)}
+                    >
+                      <Eye className="size-3.5" /> {showInlinePreview ? "הסתר תצוגה" : "הצג מסמך לבדיקה"}
+                    </Button>
+                    {previewUrl ? (
+                      <Button asChild size="sm" variant="outline" className="h-7 bg-white px-2.5 text-xs">
+                        <a href={previewUrl} target="_blank" rel="noopener noreferrer">
+                          <ExternalLink className="size-3.5" /> חלון מלא
+                        </a>
+                      </Button>
                     ) : null}
                   </div>
-                  <span className="rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary">
-                    {documents[0].docKindLabel}
-                  </span>
                 </div>
-              ) : (
-                <Select
-                  id="wa-doc-select"
-                  value={selectedDoc?.key ?? ""}
-                  onChange={(e) => setSelectedDocKey(e.target.value)}
+
+                {showInlinePreview ? (
+                  <div className="mt-2 overflow-hidden rounded-lg border border-border bg-white">
+                    {preparedLinkQ.isLoading ? (
+                      <div className="flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="size-4 animate-spin" /> מכין תצוגה מקדימה של המסמך לבדיקה…
+                      </div>
+                    ) : previewUrl ? (
+                      preparedLinkQ.data?.mime?.startsWith("image/") ? (
+                        <img src={previewUrl} alt={selectedDoc.title} className="max-h-56 w-full object-contain p-2" />
+                      ) : (
+                        <iframe
+                          src={previewUrl}
+                          title={`תצוגה מקדימה — ${selectedDoc.title}`}
+                          className="h-52 w-full border-0"
+                        />
+                      )
+                    ) : (
+                      <div className="flex h-28 items-center justify-center px-3 text-center text-xs text-muted-foreground">
+                        לא ניתן להציג תצוגה מוטמעת — לחץ &quot;חלון מלא&quot; כדי לפתוח ולבדוק את המסמך.
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                <label
+                  className={`mt-2.5 flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-extrabold transition-colors ${
+                    isCurrentVerified
+                      ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                      : "border-amber-300 bg-amber-50 text-amber-950"
+                  }`}
                 >
-                  {documents.map((doc) => (
-                    <option key={doc.key} value={doc.key}>
-                      [{doc.docKindLabel}] {doc.title}{doc.subtitle ? ` — ${doc.subtitle}` : ""}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
+                  <Checkbox
+                    checked={isCurrentVerified}
+                    onCheckedChange={(val) =>
+                      setVerifiedByKey((prev) => ({ ...prev, [selectedDoc.key]: val }))
+                    }
+                    label="בדקתי ואישרתי את המסמך לפני שליחה"
+                  />
+                  <span>
+                    בדקתי את תוכן המסמך ({selectedDoc.docKindLabel}), הסכומים ופרטי הלקוח ואני מאשר/ת שליחה ללקוח
+                  </span>
+                </label>
+              </div>
+            ) : null}
 
             {contacts.length > 0 ? (
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <p className="text-xs font-semibold text-muted-foreground">בחירה מהירה מאנשי הקשר של הלקוח:</p>
                 <div className="flex flex-wrap gap-1.5">
                   {contacts.map((c) => {
@@ -490,7 +585,7 @@ export function ClientDocumentWhatsappDialog({
             >
               <Textarea
                 id="wa-client-message"
-                rows={4}
+                rows={3}
                 value={message}
                 onChange={(e) => {
                   setMessageTouched(true);
@@ -500,10 +595,10 @@ export function ClientDocumentWhatsappDialog({
               />
             </Field>
 
-            {preparedLinkQ.data?.shareUrl ? (
+            {preparedLinkQ.data?.shareUrl && isCurrentVerified ? (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs">
                 <span className="truncate text-muted-foreground">
-                  קובץ מוכן לשליחה: <strong className="text-foreground">{preparedLinkQ.data.fileName}</strong>
+                  קובץ מאושר לשליחה: <strong className="text-foreground">{preparedLinkQ.data.fileName}</strong>
                 </span>
                 <button
                   type="button"
