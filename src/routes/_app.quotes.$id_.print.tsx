@@ -9,20 +9,11 @@ import { Button } from "@/components/ui/button";
 import { ErrorState, LtrText, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
 import { sameDisplayName, todayISO } from "@/lib/format";
 import {
-  QUOTE_STATUS_LABELS,
-  computeQuoteTotals,
-  dateShortYY,
-  money0,
-  money2,
-  nextQuoteNumber,
-  quoteIssueDate,
-  quoteItemLineTotal,
-  quoteItemQuantity,
-  quoteTermsText,
-  splitLines,
-  weekdayLetter,
+  QUOTE_STATUS_LABELS, computeQuoteTotals, dateShortYY, money0, money2, nextQuoteNumber,
+  quoteIssueDate, quoteItemLineTotal, quoteItemQuantity, quoteTermsText, splitLines, weekdayLetter,
 } from "@/lib/quotes";
 import { OFFICE_EMAIL, OFFICE_PHONE, OFFICE_WHATSAPP_URL } from "@/lib/quote-email";
+import { useSmartBack } from "@/lib/nav-memory";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
@@ -47,23 +38,11 @@ function OfficialWhatsappBadge() {
   );
 }
 
-function buildQuoteFileTitle(
-  clientName?: string | null,
-  eventDate?: string | null,
-  venue?: string | null,
-  quoteNumber?: string | null,
-): string {
+function buildQuoteFileTitle(clientName?: string | null, eventDate?: string | null, venue?: string | null, quoteNumber?: string | null): string {
   const isoDate = String(eventDate ?? "").slice(0, 10);
-  const formattedDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate)
-    ? `${isoDate.slice(8, 10)}.${isoDate.slice(5, 7)}.${isoDate.slice(0, 4)}`
-    : "";
+  const formattedDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? `${isoDate.slice(8, 10)}.${isoDate.slice(5, 7)}.${isoDate.slice(0, 4)}` : "";
   const parts = [clientName, formattedDate, venue]
-    .map((part) =>
-      String(part ?? "")
-        .replace(/[\\/:*?"<>|\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim(),
-    )
+    .map((p) => String(p ?? "").replace(/[\\/:*?"<>|\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim())
     .filter(Boolean);
   return parts.length ? parts.join(" ") : `הצעת-מחיר-${quoteNumber || "quote"}`;
 }
@@ -72,6 +51,7 @@ function QuotePrintPage() {
   const { id } = Route.useParams();
   const { user, profile, can } = useSession();
   const navigate = useNavigate();
+  const smartBack = useSmartBack("quote", "/quotes", "חזרה להצעות");
   const canView = can("quotes");
   const canEdit = can("quotes", "edit");
   const canCreateEvent = canEdit && can("clients", "edit");
@@ -100,7 +80,10 @@ function QuotePrintPage() {
   const event = (eventsQ.data ?? []).find((e) => e.id === quote?.event_id) ?? null;
   const eventAddress = quote?.event_address?.trim() || event?.address || null;
   const resolvedEventDate =
-    quote?.event_date || (event as { event_date?: string | null; start_date?: string | null } | null)?.event_date || (event as { start_date?: string | null } | null)?.start_date || null;
+    quote?.event_date ||
+    (event as { event_date?: string | null; start_date?: string | null } | null)?.event_date ||
+    (event as { start_date?: string | null } | null)?.start_date ||
+    null;
   const resolvedVenue = quote?.venue?.trim() || (event as { venue?: string | null } | null)?.venue || null;
   const pdfFileTitle = useMemo(
     () => (quote ? buildQuoteFileTitle(quote.client_name, resolvedEventDate, resolvedVenue, quote.quote_number) : ""),
@@ -111,26 +94,17 @@ function QuotePrintPage() {
     if (!pdfFileTitle) return;
     const prevTitle = document.title;
     document.title = pdfFileTitle;
-    return () => {
-      document.title = prevTitle;
-    };
+    return () => { document.title = prevTitle; };
   }, [pdfFileTitle]);
 
   const totals = useMemo(
-    () =>
-      computeQuoteTotals(
-        items,
-        quote?.discount_type ?? "percent",
-        quote?.discount_value ?? 0,
-        quote?.vat_rate ?? 18,
-      ),
+    () => computeQuoteTotals(items, quote?.discount_type ?? "percent", quote?.discount_value ?? 0, quote?.vat_rate ?? 18),
     [items, quote?.discount_type, quote?.discount_value, quote?.vat_rate],
   );
 
   const vatRateNum = Math.max(0, Number(quote?.vat_rate ?? 18) || 0);
   const vatFactor = 1 + vatRateNum / 100;
-  const termsText = quote ? quoteTermsText(quote) : "";
-  const termLines = splitLines(termsText);
+  const termLines = splitLines(quote ? quoteTermsText(quote) : "");
   const noteLines = splitLines(quote?.notes);
   const issueDate = quote ? quoteIssueDate(quote) : "";
 
@@ -140,11 +114,7 @@ function QuotePrintPage() {
     return (
       <ErrorState
         message="לא הצלחנו לטעון את ההצעה. נסה שוב."
-        onRetry={() => {
-          quoteQ.refetch();
-          itemsQ.refetch();
-          sectionsQ.refetch();
-        }}
+        onRetry={() => { quoteQ.refetch(); itemsQ.refetch(); sectionsQ.refetch(); }}
       />
     );
   }
@@ -154,91 +124,46 @@ function QuotePrintPage() {
     const prevTitle = document.title;
     document.title = pdfFileTitle;
     window.print();
-    window.setTimeout(() => {
-      document.title = prevTitle;
-    }, 1000);
+    window.setTimeout(() => { document.title = prevTitle; }, 1000);
   }
 
   async function duplicateQuote() {
     if (!quote) return;
     setBusy(true);
     const newId = crypto.randomUUID();
-    const newNumber = nextQuoteNumber(quotes.map((item) => item.quote_number), settings?.quote_number_prefix ?? "");
+    const newNumber = nextQuoteNumber(quotes.map((it) => it.quote_number), settings?.quote_number_prefix ?? "");
     const { error } = await db.from("quotes").insert({
-      id: newId,
-      quote_number: newNumber,
-      client_id: quote.client_id,
-      client_name: quote.client_name,
-      client_address: quote.client_address,
-      venue: quote.venue,
-      subject: quote.subject,
-      event_id: null,
-      event_date: quote.event_date,
-      quote_date: todayISO(),
-      issue_date: todayISO(),
-      valid_until: quote.valid_until,
-      print_date: todayISO(),
-      currency: "ILS",
-      status: "draft",
-      discount_type: quote.discount_type,
-      discount_value: quote.discount_value,
-      vat_rate: quote.vat_rate,
-      notes: quote.notes,
-      terms: quote.terms,
-      terms_text: quote.terms_text,
-      subtotal: totals.subtotal,
-      discount_amount: totals.discountAmount,
-      total_before_vat: totals.afterDiscount,
-      vat_amount: totals.vatAmount,
-      grand_total: totals.grandTotal,
+      id: newId, quote_number: newNumber, client_id: quote.client_id, client_name: quote.client_name,
+      client_address: quote.client_address, venue: quote.venue, subject: quote.subject, event_id: null,
+      event_date: quote.event_date, quote_date: todayISO(), issue_date: todayISO(), valid_until: quote.valid_until,
+      print_date: todayISO(), currency: "ILS", status: "draft", discount_type: quote.discount_type,
+      discount_value: quote.discount_value, vat_rate: quote.vat_rate, notes: quote.notes, terms: quote.terms,
+      terms_text: quote.terms_text, subtotal: totals.subtotal, discount_amount: totals.discountAmount,
+      total_before_vat: totals.afterDiscount, vat_amount: totals.vatAmount, grand_total: totals.grandTotal,
       created_by: user?.id ?? null,
     });
-    if (error) {
-      setBusy(false);
-      toast.error("לא הצלחנו לשכפל את ההצעה");
-      return;
-    }
+    if (error) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+
     const sectionMap = new Map<string, string>();
     const newSections = sections.map((section, index) => {
       const sectionId = crypto.randomUUID();
       sectionMap.set(section.id, sectionId);
-      return {
-        id: sectionId,
-        quote_id: newId,
-        name: section.name,
-        sort_order: index,
-        show_section_totals: section.show_section_totals,
-      };
+      return { id: sectionId, quote_id: newId, name: section.name, sort_order: index, show_section_totals: section.show_section_totals };
     });
     if (newSections.length) {
       const { error: sectionError } = await db.from("quote_sections").insert(newSections);
-      if (sectionError) {
-        setBusy(false);
-        toast.error("לא הצלחנו לשכפל את ההצעה");
-        return;
-      }
+      if (sectionError) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
     }
     const newItems = items.map((item, index) => ({
-      id: crypto.randomUUID(),
-      quote_id: newId,
+      id: crypto.randomUUID(), quote_id: newId,
       section_id: item.section_id ? sectionMap.get(item.section_id) ?? null : null,
-      sort_order: index,
-      name: item.name,
-      description: item.description,
-      qty: quoteItemQuantity(item),
-      quantity: quoteItemQuantity(item),
-      unit: item.unit,
-      unit_price: item.unit_price,
-      line_total: quoteItemLineTotal(item),
-      is_optional: item.is_optional,
+      sort_order: index, name: item.name, description: item.description,
+      qty: quoteItemQuantity(item), quantity: quoteItemQuantity(item),
+      unit: item.unit, unit_price: item.unit_price, line_total: quoteItemLineTotal(item), is_optional: item.is_optional,
     }));
     if (newItems.length) {
       const { error: itemError } = await db.from("quote_items").insert(newItems);
-      if (itemError) {
-        setBusy(false);
-        toast.error("לא הצלחנו לשכפל את ההצעה");
-        return;
-      }
+      if (itemError) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
     }
     setBusy(false);
     toast.success("ההצעה שוכפלה כהצעה עצמאית ללא שיוך לאירוע");
@@ -252,24 +177,14 @@ function QuotePrintPage() {
       .from<{ id: string }>("events")
       .insert({
         title: quote.subject || quote.venue || `אירוע ${quote.quote_number}`,
-        client_id: quote.client_id,
-        event_type: "אחר",
-        event_date: quote.event_date || todayISO(),
-        venue: quote.venue,
-        address: quote.client_address,
-        status: "נסגר",
-        sales_rep_id: user?.id ?? null,
-        sales_rep_name: profile?.full_name ?? null,
-        notes: quote.notes,
-        total_amount: totals.grandTotal,
+        client_id: quote.client_id, event_type: "אחר", event_date: quote.event_date || todayISO(),
+        venue: quote.venue, address: quote.client_address, status: "נסגר",
+        sales_rep_id: user?.id ?? null, sales_rep_name: profile?.full_name ?? null,
+        notes: quote.notes, total_amount: totals.grandTotal,
       })
       .select("id")
       .single();
-    if (error || !data?.id) {
-      setBusy(false);
-      toast.error("לא הצלחנו ליצור אירוע מההצעה");
-      return;
-    }
+    if (error || !data?.id) { setBusy(false); toast.error("לא הצלחנו ליצור אירוע מההצעה"); return; }
     await db.from("quotes").update({ event_id: data.id }).eq("id", quote.id);
     setBusy(false);
     toast.success("האירוע נוצר");
@@ -279,9 +194,21 @@ function QuotePrintPage() {
   return (
     <div>
       <div className="print-hidden mb-4 flex flex-wrap items-center justify-between gap-2">
-        <Button asChild variant="outline">
-          <Link to="/quotes"><ArrowRight className="size-4" /> חזרה להצעות</Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" onClick={smartBack.goBack}>
+            <ArrowRight className="size-4" /> {smartBack.primary.label}
+          </Button>
+          {smartBack.hubShortcut ? (
+            <Button type="button" variant="ghost" onClick={smartBack.goToHubShortcut}>
+              {smartBack.hubShortcut.label}
+            </Button>
+          ) : null}
+          {smartBack.primary.pathname !== "/quotes" ? (
+            <Button asChild variant="ghost">
+              <Link to="/quotes">לכל ההצעות</Link>
+            </Button>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusPill status={QUOTE_STATUS_LABELS[quote.status]} />
           {canEdit ? (
@@ -381,9 +308,7 @@ function QuotePrintPage() {
           {quote.venue ? <p><span className="font-semibold">{quote.venue.trim().startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>{quote.venue.trim()}</p> : null}
           {eventAddress ? <p><span className="font-semibold">כתובת האירוע:</span> {eventAddress}</p> : null}
           {quote.client_address ? <p><span className="font-semibold">כתובת הלקוח:</span> {quote.client_address}</p> : null}
-          {quote.event_date ? (
-            <p><span className="font-semibold">בתאריך:</span> יום {weekdayLetter(quote.event_date)}, {dateShortYY(quote.event_date)}</p>
-          ) : null}
+          {quote.event_date ? <p><span className="font-semibold">בתאריך:</span> יום {weekdayLetter(quote.event_date)}, {dateShortYY(quote.event_date)}</p> : null}
           {quote.event_contact_name ? (
             <p>
               <span className="font-semibold">איש קשר באירוע:</span> {quote.event_contact_name}
@@ -434,11 +359,7 @@ function QuotePrintPage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {images.map((image) => (
                 <figure key={image.id} className="break-inside-avoid">
-                  <img
-                    src={image.data_url}
-                    alt={image.caption ?? ""}
-                    className="w-full rounded border border-gray-200 object-contain"
-                  />
+                  <img src={image.data_url} alt={image.caption ?? ""} className="w-full rounded border border-gray-200 object-contain" />
                   {image.caption ? <figcaption className="mt-1 text-xs text-gray-600">{image.caption}</figcaption> : null}
                 </figure>
               ))}
@@ -455,9 +376,7 @@ function QuotePrintPage() {
               </tr>
               {totals.discountAmount > 0 ? (
                 <tr>
-                  <td className="py-1 text-gray-700">
-                    הנחה {quote.discount_type === "percent" ? `${Number(quote.discount_value)}%` : ""}
-                  </td>
+                  <td className="py-1 text-gray-700">הנחה {quote.discount_type === "percent" ? `${Number(quote.discount_value)}%` : ""}</td>
                   <td className="num py-1 text-end">{money2(totals.discountAmount)}</td>
                 </tr>
               ) : null}
@@ -482,9 +401,7 @@ function QuotePrintPage() {
             <p className="font-bold">נספחים ומפרטים טכניים המצורפים להצעה זו:</p>
             <ul className="mt-1 list-disc space-y-0.5 pe-4">
               {printableSpecs.map((sp) => (
-                <li key={sp.id}>
-                  <span className="font-semibold">{sp.title}</span> ({sp.file_name})
-                </li>
+                <li key={sp.id}><span className="font-semibold">{sp.title}</span> ({sp.file_name})</li>
               ))}
             </ul>
           </div>
@@ -494,9 +411,7 @@ function QuotePrintPage() {
           <div className="mt-6">
             <h2 className="mb-2 text-base font-bold">הערות</h2>
             <div className="space-y-1 text-sm">
-              {noteLines.map((line, index) => (
-                <p key={index}>{line}</p>
-              ))}
+              {noteLines.map((line, index) => <p key={index}>{line}</p>)}
             </div>
           </div>
         ) : null}
@@ -527,12 +442,7 @@ function QuotePrintPage() {
         </div>
       </div>
 
-      <QuoteEmailDialog
-        open={emailOpen}
-        onOpenChange={setEmailOpen}
-        quote={quote}
-        defaultEmail={client?.email ?? ""}
-      />
+      <QuoteEmailDialog open={emailOpen} onOpenChange={setEmailOpen} quote={quote} defaultEmail={client?.email ?? ""} />
       <ClientDocumentWhatsappDialog
         open={whatsappOpen}
         onOpenChange={setWhatsappOpen}
@@ -548,10 +458,7 @@ function QuotePrintPage() {
         open={paperlessOpen}
         onOpenChange={setPaperlessOpen}
         quote={quote}
-        onIssued={() => {
-          quoteQ.refetch();
-          quotesQ.refetch();
-        }}
+        onIssued={() => { quoteQ.refetch(); quotesQ.refetch(); }}
       />
     </div>
   );
