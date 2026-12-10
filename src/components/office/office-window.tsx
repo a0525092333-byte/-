@@ -202,6 +202,20 @@ export function describeRideForMember(
   return "הגעה עצמאית / יתואם במחסן";
 }
 
+export const WORKER_OFFICE_HOURS_FOOTER = [
+  "───────────────",
+  "🕘 הודעה זו נשלחה מהמשרד של נס מולטימדיה (המשרד פעיל בין השעות 09:00–15:30).",
+  "לכל שינוי או שאלה נא להתקשר או לשלוח הודעה:",
+  "",
+  "• נתי גור אריה",
+  "📞 חיוג: 052-8815995",
+  "💬 וואטסאפ: https://wa.me/972528815995",
+  "",
+  "• ישי תשובה",
+  "📞 חיוג: 055-9540574",
+  "💬 וואטסאפ: https://wa.me/972559540574",
+].join("\n");
+
 export function buildWorkerDayWhatsappMessage({
   member,
   dayDate,
@@ -284,6 +298,7 @@ export function buildWorkerDayWhatsappMessage({
     if (task.event_id) lines.push(`דוח אירוע וסקיצות: ${origin}/events/${task.event_id}/crew-sheet`);
     lines.push("");
   });
+  lines.push(WORKER_OFFICE_HOURS_FOOTER);
   return lines.join("\n").trim();
 }
 
@@ -800,6 +815,7 @@ export function DailyWhatsappDialog({
       lines.push(`  צוות: ${names.join(", ") || "טרם שובץ"}`);
       lines.push("");
     }
+    lines.push(WORKER_OFFICE_HOURS_FOOTER);
     await navigator.clipboard.writeText(lines.join("\n").trim());
     toast.success("הסידור המרוכז הועתק — אפשר להדביק בקבוצת הוואטסאפ");
   }
