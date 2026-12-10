@@ -1225,6 +1225,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         </div>
       </div>
 
+      <QuoteConfidentialBox
+        quoteId={savedId ?? quoteId}
+        quoteNetBeforeVat={totals.afterDiscount}
+        vatRate={vatRateNum}
+      />
+
       <Dialog open={contactDialogOpen} onOpenChange={(o) => { if (!contactSaving) setContactDialogOpen(o); }} title="איש קשר חדש" description={form.client_id ? "יתווסף לרשימת אנשי הקשר של הלקוח וייבחר לאירוע" : "יישמר בהצעה זו (לא נבחר לקוח מהרשימה)"} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setContactDialogOpen(false)} disabled={contactSaving}>ביטול</Button><Button type="button" onClick={addContact} disabled={contactSaving}>{contactSaving ? "שומר…" : "הוספה"}</Button></div>}>
         <div className="grid gap-3">
           <Field label="שם מלא" htmlFor="new-contact-name"><Input id="new-contact-name" value={newContact.full_name} onChange={(e) => setNewContact((c) => ({ ...c, full_name: e.target.value }))} className="h-11" /></Field>
