@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
@@ -122,6 +122,7 @@ function AccountingHubPage() {
   const [eventFormOpen, setEventFormOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<EventRow | null>(null);
   const [editingClient, setEditingClient] = useState<ClientWithTax | null>(null);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
 
   const [issueTarget, setIssueTarget] = useState<{
@@ -131,6 +132,64 @@ function AccountingHubPage() {
 
   const [waTarget, setWaTarget] = useState<AccountingRow | null>(null);
   const [emailTarget, setEmailTarget] = useState<AccountingRow | null>(null);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const headerCardRef = useRef<HTMLDivElement>(null);
+  const tableZoneRef = useRef<HTMLDivElement>(null);
+  const desktopScrollRef = useRef<HTMLDivElement>(null);
+  const mobileScrollRef = useRef<HTMLDivElement>(null);
+  const [tableHeight, setTableHeight] = useState<number | null>(null);
+
+  // נעילת החלק העליון במקומו וחישוב מדויק של גובה אזור הגלילה של טבלת האירועים בלבד
+  useLayoutEffect(() => {
+    if (!canAccessAccounting || eventsQ.isLoading || clientsQ.isLoading || quotesQ.isLoading) return;
+
+    function updateHeight() {
+      const zone = tableZoneRef.current;
+      if (!zone) return;
+      if (window.scrollY !== 0 && window.innerHeight >= 520) {
+        window.scrollTo(0, 0);
+      }
+      const vh = window.visualViewport?.height ?? window.innerHeight;
+      const zoneTop = zone.getBoundingClientRect().top;
+      const isDesktop = window.innerWidth >= 1024;
+      const bottomClearance = isDesktop ? 14 : 76;
+      const nextH = Math.max(240, Math.floor(vh - zoneTop - bottomClearance));
+      setTableHeight((prev) => (prev === nextH ? prev : nextH));
+    }
+
+    updateHeight();
+    const raf = requestAnimationFrame(updateHeight);
+
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateHeight) : null;
+    if (ro && headerCardRef.current) ro.observe(headerCardRef.current);
+    if (ro && rootRef.current?.parentElement) ro.observe(rootRef.current.parentElement);
+
+    window.addEventListener("resize", updateHeight);
+    window.visualViewport?.addEventListener("resize", updateHeight);
+
+    const prevHtmlOverflow = document.documentElement.style.overflowY;
+    const prevBodyOverflow = document.body.style.overflowY;
+    if (window.innerHeight >= 520) {
+      document.documentElement.style.overflowY = "hidden";
+      document.body.style.overflowY = "hidden";
+    }
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener("resize", updateHeight);
+      window.visualViewport?.removeEventListener("resize", updateHeight);
+      document.documentElement.style.overflowY = prevHtmlOverflow;
+      document.body.style.overflowY = prevBodyOverflow;
+    };
+  }, [canAccessAccounting, eventsQ.isLoading, clientsQ.isLoading, quotesQ.isLoading]);
+
+  // איפוס גלילת הטבלה לראש הרשימה בעת מעבר בין חודשים / שנים / סינון
+  useEffect(() => {
+    desktopScrollRef.current?.scrollTo({ top: 0 });
+    mobileScrollRef.current?.scrollTo({ top: 0 });
+  }, [selectedYear, selectedMonth, statusFilter, search, sortDir]);
 
   const events = eventsQ.data ?? [];
   const clients = (clientsQ.data ?? []) as ClientWithTax[];
@@ -220,7 +279,6 @@ function AccountingHubPage() {
     });
   }, [events, clients, quotes, finance, paperlessDocs, extraFilesByEvent]);
 
-  // שורות המסוננות לפי שנה + חיפוש טקסט (לצורך ספירת אירועים על 12 לחצני החודשים)
   const yearAndSearchRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
@@ -244,7 +302,6 @@ function AccountingHubPage() {
     });
   }, [rows, selectedYear, search]);
 
-  // מונה אירועים לכל אחד מ-12 החודשים בשנה הנבחרת (מתחשב בסטטוס אם נבחר סינון סטטוס)
   const monthCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     let totalInYear = 0;
@@ -256,13 +313,11 @@ function AccountingHubPage() {
     return { counts, totalInYear };
   }, [yearAndSearchRows, statusFilter]);
 
-  // שורות התקופה הנבחרת (שנה + חודש + חיפוש) לחישוב מדויק של 2 החלוניות העליונות
   const periodRows = useMemo(() => {
     if (selectedMonth === "all") return yearAndSearchRows;
     return yearAndSearchRows.filter((r) => r.evMonth === selectedMonth);
   }, [yearAndSearchRows, selectedMonth]);
 
-  // חישוב 2 החלוניות בלבד: 1) ממתין לתשלום בלבד  2) נגבה בפועל לפי סטטוס "שולם"
   const kpis = useMemo(() => {
     let waitingSum = 0;
     let waitingCount = 0;
@@ -280,7 +335,6 @@ function AccountingHubPage() {
     return { waitingSum, waitingCount, paidSum, paidCount };
   }, [periodRows]);
 
-  // שורות הטבלה הסופיות (כולל סינון סטטוס ומיון תאריך)
   const filtered = useMemo(() => {
     const list = statusFilter === "all"
       ? [...periodRows]
@@ -368,11 +422,12 @@ function AccountingHubPage() {
     toast.success("קובץ האקסל (CSV) הורד בהצלחה");
   }
 
+  const fixedBoxStyle = tableHeight ? { height: `${tableHeight}px` } : undefined;
+
   return (
-    <div className="space-y-2.5">
-      {/* סרגל עליון קומפקטי במיוחד — 2 שורות דקות בלבד (כותרת + 2 חלוניות סיכום + חיפוש/פעולות + שנים ו-12 חודשים) */}
-      <div className="rounded-xl border border-border bg-card px-3 py-2 shadow-2xs">
-        {/* שורה 1: כותרת + ממתין לתשלום + נגבה (שולם) + חיפוש, סטטוס וכפתורים */}
+    <div ref={rootRef} className="flex flex-col gap-2.5 lg:-mb-9">
+      {/* חלק עליון קבוע (אינו נגלל לעולם): סרגל סיכום, חיפוש, שנים ו-12 חודשים */}
+      <div ref={headerCardRef} className="shrink-0 rounded-xl border border-border bg-card px-3 py-2 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 pe-1">
             <h1 className="whitespace-nowrap text-base font-black tracking-tight text-foreground">
@@ -433,7 +488,7 @@ function AccountingHubPage() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="חיפוש לקוח, ח.פ., מיקום, מס׳…"
-                className="h-8 w-44 pe-8 text-xs xl:w-56"
+                className="h-8 w-44 pe-8 text-xs xl:w-52"
                 aria-label="חיפוש בהנהלת חשבונות"
               />
             </div>
@@ -451,6 +506,17 @@ function AccountingHubPage() {
             </select>
 
             <QuoteImportButton />
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 px-2.5 text-xs"
+              onClick={() => setLedgerOpen(true)}
+              title="יומן תנועות ותקבולים ידניים"
+            >
+              <Wallet className="size-3.5" /> תנועות ({finance.length})
+            </Button>
 
             <Button type="button" size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={exportCsv} title="ייצוא התצוגה הנוכחית לקובץ CSV">
               <Download className="size-3.5" /> CSV
@@ -470,7 +536,7 @@ function AccountingHubPage() {
           </div>
         </div>
 
-        {/* שורה 2: לחצן רשימת שנים לבחירה + כל השנה + 12 לחצני חודשי השנה הלועזיים בשורה אחת דקה */}
+        {/* שורה 2: לחצן רשימת שנים לבחירה + כל השנה + 12 לחצני חודשי השנה הלועזיים */}
         <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:flex-nowrap">
           <div className="relative inline-flex shrink-0 items-center">
             <CalendarDays className="pointer-events-none absolute start-2.5 size-3.5 text-indigo-700" />
@@ -551,66 +617,73 @@ function AccountingHubPage() {
         </div>
       </div>
 
-      {!filtered.length ? (
-        <div className="rounded-xl border border-border bg-card">
-          <EmptyState
-            icon={Wallet}
-            title="לא נמצאו אירועים בתקופה שנבחרה"
-            description={
-              hasActiveFilters
-                ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
-                : "עדיין לא נוצרו אירועים במערכת."
-            }
-            action={
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {hasActiveFilters ? (
-                  <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
-                    <RotateCcw className="size-4" /> הצג את כל השנה
-                  </Button>
-                ) : null}
-                <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
-                  <Plus className="size-4" /> אירוע חדש
-                </Button>
-              </div>
-            }
-          />
-        </div>
-      ) : (
-        <>
-          {/* טבלת 10 העמודות במדויק לפי סדר העבודה של הנהלת החשבונות */}
-          <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:block">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1260px] border-collapse text-xs">
-                <thead>
-                  <tr className="border-b-2 border-border bg-slate-900 text-[11px] font-extrabold text-white">
-                    <th className="px-2.5 py-2.5 text-start">
-                      <button
-                        type="button"
-                        onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                        className="inline-flex items-center gap-1 hover:text-indigo-200"
-                        title="לחץ להיפוך סדר המיון לפי תאריך"
-                      >
-                        <span>1. תאריך</span>
-                        {sortDir === "asc" ? (
-                          <ChevronUp className="size-3.5 text-indigo-300" />
-                        ) : (
-                          <ChevronDown className="size-3.5 text-indigo-300" />
-                        )}
-                      </button>
-                    </th>
-                    <th className="px-2.5 py-2.5 text-start">2. שם לקוח</th>
-                    <th className="px-2.5 py-2.5 text-start">3. מיקום האירוע</th>
-                    <th className="px-2.5 py-2.5 text-start">4. סטטוס</th>
-                    <th className="px-2.5 py-2.5 text-start">5. סכום האירוע</th>
-                    <th className="px-2.5 py-2.5 text-center">6. הפק חשבון עסקה</th>
-                    <th className="px-2.5 py-2.5 text-center">7. הפק חשבונית מס</th>
-                    <th className="px-2 py-2.5 text-center">8. וואטסאפ</th>
-                    <th className="px-2 py-2.5 text-center">9. מייל</th>
-                    <th className="px-2.5 py-2.5 text-center">10. הצעת מחיר</th>
+      {/* אזור טבלת האירועים: הכותרת הכהה קבועה בראש הטבלה והגלילה מתבצעת אך ורק בשורות האירועים */}
+      <div ref={tableZoneRef} className="min-h-0 flex-1">
+        {/* טבלת 10 העמודות לדסקטופ — כותרת sticky top-0 קבועה וגלילה פנימית בלבד */}
+        <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:block">
+          <div
+            ref={desktopScrollRef}
+            style={fixedBoxStyle}
+            className="overflow-auto overscroll-contain"
+          >
+            <table className="w-full min-w-[1260px] border-separate border-spacing-0 text-xs">
+              <thead>
+                <tr className="text-[11px] font-extrabold text-white">
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">
+                    <button
+                      type="button"
+                      onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                      className="inline-flex items-center gap-1 hover:text-indigo-200"
+                      title="לחץ להיפוך סדר המיון לפי תאריך"
+                    >
+                      <span>1. תאריך</span>
+                      {sortDir === "asc" ? (
+                        <ChevronUp className="size-3.5 text-indigo-300" />
+                      ) : (
+                        <ChevronDown className="size-3.5 text-indigo-300" />
+                      )}
+                    </button>
+                  </th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">2. שם לקוח</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">3. מיקום האירוע</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">4. סטטוס</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">5. סכום האירוע</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">6. הפק חשבון עסקה</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">7. הפק חשבונית מס</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2 py-2.5 text-center">8. וואטסאפ</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2 py-2.5 text-center">9. מייל</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">10. הצעת מחיר</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!filtered.length ? (
+                  <tr>
+                    <td colSpan={10} className="px-4 py-12">
+                      <EmptyState
+                        icon={Wallet}
+                        title="לא נמצאו אירועים בתקופה שנבחרה"
+                        description={
+                          hasActiveFilters
+                            ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
+                            : "עדיין לא נוצרו אירועים במערכת."
+                        }
+                        action={
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            {hasActiveFilters ? (
+                              <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                                <RotateCcw className="size-4" /> הצג את כל השנה
+                              </Button>
+                            ) : null}
+                            <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
+                              <Plus className="size-4" /> אירוע חדש
+                            </Button>
+                          </div>
+                        }
+                      />
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-border/70">
-                  {filtered.map((r) => {
+                ) : (
+                  filtered.map((r) => {
                     const statusOptions = EVENT_STATUSES.includes(r.event.status as (typeof EVENT_STATUSES)[number])
                       ? EVENT_STATUSES
                       : [r.event.status, ...EVENT_STATUSES];
@@ -618,7 +691,7 @@ function AccountingHubPage() {
                     return (
                       <tr key={r.event.id} className="transition-colors hover:bg-muted/35">
                         {/* 1. תאריך */}
-                        <td className="whitespace-nowrap px-2.5 py-2 align-middle">
+                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2 align-middle">
                           <Link
                             to="/events/$id"
                             params={{ id: r.event.id }}
@@ -635,7 +708,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 2. שם לקוח עם קישור לכרטיס לקוח */}
-                        <td className="max-w-[180px] px-2.5 py-2 align-middle">
+                        <td className="max-w-[180px] border-b border-border/70 px-2.5 py-2 align-middle">
                           {r.client ? (
                             <button
                               type="button"
@@ -676,7 +749,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 3. מיקום האירוע */}
-                        <td className="max-w-[165px] px-2.5 py-2 align-middle">
+                        <td className="max-w-[165px] border-b border-border/70 px-2.5 py-2 align-middle">
                           <div className="flex items-start justify-between gap-1">
                             <div className="min-w-0">
                               <p className="truncate font-semibold text-foreground" title={r.event.venue || ""}>
@@ -703,7 +776,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 4. סטטוס עם שינוי מיידי */}
-                        <td className="px-2.5 py-2 align-middle">
+                        <td className="border-b border-border/70 px-2.5 py-2 align-middle">
                           <select
                             aria-label={`סטטוס אירוע ${r.clientName}`}
                             value={r.event.status}
@@ -720,7 +793,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 5. סכום האירוע */}
-                        <td className="whitespace-nowrap px-2.5 py-2 align-middle">
+                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2 align-middle">
                           <p className="num text-xs font-black text-foreground">
                             {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
                           </p>
@@ -737,8 +810,8 @@ function AccountingHubPage() {
                           ) : null}
                         </td>
 
-                        {/* 6. הפק חשבון עסקה (לאחר פתיחה, בדיקה ואישור הצעת המחיר) */}
-                        <td className="px-2.5 py-2 text-center align-middle">
+                        {/* 6. הפק חשבון עסקה */}
+                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
                           <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
@@ -769,8 +842,8 @@ function AccountingHubPage() {
                           </div>
                         </td>
 
-                        {/* 7. הפק חשבונית מס מפייפרלס (עם חסימת ח.פ. חסר + בדיקה ואישור) */}
-                        <td className="px-2.5 py-2 text-center align-middle">
+                        {/* 7. הפק חשבונית מס מפייפרלס */}
+                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
                           <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
@@ -811,7 +884,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 8. שליחת מסמכים ללקוח בוואטסאפ */}
-                        <td className="px-2 py-2 text-center align-middle">
+                        <td className="border-b border-border/70 px-2 py-2 text-center align-middle">
                           <Button
                             type="button"
                             variant="outline"
@@ -830,7 +903,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 9. שליחת מסמכים ללקוח במייל */}
-                        <td className="px-2 py-2 text-center align-middle">
+                        <td className="border-b border-border/70 px-2 py-2 text-center align-middle">
                           <Button
                             type="button"
                             variant="outline"
@@ -849,7 +922,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 10. הצעת מחיר עם גישה לתיקון נתונים בהצעה */}
-                        <td className="px-2.5 py-2 text-center align-middle">
+                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
                           {r.latestQuote ? (
                             <div className="inline-flex items-center gap-1">
                               <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-[11px] font-extrabold">
@@ -874,153 +947,191 @@ function AccountingHubPage() {
                         </td>
                       </tr>
                     );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
+        </div>
 
-          {/* תצוגת מובייל / טאבלט מותאמת עם כל 10 הפעולות */}
-          <div className="grid gap-2.5 lg:hidden">
-            <div className="flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground"
-              >
-                <ArrowUpDown className="size-3.5" />
-                {sortDir === "asc" ? "תאריך: מהקרוב לרחוק" : "תאריך: מהרחוק לקרוב"}
-              </button>
-            </div>
-            {filtered.map((r) => (
-              <div key={r.event.id} className="space-y-2.5 rounded-xl border border-border bg-card p-3 shadow-2xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="num rounded bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-900">
-                        {dateShort(r.event.event_date)}
-                      </span>
-                      {r.client ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditingClient(r.client)}
-                          className="truncate text-sm font-black text-indigo-950 underline"
-                        >
-                          {r.clientName}
-                        </button>
-                      ) : (
-                        <span className="truncate text-sm font-black text-foreground">{r.clientName}</span>
-                      )}
-                    </div>
-                    <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground">
-                      <MapPin className="size-3.5 shrink-0" />
-                      {r.event.venue || r.event.address || "ללא מיקום"}
-                    </p>
-                    {!r.hasTaxId ? (
-                      <span className="mt-1 inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[10.5px] font-extrabold text-red-800">
-                        <AlertTriangle className="size-3" /> חסר ח.פ. בכרטיס לקוח
-                      </span>
+        {/* תצוגת מובייל / טאבלט — גלילה פנימית בלבד תחת הסרגל הקבוע */}
+        <div
+          ref={mobileScrollRef}
+          style={fixedBoxStyle}
+          className="space-y-2.5 overflow-y-auto overscroll-contain pe-0.5 lg:hidden"
+        >
+          {!filtered.length ? (
+            <div className="rounded-xl border border-border bg-card">
+              <EmptyState
+                icon={Wallet}
+                title="לא נמצאו אירועים בתקופה שנבחרה"
+                description={
+                  hasActiveFilters
+                    ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
+                    : "עדיין לא נוצרו אירועים במערכת."
+                }
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {hasActiveFilters ? (
+                      <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                        <RotateCcw className="size-4" /> הצג את כל השנה
+                      </Button>
                     ) : null}
-                  </div>
-
-                  <div className="text-end">
-                    <p className="num text-sm font-black text-foreground">
-                      {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
-                    </p>
-                    <select
-                      value={r.event.status}
-                      onChange={(e) => void handleStatusChange(r.event, e.target.value)}
-                      className={`mt-1 h-7 rounded-full border px-2 text-[11px] font-bold ${statusSelectTone(r.event.status)}`}
-                    >
-                      {EVENT_STATUSES.map((st) => (
-                        <option key={st} value={st} className="bg-white text-foreground">
-                          {formatStatusLabel(st)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2">
-                  <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "proforma", row: r })}>
-                    <FileCheck2 className="size-3.5" /> {r.proformaDoc ? `עסקה #${r.proformaDoc.doc_number}` : "הפק חשבון עסקה"}
-                  </Button>
-                  <Button type="button" size="sm" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}>
-                    <Receipt className="size-3.5" /> {r.taxInvoiceDoc ? `חשבונית #${r.taxInvoiceDoc.doc_number}` : "הפק חשבונית מס"}
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" className="h-8 border-emerald-300 bg-emerald-50/70 text-xs font-bold text-emerald-900" onClick={() => setWaTarget(r)}>
-                    <MessageCircle className="size-3.5 text-emerald-600" /> וואטסאפ ({r.totalLinkedDocs})
-                  </Button>
-                  <Button type="button" size="sm" variant="outline" className="h-8 border-indigo-200 bg-indigo-50/60 text-xs font-bold text-indigo-950" onClick={() => setEmailTarget(r)}>
-                    <Mail className="size-3.5 text-indigo-700" /> מייל ({r.totalLinkedDocs})
-                  </Button>
-                </div>
-
-                <div className="flex items-center justify-between border-t border-border/50 pt-2 text-xs">
-                  <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
-                    תיק אירוע מלא <ExternalLink className="inline size-3" />
-                  </Link>
-                  {r.latestQuote ? (
-                    <Button asChild size="sm" variant="outline" className="h-7 text-xs font-bold">
-                      <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
-                        <FileText className="size-3.5" /> תיקון הצעה #{r.latestQuote.quote_number}
-                      </Link>
+                    <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
+                      <Plus className="size-4" /> אירוע חדש
                     </Button>
-                  ) : (
-                    <Button asChild size="sm" variant="outline" className="h-7 border-dashed text-xs">
-                      <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
-                        <Plus className="size-3" /> צור הצעה
-                      </Link>
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* יומן תנועות כספיות ידניות בתחתית הדף (מקופל כברירת מחדל כדי לא לבזבז מקום) */}
-      <details className="rounded-xl border border-border bg-card">
-        <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2 text-xs font-bold text-muted-foreground hover:text-foreground">
-          <span>יומן תנועות ותקבולים ידניים ({finance.length})</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-7 px-2 text-xs font-bold text-primary"
-            onClick={(e) => {
-              e.preventDefault();
-              setEntryOpen(true);
-            }}
-          >
-            <Plus className="size-3.5" /> תנועה ידנית
-          </Button>
-        </summary>
-        <div className="border-t border-border">
-          {!finance.length ? (
-            <p className="px-4 py-4 text-center text-xs text-muted-foreground">אין תנועות כספיות ידניות מתועדות.</p>
+                  </div>
+                }
+              />
+            </div>
           ) : (
-            <ul className="divide-y divide-border/60">
-              {finance.slice(0, 12).map((f) => {
-                const ev = events.find((e) => e.id === f.event_id);
-                return (
-                  <li key={f.id} className="flex items-center justify-between gap-3 px-4 py-2 text-xs">
+            <>
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground"
+                >
+                  <ArrowUpDown className="size-3.5" />
+                  {sortDir === "asc" ? "תאריך: מהקרוב לרחוק" : "תאריך: מהרחוק לקרוב"}
+                </button>
+              </div>
+              {filtered.map((r) => (
+                <div key={r.event.id} className="space-y-2.5 rounded-xl border border-border bg-card p-3 shadow-2xs">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate font-semibold text-foreground">{f.kind} · {ev?.title ?? "אירוע"}</p>
-                      <p className="text-muted-foreground">{f.doc_number || "ללא אסמכתא"} · {dateShort(f.issued_at ?? f.created_at)}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="num rounded bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-900">
+                          {dateShort(r.event.event_date)}
+                        </span>
+                        {r.client ? (
+                          <button
+                            type="button"
+                            onClick={() => setEditingClient(r.client)}
+                            className="truncate text-sm font-black text-indigo-950 underline"
+                          >
+                            {r.clientName}
+                          </button>
+                        ) : (
+                          <span className="truncate text-sm font-black text-foreground">{r.clientName}</span>
+                        )}
+                      </div>
+                      <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground">
+                        <MapPin className="size-3.5 shrink-0" />
+                        {r.event.venue || r.event.address || "ללא מיקום"}
+                      </p>
+                      {!r.hasTaxId ? (
+                        <span className="mt-1 inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[10.5px] font-extrabold text-red-800">
+                          <AlertTriangle className="size-3" /> חסר ח.פ. בכרטיס לקוח
+                        </span>
+                      ) : null}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="num font-bold text-foreground">{money(f.amount)}</span>
-                      <StatusPill status={f.status} />
+
+                    <div className="text-end">
+                      <p className="num text-sm font-black text-foreground">
+                        {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
+                      </p>
+                      <select
+                        value={r.event.status}
+                        onChange={(e) => void handleStatusChange(r.event, e.target.value)}
+                        className={`mt-1 h-7 rounded-full border px-2 text-[11px] font-bold ${statusSelectTone(r.event.status)}`}
+                      >
+                        {EVENT_STATUSES.map((st) => (
+                          <option key={st} value={st} className="bg-white text-foreground">
+                            {formatStatusLabel(st)}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  </li>
-                );
-              })}
-            </ul>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2">
+                    <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "proforma", row: r })}>
+                      <FileCheck2 className="size-3.5" /> {r.proformaDoc ? `עסקה #${r.proformaDoc.doc_number}` : "הפק חשבון עסקה"}
+                    </Button>
+                    <Button type="button" size="sm" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}>
+                      <Receipt className="size-3.5" /> {r.taxInvoiceDoc ? `חשבונית #${r.taxInvoiceDoc.doc_number}` : "הפק חשבונית מס"}
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" className="h-8 border-emerald-300 bg-emerald-50/70 text-xs font-bold text-emerald-900" onClick={() => setWaTarget(r)}>
+                      <MessageCircle className="size-3.5 text-emerald-600" /> וואטסאפ ({r.totalLinkedDocs})
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" className="h-8 border-indigo-200 bg-indigo-50/60 text-xs font-bold text-indigo-950" onClick={() => setEmailTarget(r)}>
+                      <Mail className="size-3.5 text-indigo-700" /> מייל ({r.totalLinkedDocs})
+                    </Button>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-border/50 pt-2 text-xs">
+                    <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
+                      תיק אירוע מלא <ExternalLink className="inline size-3" />
+                    </Link>
+                    {r.latestQuote ? (
+                      <Button asChild size="sm" variant="outline" className="h-7 text-xs font-bold">
+                        <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
+                          <FileText className="size-3.5" /> תיקון הצעה #{r.latestQuote.quote_number}
+                        </Link>
+                      </Button>
+                    ) : (
+                      <Button asChild size="sm" variant="outline" className="h-7 border-dashed text-xs">
+                        <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
+                          <Plus className="size-3" /> צור הצעה
+                        </Link>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </>
           )}
         </div>
-      </details>
+      </div>
+
+      {/* חלון יומן תנועות ותקבולים ידניים */}
+      <Dialog
+        open={ledgerOpen}
+        onOpenChange={setLedgerOpen}
+        title={`יומן תנועות ותקבולים ידניים (${finance.length})`}
+        description="תיעוד תקבולים, העברות בנקאיות והוצאות ידניות המשויכות לאירועים"
+        size="lg"
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setLedgerOpen(false);
+                setEntryOpen(true);
+              }}
+            >
+              <Plus className="size-4" /> תנועה ידנית חדשה
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setLedgerOpen(false)}>
+              סגירה
+            </Button>
+          </div>
+        }
+      >
+        {!finance.length ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">אין תנועות כספיות ידניות מתועדות.</p>
+        ) : (
+          <ul className="max-h-[55vh] divide-y divide-border/60 overflow-y-auto">
+            {finance.slice(0, 30).map((f) => {
+              const ev = events.find((e) => e.id === f.event_id);
+              return (
+                <li key={f.id} className="flex items-center justify-between gap-3 px-2 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-foreground">{f.kind} · {ev?.title ?? "אירוע"}</p>
+                    <p className="text-muted-foreground">{f.doc_number || "ללא אסמכתא"} · {dateShort(f.issued_at ?? f.created_at)}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="num font-bold text-foreground">{money(f.amount)}</span>
+                    <StatusPill status={f.status} />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Dialog>
 
       {/* חלונות עריכת אירוע, כרטיס לקוח, הפקה מבוקרת, וואטסאפ ומייל */}
       <EventForm
