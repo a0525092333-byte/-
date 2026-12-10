@@ -2,9 +2,10 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
-  AlertTriangle, CheckCircle2, CircleDollarSign, Download, ExternalLink,
-  FileCheck2, FileText, Mail, MapPin, MessageCircle, Pencil, Plus,
-  Printer, Receipt, Search, ShieldAlert, UserCheck, Wallet,
+  AlertTriangle, ArrowUpDown, CalendarDays, CheckCircle2, ChevronDown,
+  ChevronUp, Download, ExternalLink, FileCheck2, FileText, Mail, MapPin,
+  MessageCircle, Pencil, Plus, Printer, Receipt, RotateCcw, Search,
+  ShieldAlert, UserCheck, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
@@ -13,7 +14,7 @@ import { dataApiToken, db } from "@/integrations/neon/client";
 import { notifyDataChanged } from "@/lib/data-events";
 import { dateShort, money, num, todayISO, weekdayShort } from "@/lib/format";
 import { EVENT_STATUSES, formatStatusLabel } from "@/lib/status-labels";
-import { EmptyState, ErrorState, NoAccess, PageHeader, PageSkeleton, StatCard, StatusPill } from "@/components/shared";
+import { EmptyState, ErrorState, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, Select, Textarea } from "@/components/ui/controls";
@@ -33,6 +34,21 @@ import type { EventRow, Quote } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/finance")({ component: AccountingHubPage });
 
+const GREGORIAN_MONTHS = [
+  { num: "01", label: "ינואר" },
+  { num: "02", label: "פברואר" },
+  { num: "03", label: "מרץ" },
+  { num: "04", label: "אפריל" },
+  { num: "05", label: "מאי" },
+  { num: "06", label: "יוני" },
+  { num: "07", label: "יולי" },
+  { num: "08", label: "אוגוסט" },
+  { num: "09", label: "ספטמבר" },
+  { num: "10", label: "אוקטובר" },
+  { num: "11", label: "נובמבר" },
+  { num: "12", label: "דצמבר" },
+] as const;
+
 type QuoteWithPaperless = Quote & {
   updated_at?: string | null;
   paperless_document_number?: string | null;
@@ -42,13 +58,14 @@ type QuoteWithPaperless = Quote & {
 
 type AccountingRow = {
   event: EventRow;
+  evYear: string;
+  evMonth: string;
   client: ClientWithTax | null;
   clientName: string;
   hasTaxId: boolean;
   latestQuote: QuoteWithPaperless | null;
   eventAmount: number;
   received: number;
-  expenses: number;
   due: number;
   proformaDoc: PaperlessIssuedDocRow | null;
   taxInvoiceDoc: PaperlessIssuedDocRow | null;
@@ -67,7 +84,7 @@ function AccountingHubPage() {
   const { user, profile, isAdmin, isSuperAdmin } = useSession();
   const qc = useQueryClient();
 
-  // נעילה קשיחה: גישה אך ורק למנהל מערכת ולהנהלת חשבונות
+  // גישה אך ורק למנהל ולהנהלת חשבונות
   const canAccessAccounting = isSuperAdmin || isAdmin || profile?.role === "accounting";
 
   const eventsQ = useEvents(canAccessAccounting);
@@ -94,8 +111,10 @@ function AccountingHubPage() {
     },
   });
 
+  const currentYear = String(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState<string>(currentYear);
+  const [selectedMonth, setSelectedMonth] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [month, setMonth] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
@@ -121,6 +140,21 @@ function AccountingHubPage() {
   const paperlessDocs = hubMetaQ.data?.paperlessDocuments ?? [];
   const extraFilesByEvent = hubMetaQ.data?.extraFilesByEvent ?? {};
 
+  const availableYears = useMemo(() => {
+    const baseNum = Number(currentYear) || 2026;
+    const yearSet = new Set<string>([
+      String(baseNum + 1),
+      String(baseNum),
+      String(baseNum - 1),
+      String(baseNum - 2),
+    ]);
+    for (const ev of events) {
+      const y = String(ev.event_date ?? "").slice(0, 4);
+      if (/^\d{4}$/.test(y)) yearSet.add(y);
+    }
+    return Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+  }, [events, currentYear]);
+
   const rows = useMemo<AccountingRow[]>(() => {
     const clientById = new Map(clients.map((c) => [c.id, c]));
     const quotesByEvent = new Map<string, QuoteWithPaperless[]>();
@@ -135,6 +169,10 @@ function AccountingHubPage() {
     }
 
     return events.map((event) => {
+      const iso = String(event.event_date ?? "");
+      const evYear = iso.slice(0, 4);
+      const evMonth = iso.slice(5, 7);
+
       const evQuotes = quotesByEvent.get(event.id) ?? [];
       const latestQuote = evQuotes[0] ?? null;
       const effClientId = event.client_id || latestQuote?.client_id || null;
@@ -147,9 +185,11 @@ function AccountingHubPage() {
 
       const entries = finance.filter((f) => f.event_id === event.id);
       const invoiced = entries.filter((f) => f.kind === "חשבונית").reduce((s, f) => s + Number(f.amount ?? 0), 0);
-      const received = entries.filter((f) => f.kind === "תשלום" && f.status === "שולם").reduce((s, f) => s + Number(f.amount ?? 0), 0);
-      const expenses = entries.filter((f) => f.kind === "הוצאה").reduce((s, f) => s + Number(f.amount ?? 0), 0);
-      const due = Math.max(0, (invoiced || eventAmount) - received);
+      const manualReceived = entries.filter((f) => f.kind === "תשלום" && f.status === "שולם").reduce((s, f) => s + Number(f.amount ?? 0), 0);
+
+      const isPaidStatus = event.status === "שולם";
+      const received = isPaidStatus ? (eventAmount > 0 ? eventAmount : manualReceived) : manualReceived;
+      const due = isPaidStatus ? 0 : Math.max(0, (invoiced || eventAmount) - manualReceived);
 
       const evPaperless = paperlessDocs.filter(
         (pd) => pd.event_id === event.id || (latestQuote && pd.quote_id === latestQuote.id),
@@ -164,13 +204,14 @@ function AccountingHubPage() {
 
       return {
         event,
+        evYear,
+        evMonth,
         client,
         clientName,
         hasTaxId,
         latestQuote,
         eventAmount,
         received,
-        expenses,
         due,
         proformaDoc,
         taxInvoiceDoc,
@@ -179,11 +220,11 @@ function AccountingHubPage() {
     });
   }, [events, clients, quotes, finance, paperlessDocs, extraFilesByEvent]);
 
-  const filtered = useMemo(() => {
+  // שורות המסוננות לפי שנה + חיפוש טקסט (לצורך ספירת אירועים על 12 לחצני החודשים)
+  const yearAndSearchRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = rows.filter((r) => {
-      if (month && !r.event.event_date.startsWith(month)) return false;
-      if (statusFilter !== "all" && r.event.status !== statusFilter) return false;
+    return rows.filter((r) => {
+      if (selectedYear !== "all" && r.evYear !== selectedYear) return false;
       if (q) {
         const hay = [
           r.clientName,
@@ -201,25 +242,55 @@ function AccountingHubPage() {
       }
       return true;
     });
+  }, [rows, selectedYear, search]);
+
+  // מונה אירועים לכל אחד מ-12 החודשים בשנה הנבחרת (מתחשב בסטטוס אם נבחר סינון סטטוס)
+  const monthCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let totalInYear = 0;
+    for (const r of yearAndSearchRows) {
+      if (statusFilter !== "all" && r.event.status !== statusFilter) continue;
+      totalInYear += 1;
+      if (r.evMonth) counts[r.evMonth] = (counts[r.evMonth] || 0) + 1;
+    }
+    return { counts, totalInYear };
+  }, [yearAndSearchRows, statusFilter]);
+
+  // שורות התקופה הנבחרת (שנה + חודש + חיפוש) לחישוב מדויק של 2 החלוניות העליונות
+  const periodRows = useMemo(() => {
+    if (selectedMonth === "all") return yearAndSearchRows;
+    return yearAndSearchRows.filter((r) => r.evMonth === selectedMonth);
+  }, [yearAndSearchRows, selectedMonth]);
+
+  // חישוב 2 החלוניות בלבד: 1) ממתין לתשלום בלבד  2) נגבה בפועל לפי סטטוס "שולם"
+  const kpis = useMemo(() => {
+    let waitingSum = 0;
+    let waitingCount = 0;
+    let paidSum = 0;
+    let paidCount = 0;
+    for (const r of periodRows) {
+      if (r.event.status === "ממתין לתשלום") {
+        waitingSum += r.eventAmount;
+        waitingCount += 1;
+      } else if (r.event.status === "שולם") {
+        paidSum += r.eventAmount > 0 ? r.eventAmount : r.received;
+        paidCount += 1;
+      }
+    }
+    return { waitingSum, waitingCount, paidSum, paidCount };
+  }, [periodRows]);
+
+  // שורות הטבלה הסופיות (כולל סינון סטטוס ומיון תאריך)
+  const filtered = useMemo(() => {
+    const list = statusFilter === "all"
+      ? [...periodRows]
+      : periodRows.filter((r) => r.event.status === statusFilter);
     return list.sort((a, b) =>
       sortDir === "asc"
         ? a.event.event_date.localeCompare(b.event.event_date)
         : b.event.event_date.localeCompare(a.event.event_date),
     );
-  }, [rows, search, month, statusFilter, sortDir]);
-
-  const totals = useMemo(() => {
-    return filtered.reduce(
-      (acc, r) => {
-        acc.expected += r.eventAmount;
-        acc.received += r.received;
-        acc.due += r.due;
-        if (!r.hasTaxId) acc.missingTaxId += 1;
-        return acc;
-      },
-      { expected: 0, received: 0, due: 0, missingTaxId: 0 },
-    );
-  }, [filtered]);
+  }, [periodRows, statusFilter, sortDir]);
 
   if (!canAccessAccounting) return <NoAccess moduleLabel="הנהלת חשבונות" />;
   if (eventsQ.isLoading || clientsQ.isLoading || quotesQ.isLoading) return <PageSkeleton />;
@@ -234,6 +305,16 @@ function AccountingHubPage() {
         }}
       />
     );
+  }
+
+  const hasActiveFilters =
+    selectedMonth !== "all" || statusFilter !== "all" || Boolean(search.trim()) || selectedYear !== currentYear;
+
+  function resetFilters() {
+    setSelectedYear(currentYear);
+    setSelectedMonth("all");
+    setStatusFilter("all");
+    setSearch("");
   }
 
   function refreshAllAccounting() {
@@ -288,92 +369,185 @@ function AccountingHubPage() {
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title="הנהלת חשבונות"
-        description="ריכוז אירועים, בדיקת מסמכים לפני הפקה, חשבונות עסקה, חשבוניות מס ב-Paperless ושליחה ללקוחות"
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-2.5">
+      {/* סרגל עליון קומפקטי במיוחד — 2 שורות דקות בלבד (כותרת + 2 חלוניות סיכום + חיפוש/פעולות + שנים ו-12 חודשים) */}
+      <div className="rounded-xl border border-border bg-card px-3 py-2 shadow-2xs">
+        {/* שורה 1: כותרת + ממתין לתשלום + נגבה (שולם) + חיפוש, סטטוס וכפתורים */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 pe-1">
+            <h1 className="whitespace-nowrap text-base font-black tracking-tight text-foreground">
+              הנהלת חשבונות
+            </h1>
+            <span className="num rounded-full bg-muted px-2 py-0.5 text-[11px] font-extrabold text-muted-foreground">
+              {num(filtered.length)}
+            </span>
+          </div>
+
+          {/* חלונית 1 מימין: רק אירועים בסטטוס "ממתין לתשלום" */}
+          <button
+            type="button"
+            onClick={() => setStatusFilter((cur) => (cur === "ממתין לתשלום" ? "all" : "ממתין לתשלום"))}
+            title="לחץ לסינון אירועים שממתינים לתשלום בלבד"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+              statusFilter === "ממתין לתשלום"
+                ? "border-rose-500 bg-rose-100/90 ring-2 ring-rose-500/25"
+                : "border-rose-200 bg-rose-50/70 hover:bg-rose-100/60"
+            }`}
+          >
+            <span className="size-2 shrink-0 rounded-full bg-rose-600" />
+            <span className="whitespace-nowrap font-bold text-rose-950">ממתין לתשלום:</span>
+            <span className="num whitespace-nowrap text-sm font-black text-rose-700">
+              {money(kpis.waitingSum)}
+            </span>
+            <span className="num text-[10.5px] font-bold text-rose-800/80">
+              ({num(kpis.waitingCount)})
+            </span>
+          </button>
+
+          {/* חלונית 2 מימין: נגבה בפועל — נשאב ישירות מסטטוס "שולם" */}
+          <button
+            type="button"
+            onClick={() => setStatusFilter((cur) => (cur === "שולם" ? "all" : "שולם"))}
+            title="לחץ לסינון אירועים ששולמו"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+              statusFilter === "שולם"
+                ? "border-emerald-600 bg-emerald-100/90 ring-2 ring-emerald-600/25"
+                : "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/60"
+            }`}
+          >
+            <span className="size-2 shrink-0 rounded-full bg-emerald-600" />
+            <span className="whitespace-nowrap font-bold text-emerald-950">נגבה (שולם):</span>
+            <span className="num whitespace-nowrap text-sm font-black text-emerald-700">
+              {money(kpis.paidSum)}
+            </span>
+            <span className="num text-[10.5px] font-bold text-emerald-800/80">
+              ({num(kpis.paidCount)})
+            </span>
+          </button>
+
+          {/* חיפוש, סינון סטטוס וכפתורי פעולה בצד שמאל של השורה הראשונה */}
+          <div className="ms-auto flex flex-wrap items-center gap-1.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="חיפוש לקוח, ח.פ., מיקום, מס׳…"
+                className="h-8 w-44 pe-8 text-xs xl:w-56"
+                aria-label="חיפוש בהנהלת חשבונות"
+              />
+            </div>
+
+            <select
+              aria-label="סינון לפי סטטוס"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-8 cursor-pointer rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="all">כל הסטטוסים</option>
+              {EVENT_STATUSES.map((s) => (
+                <option key={s} value={s}>{formatStatusLabel(s)}</option>
+              ))}
+            </select>
+
             <QuoteImportButton />
-            <Button type="button" size="sm" variant="outline" onClick={exportCsv}>
-              <Download className="size-4" /> ייצוא CSV
+
+            <Button type="button" size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={exportCsv} title="ייצוא התצוגה הנוכחית לקובץ CSV">
+              <Download className="size-3.5" /> CSV
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => setEntryOpen(true)}>
-              <Wallet className="size-4" /> + תנועה כספית
-            </Button>
+
             <Button
               type="button"
               size="sm"
+              className="h-8 px-2.5 text-xs font-bold"
               onClick={() => {
                 setEditingEvent(null);
                 setEventFormOpen(true);
               }}
             >
-              <Plus className="size-4" /> אירוע חדש
+              <Plus className="size-3.5" /> אירוע חדש
             </Button>
           </div>
-        }
-      />
+        </div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard label="סכום אירועים בתצוגה" value={money(totals.expected)} icon={Wallet} tone="default" hint={`${num(filtered.length)} אירועים`} />
-        <StatCard label="נגבה בפועל" value={money(totals.received)} icon={CircleDollarSign} tone="green" hint="תשלומים שתועדו" />
-        <StatCard label="יתרה פתוחה לגבייה" value={money(totals.due)} icon={CircleDollarSign} tone={totals.due > 0 ? "amber" : "green"} hint="לפי אירועים וחשבוניות" />
-        <StatCard
-          label="אירועים ללא ח.פ. לקוח"
-          value={num(totals.missingTaxId)}
-          icon={ShieldAlert}
-          tone={totals.missingTaxId > 0 ? "red" : "green"}
-          hint={totals.missingTaxId > 0 ? "חוסם הפקת חשבונית מס עד השלמה" : "כל הלקוחות עם ח.פ. תקין"}
-        />
-      </div>
-
-      {/* סרגל חיפוש וסינון */}
-      <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
-          <div className="relative lg:col-span-5">
-            <Search className="pointer-events-none absolute end-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="חיפוש לפי שם לקוח, ח.פ., מיקום אירוע, מס׳ הצעה או חשבונית…"
-              className="h-10 pe-9 text-sm"
-              aria-label="חיפוש בהנהלת חשבונות"
-            />
-          </div>
-          <div className="lg:col-span-3">
-            <Select
-              aria-label="סינון לפי סטטוס"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-10 text-xs font-semibold"
+        {/* שורה 2: לחצן רשימת שנים לבחירה + כל השנה + 12 לחצני חודשי השנה הלועזיים בשורה אחת דקה */}
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:flex-nowrap">
+          <div className="relative inline-flex shrink-0 items-center">
+            <CalendarDays className="pointer-events-none absolute start-2.5 size-3.5 text-indigo-700" />
+            <select
+              aria-label="בחירת שנה"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
+              className="h-7 cursor-pointer rounded-md border border-indigo-300 bg-indigo-50/90 pe-2 ps-7 text-xs font-black text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
             >
-              <option value="all">כל הסטטוסים ({rows.length})</option>
-              {EVENT_STATUSES.map((s) => (
-                <option key={s} value={s}>{formatStatusLabel(s)}</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr} className="bg-white text-foreground">
+                  {yr}
+                </option>
               ))}
-            </Select>
+              <option value="all" className="bg-white text-foreground">
+                כל השנים
+              </option>
+            </select>
           </div>
-          <div className="lg:col-span-2">
-            <Input
-              aria-label="סינון לפי חודש"
-              type="month"
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              className="h-10 text-xs"
-            />
+
+          <button
+            type="button"
+            onClick={() => setSelectedMonth("all")}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-extrabold transition-colors ${
+              selectedMonth === "all"
+                ? "border-slate-900 bg-slate-900 text-white"
+                : "border-border bg-muted/40 text-foreground hover:bg-muted"
+            }`}
+          >
+            <span>כל השנה</span>
+            <span className={`num text-[10px] ${selectedMonth === "all" ? "text-slate-300" : "text-muted-foreground"}`}>
+              ({num(monthCounts.totalInYear)})
+            </span>
+          </button>
+
+          <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-12">
+            {GREGORIAN_MONTHS.map((m) => {
+              const active = selectedMonth === m.num;
+              const cnt = monthCounts.counts[m.num] || 0;
+              return (
+                <button
+                  key={m.num}
+                  type="button"
+                  onClick={() => setSelectedMonth((cur) => (cur === m.num ? "all" : m.num))}
+                  className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-1 text-[11px] font-bold transition-colors ${
+                    active
+                      ? "border-indigo-700 bg-indigo-700 text-white shadow-2xs"
+                      : cnt > 0
+                        ? "border-border bg-background text-foreground hover:border-indigo-300 hover:bg-indigo-50/50"
+                        : "border-border/60 bg-muted/25 text-muted-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  <span className="truncate">{m.label}</span>
+                  {cnt > 0 ? (
+                    <span
+                      className={`num text-[10px] font-extrabold ${
+                        active ? "text-amber-200" : "text-indigo-700"
+                      }`}
+                    >
+                      {cnt}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
-          <div className="lg:col-span-2">
-            <Select
-              aria-label="סדר מיון תאריכים"
-              value={sortDir}
-              onChange={(e) => setSortDir(e.target.value as "asc" | "desc")}
-              className="h-10 text-xs"
+
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={resetFilters}
+              title="איפוס סינון לחודש/סטטוס/חיפוש"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 text-[11px] font-bold text-red-700 hover:bg-red-100"
             >
-              <option value="asc">תאריך: מהקרוב לרחוק</option>
-              <option value="desc">תאריך: מהרחוק לקרוב</option>
-            </Select>
-          </div>
+              <RotateCcw className="size-3" /> איפוס
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -381,12 +555,23 @@ function AccountingHubPage() {
         <div className="rounded-xl border border-border bg-card">
           <EmptyState
             icon={Wallet}
-            title="לא נמצאו אירועים בתצוגת הנהלת חשבונות"
-            description="שנה את תנאי החיפוש או הסינון, או פתח אירוע חדש."
+            title="לא נמצאו אירועים בתקופה שנבחרה"
+            description={
+              hasActiveFilters
+                ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
+                : "עדיין לא נוצרו אירועים במערכת."
+            }
             action={
-              <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
-                <Plus className="size-4" /> אירוע חדש
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasActiveFilters ? (
+                  <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                    <RotateCcw className="size-4" /> הצג את כל השנה
+                  </Button>
+                ) : null}
+                <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
+                  <Plus className="size-4" /> אירוע חדש
+                </Button>
+              </div>
             }
           />
         </div>
@@ -398,16 +583,30 @@ function AccountingHubPage() {
               <table className="w-full min-w-[1260px] border-collapse text-xs">
                 <thead>
                   <tr className="border-b-2 border-border bg-slate-900 text-[11px] font-extrabold text-white">
-                    <th className="px-2.5 py-3 text-start">1. תאריך</th>
-                    <th className="px-2.5 py-3 text-start">2. שם לקוח</th>
-                    <th className="px-2.5 py-3 text-start">3. מיקום האירוע</th>
-                    <th className="px-2.5 py-3 text-start">4. סטטוס</th>
-                    <th className="px-2.5 py-3 text-start">5. סכום האירוע</th>
-                    <th className="px-2.5 py-3 text-center">6. הפק חשבון עסקה</th>
-                    <th className="px-2.5 py-3 text-center">7. הפק חשבונית מס</th>
-                    <th className="px-2 py-3 text-center">8. וואטסאפ</th>
-                    <th className="px-2 py-3 text-center">9. מייל</th>
-                    <th className="px-2.5 py-3 text-center">10. הצעת מחיר</th>
+                    <th className="px-2.5 py-2.5 text-start">
+                      <button
+                        type="button"
+                        onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                        className="inline-flex items-center gap-1 hover:text-indigo-200"
+                        title="לחץ להיפוך סדר המיון לפי תאריך"
+                      >
+                        <span>1. תאריך</span>
+                        {sortDir === "asc" ? (
+                          <ChevronUp className="size-3.5 text-indigo-300" />
+                        ) : (
+                          <ChevronDown className="size-3.5 text-indigo-300" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="px-2.5 py-2.5 text-start">2. שם לקוח</th>
+                    <th className="px-2.5 py-2.5 text-start">3. מיקום האירוע</th>
+                    <th className="px-2.5 py-2.5 text-start">4. סטטוס</th>
+                    <th className="px-2.5 py-2.5 text-start">5. סכום האירוע</th>
+                    <th className="px-2.5 py-2.5 text-center">6. הפק חשבון עסקה</th>
+                    <th className="px-2.5 py-2.5 text-center">7. הפק חשבונית מס</th>
+                    <th className="px-2 py-2.5 text-center">8. וואטסאפ</th>
+                    <th className="px-2 py-2.5 text-center">9. מייל</th>
+                    <th className="px-2.5 py-2.5 text-center">10. הצעת מחיר</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/70">
@@ -419,7 +618,7 @@ function AccountingHubPage() {
                     return (
                       <tr key={r.event.id} className="transition-colors hover:bg-muted/35">
                         {/* 1. תאריך */}
-                        <td className="whitespace-nowrap px-2.5 py-2.5 align-middle">
+                        <td className="whitespace-nowrap px-2.5 py-2 align-middle">
                           <Link
                             to="/events/$id"
                             params={{ id: r.event.id }}
@@ -436,7 +635,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 2. שם לקוח עם קישור לכרטיס לקוח */}
-                        <td className="max-w-[180px] px-2.5 py-2.5 align-middle">
+                        <td className="max-w-[180px] px-2.5 py-2 align-middle">
                           {r.client ? (
                             <button
                               type="button"
@@ -477,7 +676,7 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 3. מיקום האירוע */}
-                        <td className="max-w-[165px] px-2.5 py-2.5 align-middle">
+                        <td className="max-w-[165px] px-2.5 py-2 align-middle">
                           <div className="flex items-start justify-between gap-1">
                             <div className="min-w-0">
                               <p className="truncate font-semibold text-foreground" title={r.event.venue || ""}>
@@ -504,13 +703,13 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 4. סטטוס עם שינוי מיידי */}
-                        <td className="px-2.5 py-2.5 align-middle">
+                        <td className="px-2.5 py-2 align-middle">
                           <select
                             aria-label={`סטטוס אירוע ${r.clientName}`}
                             value={r.event.status}
                             disabled={updatingStatusId === r.event.id}
                             onChange={(e) => void handleStatusChange(r.event, e.target.value)}
-                            className={`h-8 max-w-[138px] cursor-pointer rounded-full border px-2.5 text-[11px] font-extrabold transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 ${statusSelectTone(r.event.status)}`}
+                            className={`h-7 max-w-[138px] cursor-pointer rounded-full border px-2.5 text-[11px] font-extrabold transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 ${statusSelectTone(r.event.status)}`}
                           >
                             {statusOptions.map((st) => (
                               <option key={st} value={st} className="bg-white text-foreground">
@@ -521,29 +720,31 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 5. סכום האירוע */}
-                        <td className="whitespace-nowrap px-2.5 py-2.5 align-middle">
+                        <td className="whitespace-nowrap px-2.5 py-2 align-middle">
                           <p className="num text-xs font-black text-foreground">
                             {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
                           </p>
-                          {r.received > 0 ? (
+                          {r.event.status === "שולם" ? (
+                            <p className="text-[10px] font-bold text-emerald-700">שולם</p>
+                          ) : r.event.status === "ממתין לתשלום" && r.due > 0 ? (
+                            <p className="num text-[10px] font-semibold text-rose-700">
+                              לתשלום: {money(r.due)}
+                            </p>
+                          ) : r.received > 0 ? (
                             <p className="num text-[10px] font-bold text-emerald-700">
                               נגבה: {money(r.received)}
-                            </p>
-                          ) : r.eventAmount > 0 ? (
-                            <p className="num text-[10px] text-muted-foreground">
-                              יתרה: {money(r.due)}
                             </p>
                           ) : null}
                         </td>
 
                         {/* 6. הפק חשבון עסקה (לאחר פתיחה, בדיקה ואישור הצעת המחיר) */}
-                        <td className="px-2.5 py-2.5 text-center align-middle">
-                          <div className="flex flex-col items-center gap-1">
+                        <td className="px-2.5 py-2 text-center align-middle">
+                          <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
                               size="sm"
                               variant={r.proformaDoc ? "outline" : "secondary"}
-                              className="h-8 px-2.5 text-[11px] font-extrabold"
+                              className="h-7 px-2.5 text-[11px] font-extrabold"
                               onClick={() => setIssueTarget({ mode: "proforma", row: r })}
                             >
                               <FileCheck2 className="size-3.5 text-indigo-700" />
@@ -569,13 +770,13 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 7. הפק חשבונית מס מפייפרלס (עם חסימת ח.פ. חסר + בדיקה ואישור) */}
-                        <td className="px-2.5 py-2.5 text-center align-middle">
-                          <div className="flex flex-col items-center gap-1">
+                        <td className="px-2.5 py-2 text-center align-middle">
+                          <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
                               size="sm"
                               variant={r.taxInvoiceDoc ? "outline" : "default"}
-                              className={`h-8 px-2.5 text-[11px] font-extrabold ${
+                              className={`h-7 px-2.5 text-[11px] font-extrabold ${
                                 !r.hasTaxId && !r.taxInvoiceDoc
                                   ? "border border-red-300 bg-red-50 text-red-900 hover:bg-red-100"
                                   : ""
@@ -610,13 +811,13 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 8. שליחת מסמכים ללקוח בוואטסאפ */}
-                        <td className="px-2 py-2.5 text-center align-middle">
+                        <td className="px-2 py-2 text-center align-middle">
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             onClick={() => setWaTarget(r)}
-                            className="h-8 border-emerald-300 bg-emerald-50/75 px-2.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100"
+                            className="h-7 border-emerald-300 bg-emerald-50/75 px-2.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100"
                           >
                             <MessageCircle className="size-3.5 text-emerald-600" />
                             וואטסאפ
@@ -629,13 +830,13 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 9. שליחת מסמכים ללקוח במייל */}
-                        <td className="px-2 py-2.5 text-center align-middle">
+                        <td className="px-2 py-2 text-center align-middle">
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             onClick={() => setEmailTarget(r)}
-                            className="h-8 border-indigo-200 bg-indigo-50/60 px-2.5 text-[11px] font-extrabold text-indigo-950 hover:bg-indigo-100"
+                            className="h-7 border-indigo-200 bg-indigo-50/60 px-2.5 text-[11px] font-extrabold text-indigo-950 hover:bg-indigo-100"
                           >
                             <Mail className="size-3.5 text-indigo-700" />
                             מייל
@@ -648,10 +849,10 @@ function AccountingHubPage() {
                         </td>
 
                         {/* 10. הצעת מחיר עם גישה לתיקון נתונים בהצעה */}
-                        <td className="px-2.5 py-2.5 text-center align-middle">
+                        <td className="px-2.5 py-2 text-center align-middle">
                           {r.latestQuote ? (
                             <div className="inline-flex items-center gap-1">
-                              <Button asChild size="sm" variant="outline" className="h-8 px-2.5 text-[11px] font-extrabold">
+                              <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-[11px] font-extrabold">
                                 <Link to="/quotes/$id" params={{ id: r.latestQuote.id }} title="תיקון ועריכת נתונים בהצעת המחיר">
                                   <Pencil className="size-3 text-primary" />
                                   #{r.latestQuote.quote_number}
@@ -664,7 +865,7 @@ function AccountingHubPage() {
                               </Button>
                             </div>
                           ) : (
-                            <Button asChild size="sm" variant="outline" className="h-8 border-dashed px-2.5 text-[11px] font-bold">
+                            <Button asChild size="sm" variant="outline" className="h-7 border-dashed px-2.5 text-[11px] font-bold">
                               <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
                                 <Plus className="size-3" /> צור הצעה
                               </Link>
@@ -680,9 +881,19 @@ function AccountingHubPage() {
           </div>
 
           {/* תצוגת מובייל / טאבלט מותאמת עם כל 10 הפעולות */}
-          <div className="grid gap-3 lg:hidden">
+          <div className="grid gap-2.5 lg:hidden">
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground"
+              >
+                <ArrowUpDown className="size-3.5" />
+                {sortDir === "asc" ? "תאריך: מהקרוב לרחוק" : "תאריך: מהרחוק לקרוב"}
+              </button>
+            </div>
             {filtered.map((r) => (
-              <div key={r.event.id} className="space-y-3 rounded-xl border border-border bg-card p-3.5 shadow-2xs">
+              <div key={r.event.id} className="space-y-2.5 rounded-xl border border-border bg-card p-3 shadow-2xs">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -730,7 +941,7 @@ function AccountingHubPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2.5">
+                <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2">
                   <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "proforma", row: r })}>
                     <FileCheck2 className="size-3.5" /> {r.proformaDoc ? `עסקה #${r.proformaDoc.doc_number}` : "הפק חשבון עסקה"}
                   </Button>
@@ -769,20 +980,32 @@ function AccountingHubPage() {
         </>
       )}
 
-      {/* יומן תנועות כספיות אחרונות */}
+      {/* יומן תנועות כספיות ידניות בתחתית הדף (מקופל כברירת מחדל כדי לא לבזבז מקום) */}
       <details className="rounded-xl border border-border bg-card">
-        <summary className="cursor-pointer px-4 py-3 text-sm font-bold text-foreground">
-          יומן תנועות ותשלומים אחרונים ({finance.length})
+        <summary className="flex cursor-pointer items-center justify-between px-3.5 py-2 text-xs font-bold text-muted-foreground hover:text-foreground">
+          <span>יומן תנועות ותקבולים ידניים ({finance.length})</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs font-bold text-primary"
+            onClick={(e) => {
+              e.preventDefault();
+              setEntryOpen(true);
+            }}
+          >
+            <Plus className="size-3.5" /> תנועה ידנית
+          </Button>
         </summary>
         <div className="border-t border-border">
           {!finance.length ? (
-            <p className="px-4 py-6 text-center text-sm text-muted-foreground">אין תנועות כספיות ידניות מתועדות.</p>
+            <p className="px-4 py-4 text-center text-xs text-muted-foreground">אין תנועות כספיות ידניות מתועדות.</p>
           ) : (
             <ul className="divide-y divide-border/60">
               {finance.slice(0, 12).map((f) => {
                 const ev = events.find((e) => e.id === f.event_id);
                 return (
-                  <li key={f.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                  <li key={f.id} className="flex items-center justify-between gap-3 px-4 py-2 text-xs">
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-foreground">{f.kind} · {ev?.title ?? "אירוע"}</p>
                       <p className="text-muted-foreground">{f.doc_number || "ללא אסמכתא"} · {dateShort(f.issued_at ?? f.created_at)}</p>
