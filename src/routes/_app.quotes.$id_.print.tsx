@@ -17,6 +17,7 @@ import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
 import { useQuoteTechnicalSpecs } from "@/components/specs/technical-specs";
+import { QuoteConfidentialBox } from "@/components/quotes/quote-confidential-box";
 
 export const Route = createFileRoute("/_app/quotes/$id_/print")({ component: QuotePrintPage });
 
@@ -442,6 +443,15 @@ function QuotePrintPage() {
             <div className="mt-6 border-t border-black pt-1 text-xs text-gray-600">תאריך :</div>
           </div>
         </div>
+      </div>
+
+      <div className="print-hidden mx-auto mt-4 max-w-[210mm]">
+        <QuoteConfidentialBox
+          quoteId={quote.id}
+          quoteNetBeforeVat={totals.afterDiscount}
+          vatRate={vatRateNum}
+          compact
+        />
       </div>
 
       <QuoteEmailDialog open={emailOpen} onOpenChange={setEmailOpen} quote={quote} defaultEmail={client?.email ?? ""} />
