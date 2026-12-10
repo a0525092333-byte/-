@@ -16,6 +16,7 @@ import {
   syncOfficialOfficeSettings,
 } from "./office-mail.mjs";
 import { initEntitySync } from "./entity-sync.mjs";
+import { ensureQuoteConfidentialTables, handleQuoteConfidentialApi } from "./quote-confidential.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
 
@@ -78,6 +79,9 @@ const db = {
 
 void syncOfficialOfficeSettings(db);
 void initEntitySync(db);
+void ensureQuoteConfidentialTables(db).catch((err) =>
+  console.error("[quote-confidential] table init warning:", err?.message || err),
+);
 
 const sseClients = new Set();
 let liveSyncSeq = 1;
@@ -196,32 +200,37 @@ const server = http.createServer(async (req, res) => {
 
     let result;
     try {
-      const officeMailRes = await handleOfficeMailApi(reqCtx);
-      if (officeMailRes) {
-        result = officeMailRes;
-      } else if (url.pathname.startsWith("/api/direct-data/")) {
-        result = directDataMod?.handleDirectDataApi
-          ? await directDataMod.handleDirectDataApi(reqCtx)
-          : { status: 404, body: { ok: false, fallback: true, message: "Direct data gateway not installed" } };
-      } else if (url.pathname.startsWith("/api/attendance/receipts")) {
-        result = await handleAttendanceReceiptsApi(reqCtx);
-      } else if (eventReportMatch) {
-        result = await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] });
-      } else if (url.pathname.startsWith("/api/backup/")) {
-        result = await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx });
-      } else if (url.pathname.startsWith("/api/paperless/")) {
-        result = await handlePaperlessApi(reqCtx);
-      } else if (url.pathname.startsWith("/api/whatsapp/")) {
-        result = await handleWhatsappApi(reqCtx);
-        if (
-          url.pathname.startsWith("/api/whatsapp/doc/") &&
-          Buffer.isBuffer(result?.body) &&
-          String(result?.headers?.["content-type"] || "").includes("application/pdf")
-        ) {
-          result = { ...result, body: injectWhatsappBadgeIntoQuotePdf(result.body) };
-        }
+      const confidentialRes = await handleQuoteConfidentialApi(reqCtx);
+      if (confidentialRes) {
+        result = confidentialRes;
       } else {
-        result = await handler(reqCtx);
+        const officeMailRes = await handleOfficeMailApi(reqCtx);
+        if (officeMailRes) {
+          result = officeMailRes;
+        } else if (url.pathname.startsWith("/api/direct-data/")) {
+          result = directDataMod?.handleDirectDataApi
+            ? await directDataMod.handleDirectDataApi(reqCtx)
+            : { status: 404, body: { ok: false, fallback: true, message: "Direct data gateway not installed" } };
+        } else if (url.pathname.startsWith("/api/attendance/receipts")) {
+          result = await handleAttendanceReceiptsApi(reqCtx);
+        } else if (eventReportMatch) {
+          result = await handleEventReportApi({ headers: req.headers, env: process.env, db, id: eventReportMatch[1] });
+        } else if (url.pathname.startsWith("/api/backup/")) {
+          result = await handleBackupApi({ ...reqCtx, fallbackHandler: handler, reqCtx });
+        } else if (url.pathname.startsWith("/api/paperless/")) {
+          result = await handlePaperlessApi(reqCtx);
+        } else if (url.pathname.startsWith("/api/whatsapp/")) {
+          result = await handleWhatsappApi(reqCtx);
+          if (
+            url.pathname.startsWith("/api/whatsapp/doc/") &&
+            Buffer.isBuffer(result?.body) &&
+            String(result?.headers?.["content-type"] || "").includes("application/pdf")
+          ) {
+            result = { ...result, body: injectWhatsappBadgeIntoQuotePdf(result.body) };
+          }
+        } else {
+          result = await handler(reqCtx);
+        }
       }
     } catch (err) {
       console.error("[server] unhandled error", url.pathname, err);
@@ -241,6 +250,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && (result.status || 200) < 400 && url.pathname === "/api/quotes/save") {
       broadcastLiveSync(["quotes", "events", "clients", "office"], "server-quote");
+    }
+    if (req.method === "POST" && (result.status || 200) < 400 && /^\/api\/quotes\/[^/]+\/confidential$/.test(url.pathname)) {
+      broadcastLiveSync(["quotes", "events", "finance"], "server-confidential");
     }
 
     const outHeaders = { ...(result.headers || {}) };
