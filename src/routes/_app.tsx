@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Loader2, LogOut, ShieldAlert, UserPlus } from "lucide-react";
+import { ArrowRight, Loader2, LogOut, ShieldAlert, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useAutoBackup } from "@/hooks/use-auto-backup";
@@ -14,6 +14,7 @@ import { site } from "@/content/site";
 import { isFullScope } from "@/lib/scope";
 import { canAccessPath } from "@/lib/permissions";
 import { NoAccessScreen } from "@/components/require-full-scope";
+import { useNavigationMemory, useSmartBack } from "@/lib/nav-memory";
 
 export const Route = createFileRoute("/_app")({ component: AppLayout });
 
@@ -28,7 +29,25 @@ function FullScreenLoader() {
   );
 }
 
+function AccountingSmartBackStrip({ eventId }: { eventId: string }) {
+  const smartBack = useSmartBack("sub-event", `/events/${eventId}`, "חזרה לאירוע");
+  return (
+    <div className="print-hidden mb-3 flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" size="sm" onClick={smartBack.goBack}>
+        <ArrowRight className="size-4" />
+        {smartBack.primary.label}
+      </Button>
+      {smartBack.hubShortcut ? (
+        <Button type="button" variant="ghost" size="sm" onClick={smartBack.goToHubShortcut}>
+          {smartBack.hubShortcut.label}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function AppLayout() {
+  useNavigationMemory();
   const {
     user,
     authLoading,
@@ -230,9 +249,18 @@ function AppLayout() {
       pathname === "/users" ||
       pathname.startsWith("/users/");
 
+  const accountingMatch = /^\/events\/([^/]+)\/accounting\/?$/.exec(pathname);
+
   return (
     <AppShell profile={profile} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} can={can} onLogout={logout}>
-      {blocked ? <NoAccessScreen /> : <Outlet />}
+      {blocked ? (
+        <NoAccessScreen />
+      ) : (
+        <>
+          {accountingMatch ? <AccountingSmartBackStrip eventId={accountingMatch[1]} /> : null}
+          <Outlet />
+        </>
+      )}
     </AppShell>
   );
 }
