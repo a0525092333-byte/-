@@ -21,13 +21,13 @@ import { Field, Select, Textarea } from "@/components/ui/controls";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { EVENT_STATUSES, formatStatusLabel } from "@/lib/status-labels";
-import { setEditingActive } from "@/lib/data-events";
+import { notifyDataChanged, setEditingActive } from "@/lib/data-events";
 
 function startHebrewDate(date: Date | null) {
   return date ? getHebrewDate(date) : null;
 }
 
-export const EVENT_TYPES = ["חתונה", "בר/בת מצווה", "כנס", "השקה", "חברה", "אחר"];
+export const EVENT_TYPES = ["כנס", "אחר"];
 export { EVENT_STATUSES } from "@/lib/status-labels";
 
 type FormState = {
@@ -66,7 +66,7 @@ type DayState = {
 const EMPTY: FormState = {
   title: "",
   client_id: "",
-  event_type: "חתונה",
+  event_type: "כנס",
   start_date: "",
   end_date: "",
   event_date: "",
@@ -133,6 +133,9 @@ export function EventForm({
   const navigate = useNavigate();
   const canCreateClient = can("clients", "edit");
   const [form, setForm] = useState<FormState>(EMPTY);
+  const [typeChoice, setTypeChoice] = useState<"כנס" | "אחר">("כנס");
+  const [customEventType, setCustomEventType] = useState("");
+  const customTypeInputRef = useRef<HTMLInputElement>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [days, setDays] = useState<DayState[]>([]);
@@ -164,10 +167,14 @@ export function EventForm({
   useEffect(() => {
     if (!open) return;
     if (event) {
+      const rawType = (event.event_type ?? "").trim();
+      const isDefaultConference = !rawType || rawType === "כנס";
+      setTypeChoice(isDefaultConference ? "כנס" : "אחר");
+      setCustomEventType(!isDefaultConference && rawType !== "אחר" ? rawType : "");
       setForm({
         title: event.title ?? "",
         client_id: event.client_id ?? "",
-        event_type: event.event_type ?? "אחר",
+        event_type: isDefaultConference ? "כנס" : rawType,
         start_date: toDateInput(event.start_date ?? event.event_date),
         end_date: toDateInput(event.end_date ?? event.event_date),
         event_date: toDateInput(event.start_date ?? event.event_date),
@@ -185,6 +192,8 @@ export function EventForm({
       });
     } else {
       const start = defaultDate ?? toDateInput(new Date());
+      setTypeChoice("כנס");
+      setCustomEventType("");
       setForm({
         ...EMPTY,
         sales_rep_id: isAdmin ? "" : currentProfile?.id ?? "",
@@ -361,15 +370,17 @@ export function EventForm({
       ? profiles.find((p) => p.id === repId)?.full_name ?? (repId === currentProfile?.id ? currentProfile?.full_name : null)
       : null;
     const single = visibleDays.length === 1 ? visibleDays[0] : null;
+    const resolvedEventType =
+      typeChoice === "כנס" ? "כנס" : customEventType.trim() || "אחר";
     const selectedClient = clients.find((c) => c.id === form.client_id);
-    const derivedTitle = selectedClient?.name?.trim() || form.event_type || "אירוע";
+    const derivedTitle = selectedClient?.name?.trim() || resolvedEventType || "אירוע";
     // New events take their identity from the selected client. Existing events
     // keep their stored title byte-for-byte unless the form already had one.
     const title = event ? form.title.trim() || derivedTitle : derivedTitle;
     return {
       id: event?.id ?? null,
       title,
-      event_type: form.event_type || "אחר",
+      event_type: resolvedEventType,
       event_date: form.start_date,
       start_date: form.start_date,
       end_date: form.end_date || form.start_date,
@@ -569,9 +580,12 @@ export function EventForm({
     } else {
       toast.success(event ? "האירוע עודכן" : "האירוע נוצר");
     }
+    notifyDataChanged("events");
     queryClient.invalidateQueries({ queryKey: ["events"] });
     queryClient.invalidateQueries({ queryKey: ["event_days"] });
     queryClient.invalidateQueries({ queryKey: ["event_day_crew"] });
+    queryClient.invalidateQueries({ queryKey: ["quotes"] });
+    queryClient.invalidateQueries({ queryKey: ["quote"] });
     onSaved();
     if (!options?.keepOpen) onOpenChange(false);
     return savedId;
@@ -671,13 +685,40 @@ export function EventForm({
               {selectedClient ? <ClientContactsList client={selectedClient} className="mt-2 space-y-1.5" /> : null}
             </Field>
             <Field label="סוג אירוע" htmlFor="ev-type">
-              <Select id="ev-type" value={form.event_type} onChange={(e) => set("event_type", e.target.value)}>
+              <Select
+                id="ev-type"
+                value={typeChoice}
+                onChange={(e) => {
+                  const nextChoice = e.target.value === "אחר" ? "אחר" : "כנס";
+                  setTypeChoice(nextChoice);
+                  if (nextChoice === "כנס") {
+                    set("event_type", "כנס");
+                  } else {
+                    set("event_type", customEventType.trim() || "אחר");
+                    requestAnimationFrame(() => customTypeInputRef.current?.focus());
+                  }
+                }}
+              >
                 {EVENT_TYPES.map((t) => (
                   <option key={t} value={t}>
                     {t}
                   </option>
                 ))}
               </Select>
+              {typeChoice === "אחר" ? (
+                <Input
+                  ref={customTypeInputRef}
+                  id="ev-custom-type"
+                  value={customEventType}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomEventType(val);
+                    set("event_type", val.trim() || "אחר");
+                  }}
+                  placeholder="הקלד סוג אירוע ידנית…"
+                  className="mt-2"
+                />
+              ) : null}
             </Field>
           </div>
 
@@ -937,3 +978,4 @@ export function EventForm({
     </>
   );
 }
+// END OF FILE - src/components/event-form.tsx
