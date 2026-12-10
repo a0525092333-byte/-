@@ -25,6 +25,7 @@ import { accountingSummaryText, useAccountingAccess, useAccountingSummaries } fr
 import { EventQuoteButton } from "@/components/events/event-quotes";
 import { QuoteImportButton } from "@/components/quotes/quote-import-window";
 import { TASK_TYPE_META } from "@/components/office/office-window";
+import { readCalendarMemory, restoreSavedScrollIfPending, writeCalendarMemory } from "@/lib/nav-memory";
 import type { DispatchTask, DispatchTaskCrew } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/calendar")({
@@ -50,6 +51,12 @@ type CalItem = MonthGridItem & {
   isMyAssignment?: boolean;
   myTaskSummary?: string | null;
 };
+
+function parseSavedIsoDate(iso?: string | null): Date | null {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const d = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
 
 function enumerateRange(start: string, end: string | null | undefined, cap = 60): string[] {
   if (!start) return [];
@@ -143,7 +150,10 @@ function CalendarPage() {
     }
   }
 
-  const [cursor, setCursor] = useState(new Date());
+  const [cursor, setCursor] = useState<Date>(() => {
+    const saved = parseSavedIsoDate(readCalendarMemory()?.monthIso);
+    return saved ?? new Date();
+  });
   const [viewMode, setViewMode] = useState<CalendarViewMode>(() => {
     try {
       return localStorage.getItem("calendar.viewMode") === "summary" ? "summary" : "detailed";
@@ -151,8 +161,15 @@ function CalendarPage() {
       return "detailed";
     }
   });
-  const [assignmentFilter, setAssignmentFilter] = useState<"all" | "mine">("all");
-  const [daySheet, setDaySheet] = useState<Date | null>(null);
+  const [assignmentFilter, setAssignmentFilter] = useState<"all" | "mine">(() => {
+    return readCalendarMemory()?.assignmentFilter === "mine" ? "mine" : "all";
+  });
+  const [daySheet, setDaySheet] = useState<Date | null>(() => {
+    return parseSavedIsoDate(readCalendarMemory()?.openSheetDate);
+  });
+  const [focusedDateKey, setFocusedDateKey] = useState<string | null>(() => {
+    return readCalendarMemory()?.focusedDate ?? null;
+  });
   const [eventOpen, setEventOpen] = useState(false);
   const [eventDate, setEventDate] = useState(todayISO());
   const [showHebrewDate, setShowHebrewDate] = useState(() => {
@@ -169,6 +186,23 @@ function CalendarPage() {
       return true;
     }
   });
+
+  useEffect(() => {
+    writeCalendarMemory({ monthIso: `${format(cursor, "yyyy-MM")}-01` });
+  }, [cursor]);
+
+  useEffect(() => {
+    writeCalendarMemory({ assignmentFilter });
+  }, [assignmentFilter]);
+
+  useEffect(() => {
+    const openIso = daySheet ? format(daySheet, "yyyy-MM-dd") : null;
+    if (openIso) setFocusedDateKey(openIso);
+    writeCalendarMemory({
+      openSheetDate: openIso,
+      ...(openIso ? { focusedDate: openIso } : {}),
+    });
+  }, [daySheet]);
 
   useEffect(() => {
     try {
@@ -436,6 +470,8 @@ function CalendarPage() {
   }, [items]);
 
   const monthPrefix = format(cursor, "yyyy-MM");
+  const isCurrentMonth = monthPrefix === format(new Date(), "yyyy-MM");
+
   const myMonthCount = useMemo(() => {
     const seen = new Set<string>();
     for (const t of dispatchTasksQ.data ?? []) {
@@ -450,11 +486,18 @@ function CalendarPage() {
     return seen.size;
   }, [dispatchTasksQ.data, dispatchCrewQ.data, shiftsQ.data, myCrewIds, monthPrefix]);
 
-  if (!canViewCalendar) return <NoAccess moduleLabel="היומן" />;
-
   const loading =
     eventsQ.isLoading ||
     (scope === "assigned" && (crewQ.isLoading || dispatchTasksQ.isLoading || dispatchCrewQ.isLoading));
+
+  useEffect(() => {
+    if (!loading && canViewCalendar) {
+      restoreSavedScrollIfPending("/calendar", false);
+    }
+  }, [loading, canViewCalendar]);
+
+  if (!canViewCalendar) return <NoAccess moduleLabel="היומן" />;
+
   const error = eventsQ.error;
 
   if (loading) return <PageSkeleton />;
@@ -475,12 +518,29 @@ function CalendarPage() {
     setCursor((c) => (direction === 1 ? addMonths(c, 1) : subMonths(c, 1)));
   }
 
+  function jumpToToday() {
+    const now = new Date();
+    setCursor(now);
+    setFocusedDateKey(todayISO());
+    setDaySheet(null);
+    writeCalendarMemory({
+      monthIso: `${format(now, "yyyy-MM")}-01`,
+      openSheetDate: null,
+      focusedDate: todayISO(),
+    });
+  }
+
   function openEvent(date?: string) {
     setEventDate(date ?? todayISO());
     setEventOpen(true);
   }
 
   function handleNavigateEvent(eventId: string) {
+    const ev = eventsById.get(eventId);
+    if (ev?.event_date) {
+      setFocusedDateKey(ev.event_date);
+      writeCalendarMemory({ focusedDate: ev.event_date });
+    }
     if (canOpenManagementEvent) {
       navigate({ to: "/events/$id", params: { id: eventId } });
     } else {
@@ -488,7 +548,11 @@ function CalendarPage() {
     }
   }
 
-  const selectedDateKey = daySheet ? format(daySheet, "yyyy-MM-dd") : null;
+  const selectedDateKey = daySheet
+    ? format(daySheet, "yyyy-MM-dd")
+    : focusedDateKey && focusedDateKey.startsWith(monthPrefix)
+      ? focusedDateKey
+      : null;
 
   return (
     <div className="space-y-2">
@@ -501,7 +565,16 @@ function CalendarPage() {
           <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => shift(-1)} aria-label={calendarContent.prevMonth}>
             <ChevronRight className="size-4" />
           </Button>
-          <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => setCursor(new Date())}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={cn(
+              "h-8 px-2.5 text-xs",
+              !isCurrentMonth && "border-primary/50 bg-primary/10 font-bold text-primary hover:bg-primary/15",
+            )}
+            onClick={jumpToToday}
+          >
             {calendarContent.today}
           </Button>
           <Button type="button" variant="outline" size="icon" className="size-8" onClick={() => shift(1)} aria-label={calendarContent.nextMonth}>
@@ -629,7 +702,12 @@ function CalendarPage() {
 
       <Sheet
         open={!!daySheet}
-        onOpenChange={(v) => !v && setDaySheet(null)}
+        onOpenChange={(v) => {
+          if (!v) {
+            setDaySheet(null);
+            writeCalendarMemory({ openSheetDate: null });
+          }
+        }}
         title={daySheet ? dateLong(daySheet) : ""}
         description={
           daySheet
@@ -680,6 +758,7 @@ function CalendarPage() {
             }
             onEvent={(id) => {
               setDaySheet(null);
+              writeCalendarMemory({ openSheetDate: null });
               handleNavigateEvent(id);
             }}
           />
