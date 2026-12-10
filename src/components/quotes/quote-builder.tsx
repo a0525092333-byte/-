@@ -1,3 +1,4 @@
+import { QuoteConfidentialBox } from "@/components/quotes/quote-confidential-box";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
