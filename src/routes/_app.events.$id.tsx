@@ -3,48 +3,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  AlertTriangle,
-  ArrowRight,
-  Boxes,
-  CalendarDays,
-  Camera,
-  Car,
-  Check,
-  CircleDollarSign,
-  ClipboardList,
-  Crown,
-  ExternalLink,
-  FileText,
-  HardHat,
-  Mail,
-  MapPin,
-  PackagePlus,
-  Pencil,
-  Phone,
-  Plus,
-  Printer,
-  Trash2,
-  Truck,
-  Users,
-  Wallet,
-  X,
+  AlertTriangle, Boxes, CalendarDays, Camera, Car, Check, CircleDollarSign,
+  ClipboardList, Crown, ExternalLink, FileText, HardHat, Mail, MapPin,
+  PackagePlus, Pencil, Phone, Plus, Printer, Trash2, Truck, Users, Wallet, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
-  useAssignments,
-  useClients,
-  useCrewMembers,
-  useDocuments,
-  useEquipment,
-  useEventDayCrew,
-  useEventDayCrewNames,
-  useEventDays,
-  useEvents,
-  useFinance,
-  useProfiles,
-  useQuotes,
-  useShifts,
+  useAssignments, useClients, useCrewMembers, useDocuments, useEquipment,
+  useEventDayCrew, useEventDayCrewNames, useEventDays, useEvents,
+  useFinance, useProfiles, useQuotes, useShifts,
 } from "@/hooks/use-data";
 import { dataApiToken, db } from "@/integrations/neon/client";
 import { dateLong, dateShort, money, num, timeRange, timeShort, todayISO, weekdayShort } from "@/lib/format";
@@ -61,23 +29,15 @@ import { FloatingWindow } from "@/components/floating-window";
 import { EventForm } from "@/components/event-form";
 import { EventAccountingButton, EventAccountingSummaryLink } from "@/components/events/event-accounting-button";
 import { EventQuoteButton, EventQuotesSection } from "@/components/events/event-quotes";
-import {
-  EquipmentChangeDialog,
-  TASK_TYPE_META,
-  describeRideForMember,
-} from "@/components/office/office-window";
+import { EquipmentChangeDialog, TASK_TYPE_META, describeRideForMember } from "@/components/office/office-window";
 import { isFullScope } from "@/lib/scope";
 import { NoAccessScreen } from "@/components/require-full-scope";
 import { ImageUpload } from "@/components/image-upload";
+import { readEventTabMemory, useRegisterBeforeBack, useStepBack, writeEventTabMemory } from "@/lib/nav-memory";
 import { cn } from "@/lib/utils";
 import type {
-  CompanyVehicle,
-  DispatchTask,
-  DispatchTaskCrew,
-  EquipmentAssignment,
-  EquipmentChangeStatus,
-  EventEquipmentChange,
-  EventFieldPhoto,
+  CompanyVehicle, DispatchTask, DispatchTaskCrew, EquipmentAssignment,
+  EquipmentChangeStatus, EventEquipmentChange, EventFieldPhoto,
 } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/events/$id")({ component: EventDetail });
@@ -92,22 +52,35 @@ const TABS = [
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
+const VALID_TABS = new Set<string>(TABS.map((t) => t.key));
+
+function resolveSavedTab(eventId: string, openFin: boolean, canFin: boolean, full: boolean): TabKey {
+  if (openFin && canFin && full) return "finance";
+  const saved = readEventTabMemory(eventId);
+  if (saved && VALID_TABS.has(saved)) {
+    if (saved === "finance" && (!full || !canFin)) return "overview";
+    return saved as TabKey;
+  }
+  return "overview";
+}
 
 function EventDetail() {
   const { id } = Route.useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const stepBack = useStepBack();
   const { user, profile, can, isAdmin, isSuperAdmin } = useSession();
   const fullScope = isFullScope(profile, isAdmin);
+  const canFin = can("finance");
   const eventsQ = useEvents();
-  const clientsQ = useClients(can("clients") || can("calendar") || can("finance") || can("crew") || can("equipment") || can("office"));
+  const clientsQ = useClients(can("clients") || can("calendar") || canFin || can("crew") || can("equipment") || can("office"));
   const crewQ = useCrewMembers(Boolean(user?.id));
   const shiftsQ = useShifts(can("crew"));
   const equipmentQ = useEquipment(can("equipment"));
   const assignmentsQ = useAssignments(can("equipment"));
-  const financeQ = useFinance(can("finance"));
+  const financeQ = useFinance(canFin);
   const quotesQ = useQuotes(fullScope && can("quotes", "view"));
-  const documentsQ = useDocuments(can("clients") || can("calendar") || can("finance") || can("crew") || can("equipment"));
+  const documentsQ = useDocuments(can("clients") || can("calendar") || canFin || can("crew") || can("equipment"));
   const profilesQ = useProfiles(can("crew") || can("calendar"));
   const eventDaysQ = useEventDays(id, can("calendar") || can("crew") || can("clients"));
   const dayCrewQ = useEventDayCrew(can("calendar") || can("crew") || can("clients"));
@@ -118,28 +91,15 @@ function EventDetail() {
     enabled: Boolean(user?.id),
     queryFn: async () => {
       const [{ data: tasks }, { data: vehicles }] = await Promise.all([
-        db
-          .from<DispatchTask[]>("dispatch_tasks")
-          .select("*")
-          .eq("event_id", id)
-          .order("task_date", { ascending: true })
-          .order("sort_order", { ascending: true }),
-        db
-          .from<CompanyVehicle[]>("company_vehicles")
-          .select("*")
-          .order("sort_order", { ascending: true }),
+        db.from<DispatchTask[]>("dispatch_tasks").select("*").eq("event_id", id).order("task_date", { ascending: true }).order("sort_order", { ascending: true }),
+        db.from<CompanyVehicle[]>("company_vehicles").select("*").order("sort_order", { ascending: true }),
       ]);
       const taskList = (tasks ?? []).sort((a, b) =>
-        `${a.task_date} ${a.warehouse_time || a.start_time || "99:99"}`.localeCompare(
-          `${b.task_date} ${b.warehouse_time || b.start_time || "99:99"}`,
-        ),
+        `${a.task_date} ${a.warehouse_time || a.start_time || "99:99"}`.localeCompare(`${b.task_date} ${b.warehouse_time || b.start_time || "99:99"}`),
       );
       let crewRows: DispatchTaskCrew[] = [];
       if (taskList.length > 0) {
-        const { data: rows } = await db
-          .from<DispatchTaskCrew[]>("dispatch_task_crew")
-          .select("*")
-          .in("task_id", taskList.map((t) => t.id));
+        const { data: rows } = await db.from<DispatchTaskCrew[]>("dispatch_task_crew").select("*").in("task_id", taskList.map((t) => t.id));
         crewRows = rows ?? [];
       }
       return { tasks: taskList, crewRows, vehicles: vehicles ?? [] };
@@ -150,13 +110,8 @@ function EventDetail() {
     queryKey: ["event_equipment_changes", id],
     enabled: Boolean(user?.id),
     queryFn: async () => {
-      const { data, error } = await db
-        .from<EventEquipmentChange[]>("event_equipment_changes")
-        .select("*")
-        .eq("event_id", id)
-        .order("created_at", { ascending: false });
-      if (error) return [];
-      return data ?? [];
+      const { data, error } = await db.from<EventEquipmentChange[]>("event_equipment_changes").select("*").eq("event_id", id).order("created_at", { ascending: false });
+      return error ? [] : (data ?? []);
     },
   });
 
@@ -164,18 +119,13 @@ function EventDetail() {
     queryKey: ["event_field_photos", id],
     enabled: Boolean(user?.id),
     queryFn: async () => {
-      const { data, error } = await db
-        .from<EventFieldPhoto[]>("event_field_photos")
-        .select("*")
-        .eq("event_id", id)
-        .order("created_at", { ascending: false });
-      if (error) return [];
-      return data ?? [];
+      const { data, error } = await db.from<EventFieldPhoto[]>("event_field_photos").select("*").eq("event_id", id).order("created_at", { ascending: false });
+      return error ? [] : (data ?? []);
     },
   });
 
   const openFinance = useRouterState({ select: (state) => state.location.hash === "finance" });
-  const [tab, setTab] = useState<TabKey>(openFinance && can("finance") ? "finance" : "overview");
+  const [tab, setTab] = useState<TabKey>(() => resolveSavedTab(id, openFinance, canFin, fullScope));
   const [editOpen, setEditOpen] = useState(false);
   const [notes, setNotes] = useState<string | null>(null);
   const [savingNotes, setSavingNotes] = useState(false);
@@ -187,7 +137,6 @@ function EventDetail() {
   const [docBusy, setDocBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteEventOpen, setDeleteEventOpen] = useState(false);
-
   const [eqChangeOpen, setEqChangeOpen] = useState(false);
   const [resolvingChangeId, setResolvingChangeId] = useState<string | null>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
@@ -195,8 +144,18 @@ function EventDetail() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState<{ url: string; caption?: string | null } | null>(null);
 
+  useEffect(() => {
+    setTab(resolveSavedTab(id, openFinance, canFin, fullScope));
+    setNotes(null);
+  }, [id, openFinance, canFin, fullScope]);
+
+  useEffect(() => {
+    writeEventTabMemory(id, tab);
+  }, [id, tab]);
+
   const event = (eventsQ.data ?? []).find((e) => e.id === id) ?? null;
   const client = event?.client_id ? (clientsQ.data ?? []).find((c) => c.id === event.client_id) ?? null : null;
+  const canEditEvent = fullScope && can("clients", "edit");
   const allCrew = crewQ.data ?? [];
   const crewMap = useMemo(() => new Map(allCrew.map((c) => [c.id, c])), [allCrew]);
   const eventDays = (eventDaysQ.data ?? []).filter((d) => d.event_id === id).sort((a, b) => a.day_date.localeCompare(b.day_date));
@@ -205,10 +164,7 @@ function EventDetail() {
   const legacyShifts = (shiftsQ.data ?? []).filter((s) => s.event_id === id);
   const dispatchTasks = eventDispatchQ.data?.tasks ?? [];
   const dispatchCrewRows = eventDispatchQ.data?.crewRows ?? [];
-  const vehicleMap = useMemo(
-    () => new Map((eventDispatchQ.data?.vehicles ?? []).map((v) => [v.id, v])),
-    [eventDispatchQ.data?.vehicles],
-  );
+  const vehicleMap = useMemo(() => new Map((eventDispatchQ.data?.vehicles ?? []).map((v) => [v.id, v])), [eventDispatchQ.data?.vehicles]);
   const dispatchCrewByTask = useMemo(() => {
     const m = new Map<string, DispatchTaskCrew[]>();
     for (const r of dispatchCrewRows) {
@@ -218,10 +174,7 @@ function EventDetail() {
     }
     return m;
   }, [dispatchCrewRows]);
-  const uniqueAssignedCrewCount = useMemo(
-    () => new Set(dispatchCrewRows.map((r) => r.crew_member_id)).size,
-    [dispatchCrewRows],
-  );
+  const uniqueAssignedCrewCount = useMemo(() => new Set(dispatchCrewRows.map((r) => r.crew_member_id)).size, [dispatchCrewRows]);
 
   const equipment = equipmentQ.data ?? [];
   const assignments = (assignmentsQ.data ?? []).filter((a) => a.event_id === id);
@@ -252,6 +205,53 @@ function EventDetail() {
     });
   }, [finance]);
 
+  useRegisterBeforeBack(async () => {
+    if (!event) return { status: "clean" };
+    if (savingNotes || docBusy || busy || uploadingPhoto) return { status: "blocked" };
+    let didSave = false;
+
+    if (notes !== null) {
+      const nextNotes = notes.trim() || null;
+      const prevNotes = (event.notes ?? "").trim() || null;
+      if (canEditEvent && nextNotes !== prevNotes) {
+        setSavingNotes(true);
+        const { error } = await db.from("events").update({ notes: nextNotes }).eq("id", event.id);
+        setSavingNotes(false);
+        if (error) {
+          toast.error("לא הצלחנו לשמור את ההערות");
+          return { status: "blocked" };
+        }
+        setNotes(null);
+        void eventsQ.refetch();
+        didSave = true;
+      } else {
+        setNotes(null);
+      }
+    }
+
+    if (docUrl && canEditEvent) {
+      setDocBusy(true);
+      const { error } = await db.from("documents").insert({
+        event_id: event.id,
+        name: docName.trim() || "מסמך",
+        url: docUrl,
+        uploaded_by: user?.id ?? null,
+      });
+      setDocBusy(false);
+      if (error) {
+        toast.error("לא הצלחנו לשמור את המסמך");
+        return { status: "blocked" };
+      }
+      setDocName("");
+      setDocUrl("");
+      void documentsQ.refetch();
+      didSave = true;
+    }
+
+    if (didSave) toast.success("השינויים באירוע נשמרו אוטומטית");
+    return didSave ? { status: "saved" } : { status: "clean" };
+  });
+
   if (eventsQ.isLoading) return <PageSkeleton />;
   if (eventsQ.error) return <ErrorState message={(eventsQ.error as Error).message} onRetry={() => eventsQ.refetch()} />;
   if (!event) {
@@ -262,13 +262,18 @@ function EventDetail() {
           icon={CalendarDays}
           title="האירוע לא נמצא"
           description="ייתכן שהאירוע נמחק או שאין לך הרשאה לצפות בו."
-          action={<Button asChild variant="outline"><Link to="/events">חזרה לאירועים</Link></Button>}
+          action={
+            stepBack.target ? (
+              <Button type="button" variant="outline" onClick={() => void stepBack.goStepBack()}>{stepBack.target.label}</Button>
+            ) : (
+              <Button asChild variant="outline"><Link to="/calendar">חזרה ליומן</Link></Button>
+            )
+          }
         />
       </div>
     );
   }
 
-  const canEditEvent = fullScope && can("clients", "edit");
   const canOpenDispatchBoard = isAdmin || profile?.role === "warehouse" || can("office", "view");
   const canEditEquipment = fullScope && can("equipment", "edit");
   const canEditFinance = fullScope && can("finance", "edit");
@@ -280,22 +285,14 @@ function EventDetail() {
       dispatchCrewRows.some((dc) => myCrewIds.includes(dc.crew_member_id)) ||
       dayCrewRows.some((dc) => myCrewIds.includes(dc.crew_member_id) && eventDays.some((d) => d.id === dc.event_day_id)));
   const canViewCrewSheet =
-    isSuperAdmin ||
-    can("calendar", "view") ||
-    can("crew", "view") ||
-    can("office", "view") ||
-    event.sales_rep_id === user?.id ||
-    isAssignedCrew;
+    isSuperAdmin || can("calendar", "view") || can("crew", "view") || can("office", "view") || event.sales_rep_id === user?.id || isAssignedCrew;
 
   async function saveNotes() {
     if (notes === null) return;
     setSavingNotes(true);
     const { error } = await db.from("events").update({ notes: notes.trim() || null }).eq("id", event!.id);
     setSavingNotes(false);
-    if (error) {
-      toast.error("לא הצלחנו לשמור את ההערות");
-      return;
-    }
+    if (error) { toast.error("לא הצלחנו לשמור את ההערות"); return; }
     toast.success("ההערות נשמרו");
     setNotes(null);
     eventsQ.refetch();
@@ -305,17 +302,10 @@ function EventDetail() {
     setResolvingChangeId(ch.id);
     const { error } = await db
       .from("event_equipment_changes")
-      .update({
-        status,
-        resolved_by: user?.id ?? null,
-        resolved_at: new Date().toISOString(),
-      })
+      .update({ status, resolved_by: user?.id ?? null, resolved_at: new Date().toISOString() })
       .eq("id", ch.id);
     setResolvingChangeId(null);
-    if (error) {
-      toast.error("לא הצלחנו לעדכן את הסטטוס");
-      return;
-    }
+    if (error) { toast.error("לא הצלחנו לעדכן את הסטטוס"); return; }
     toast.success(status === "updated_quote" ? "סומן שעודכן בהצעת המחיר" : "סומן ללא חיוב נוסף");
     changesQ.refetch();
     qc.invalidateQueries({ queryKey: ["pending_equipment_changes"] });
@@ -328,13 +318,8 @@ function EventDetail() {
       for (const file of Array.from(files)) {
         const { dataUrl, mime } = await compressFieldPhoto(file);
         const { error } = await db.from("event_field_photos").insert({
-          id: crypto.randomUUID(),
-          event_id: event!.id,
-          data_url: dataUrl,
-          mime,
-          caption: photoCaption.trim() || null,
-          uploaded_by: user?.id ?? null,
-          uploaded_by_name: profile?.full_name ?? null,
+          id: crypto.randomUUID(), event_id: event!.id, data_url: dataUrl, mime,
+          caption: photoCaption.trim() || null, uploaded_by: user?.id ?? null, uploaded_by_name: profile?.full_name ?? null,
         });
         if (error) throw new Error(error.message);
       }
@@ -350,10 +335,7 @@ function EventDetail() {
 
   async function deleteFieldPhoto(photoId: string) {
     const { error } = await db.from("event_field_photos").delete().eq("id", photoId);
-    if (error) {
-      toast.error("לא הצלחנו למחוק את התמונה");
-      return;
-    }
+    if (error) { toast.error("לא הצלחנו למחוק את התמונה"); return; }
     toast.success("התמונה הוסרה");
     fieldPhotosQ.refetch();
   }
@@ -361,42 +343,24 @@ function EventDetail() {
   async function returnEquipment(a: EquipmentAssignment) {
     const { error } = await db.from("equipment_assignments").update({ returned_at: new Date().toISOString() }).eq("id", a.id);
     if (error) toast.error("לא הצלחנו לרשום החזרה");
-    else {
-      toast.success("הציוד הוחזר למחסן");
-      assignmentsQ.refetch();
-      equipmentQ.refetch();
-    }
+    else { toast.success("הציוד הוחזר למחסן"); assignmentsQ.refetch(); equipmentQ.refetch(); }
   }
 
   async function addDocument() {
-    if (!docUrl) {
-      toast.error("נא להעלות קובץ קודם");
-      return;
-    }
+    if (!docUrl) { toast.error("נא להעלות קובץ קודם"); return; }
     setDocBusy(true);
     const { error } = await db.from("documents").insert({
-      event_id: event!.id,
-      name: docName.trim() || "מסמך",
-      url: docUrl,
-      uploaded_by: user?.id ?? null,
+      event_id: event!.id, name: docName.trim() || "מסמך", url: docUrl, uploaded_by: user?.id ?? null,
     });
     setDocBusy(false);
     if (error) toast.error("לא הצלחנו לשמור את המסמך");
-    else {
-      toast.success("המסמך נוסף לאירוע");
-      setDocName("");
-      setDocUrl("");
-      documentsQ.refetch();
-    }
+    else { toast.success("המסמך נוסף לאירוע"); setDocName(""); setDocUrl(""); documentsQ.refetch(); }
   }
 
   async function removeDocument(docId: string) {
     const { error } = await db.from("documents").delete().eq("id", docId);
     if (error) toast.error("לא הצלחנו למחוק את המסמך");
-    else {
-      toast.success("המסמך נמחק");
-      documentsQ.refetch();
-    }
+    else { toast.success("המסמך נמחק"); documentsQ.refetch(); }
   }
 
   async function removeAssignment() {
@@ -405,12 +369,7 @@ function EventDetail() {
     const { error } = await db.from("equipment_assignments").delete().eq("id", deleteAssign.id);
     setBusy(false);
     if (error) toast.error("לא הצלחנו למחוק את שיבוץ הציוד");
-    else {
-      toast.success("שיבוץ הציוד נמחק");
-      setDeleteAssign(null);
-      assignmentsQ.refetch();
-      equipmentQ.refetch();
-    }
+    else { toast.success("שיבוץ הציוד נמחק"); setDeleteAssign(null); assignmentsQ.refetch(); equipmentQ.refetch(); }
   }
 
   async function removeEvent() {
@@ -429,15 +388,13 @@ function EventDetail() {
         body: "{}",
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.ok) {
-        toast.error(data?.message || "לא הצלחנו למחוק את האירוע. נסה שוב.");
-        return;
-      }
+      if (!res.ok || !data?.ok) { toast.error(data?.message || "לא הצלחנו למחוק את האירוע. נסה שוב."); return; }
       toast.success("האירוע נמחק");
       notifyDataChanged("events");
       setDeleteEventOpen(false);
       await eventsQ.refetch();
-      navigate({ to: "/events" });
+      if (stepBack.target) await stepBack.goStepBack();
+      else navigate({ to: "/calendar" });
     } catch {
       toast.error("לא הצלחנו להתחבר לשרת — נסה שוב.");
     } finally {
@@ -450,21 +407,13 @@ function EventDetail() {
 
   return (
     <div>
-      <Link to="/events" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowRight className="size-4" />
-        חזרה לאירועים
-      </Link>
-
       <input
         ref={photoInputRef}
         type="file"
         accept="image/*"
         multiple
         className="hidden"
-        onChange={(e) => {
-          void handleFieldPhotoUpload(e.target.files);
-          e.target.value = "";
-        }}
+        onChange={(e) => { void handleFieldPhotoUpload(e.target.files); e.target.value = ""; }}
       />
 
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -482,25 +431,19 @@ function EventDetail() {
           {fullScope ? <EventQuoteButton eventId={event.id} canCreate={can("quotes", "edit")} variant="default" /> : null}
           {canViewCrewSheet ? (
             <Button asChild size="sm" variant="outline">
-              <Link to="/events/$id/crew-sheet" params={{ id: event.id }}>
-                <Printer className="size-4" />
-                דוח אירוע
-              </Link>
+              <Link to="/events/$id/crew-sheet" params={{ id: event.id }}><Printer className="size-4" />דוח אירוע</Link>
             </Button>
           ) : null}
           <Button size="sm" variant="outline" onClick={() => setEqChangeOpen(true)}>
-            <PackagePlus className="size-4 text-indigo-600" />
-            שינוי ציוד (+/-)
+            <PackagePlus className="size-4 text-indigo-600" />שינוי ציוד (+/-)
           </Button>
           <Button size="sm" variant="outline" disabled={uploadingPhoto} onClick={() => photoInputRef.current?.click()}>
-            <Camera className="size-4 text-emerald-600" />
-            {uploadingPhoto ? "מעלה…" : "צילום שטח"}
+            <Camera className="size-4 text-emerald-600" />{uploadingPhoto ? "מעלה…" : "צילום שטח"}
           </Button>
           <EventAccountingButton eventId={event.id} />
           {canEditEvent ? (
             <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
-              <Pencil className="size-4" />
-              עריכת אירוע
+              <Pencil className="size-4" />עריכת אירוע
             </Button>
           ) : null}
           {isSuperAdmin ? (
@@ -511,8 +454,7 @@ function EventDetail() {
                 className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                 onClick={() => setDeleteEventOpen(true)}
               >
-                <Trash2 className="size-4" />
-                מחיקת אירוע
+                <Trash2 className="size-4" />מחיקת אירוע
               </Button>
             </span>
           ) : null}
@@ -536,14 +478,10 @@ function EventDetail() {
             <div className="flex flex-wrap items-center gap-2">
               {linkedQuote && can("quotes", "edit") ? (
                 <Button asChild size="sm" variant="outline" className="bg-white">
-                  <Link to="/quotes/$id" params={{ id: linkedQuote.id }}>
-                    <ExternalLink className="size-3.5" /> פתח הצעה לעדכון
-                  </Link>
+                  <Link to="/quotes/$id" params={{ id: linkedQuote.id }}><ExternalLink className="size-3.5" /> פתח הצעה לעדכון</Link>
                 </Button>
               ) : null}
-              <Button type="button" size="sm" onClick={() => setTab("field")}>
-                לפירוט ואישור ({pendingEqChanges.length})
-              </Button>
+              <Button type="button" size="sm" onClick={() => setTab("field")}>לפירוט ואישור ({pendingEqChanges.length})</Button>
             </div>
           </div>
         </div>
@@ -618,19 +556,12 @@ function EventDetail() {
           >
             {t.label}
             {t.key === "field" && fieldBadgeCount > 0 ? (
-              <span
-                className={cn(
-                  "rounded-full px-1.5 py-0.5 text-[10px] font-extrabold",
-                  pendingEqChanges.length > 0 ? "bg-red-600 text-white" : "bg-muted text-foreground",
-                )}
-              >
+              <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-extrabold", pendingEqChanges.length > 0 ? "bg-red-600 text-white" : "bg-muted text-foreground")}>
                 {fieldBadgeCount}
               </span>
             ) : null}
             {t.key === "crew" && crewBadgeCount > 0 ? (
-              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-extrabold text-foreground">
-                {crewBadgeCount}
-              </span>
+              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-extrabold text-foreground">{crewBadgeCount}</span>
             ) : null}
           </button>
         ))}
@@ -658,8 +589,7 @@ function EventDetail() {
               action={
                 canEditEvent ? (
                   <Button type="button" size="sm" variant="outline" onClick={() => setNotes(event.notes ?? "")} disabled={notes !== null}>
-                    <Pencil className="size-4" />
-                    עריכה
+                    <Pencil className="size-4" />עריכה
                   </Button>
                 ) : null
               }
@@ -673,9 +603,7 @@ function EventDetail() {
                   </div>
                 </div>
               ) : (
-                <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">
-                  {event.notes || "אין הערות לאירוע הזה."}
-                </p>
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-muted-foreground">{event.notes || "אין הערות לאירוע הזה."}</p>
               )}
             </SectionCard>
 
@@ -716,7 +644,7 @@ function EventDetail() {
                 <SummaryRow label="אנשי צוות משובצים" value={num(uniqueAssignedCrewCount || legacyShifts.length)} />
                 <SummaryRow label="פריטי ציוד" value={num(assignments.filter((a) => !a.returned_at).length)} />
                 <SummaryRow label="תמונות ביצוע מהשטח" value={num(fieldPhotos.length)} />
-                {fullScope && can("finance") ? <SummaryRow label="יתרה פתוחה" value={money(financeSummary.due)} /> : null}
+                {fullScope && canFin ? <SummaryRow label="יתרה פתוחה" value={money(financeSummary.due)} /> : null}
               </dl>
             </SectionCard>
           </div>
@@ -732,9 +660,7 @@ function EventDetail() {
               <div className="flex flex-wrap gap-2">
                 {linkedQuote && can("quotes", "edit") ? (
                   <Button asChild size="sm" variant="outline">
-                    <Link to="/quotes/$id" params={{ id: linkedQuote.id }}>
-                      <ExternalLink className="size-3.5" /> פתח הצעת מחיר
-                    </Link>
+                    <Link to="/quotes/$id" params={{ id: linkedQuote.id }}><ExternalLink className="size-3.5" /> פתח הצעת מחיר</Link>
                   </Button>
                 ) : null}
                 <Button type="button" size="sm" onClick={() => setEqChangeOpen(true)}>
@@ -760,28 +686,15 @@ function EventDetail() {
                             · דווח מ{ch.source === "warehouse" ? "המחסן/לוח השיבוץ" : "השטח"} ע״י {ch.reported_by_name || "צוות"} ({dateShort(ch.created_at)})
                           </span>
                         </div>
-                        <p className="mt-1 text-sm font-bold text-foreground">
-                          {meta.sign} {ch.item_name} × {num(ch.quantity)} {ch.unit || ""}
-                        </p>
+                        <p className="mt-1 text-sm font-bold text-foreground">{meta.sign} {ch.item_name} × {num(ch.quantity)} {ch.unit || ""}</p>
                         {ch.reason ? <p className="text-xs text-muted-foreground">סיבה: {ch.reason}</p> : null}
                       </div>
                       {canResolveChanges && ch.status === "pending" ? (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={resolvingChangeId === ch.id}
-                            onClick={() => resolveEqChange(ch, "updated_quote")}
-                          >
+                          <Button type="button" size="sm" disabled={resolvingChangeId === ch.id} onClick={() => resolveEqChange(ch, "updated_quote")}>
                             <Check className="size-3.5" /> עודכן בהצעה
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={resolvingChangeId === ch.id}
-                            onClick={() => resolveEqChange(ch, "no_charge")}
-                          >
+                          <Button type="button" size="sm" variant="outline" disabled={resolvingChangeId === ch.id} onClick={() => resolveEqChange(ch, "no_charge")}>
                             ללא חיוב נוסף
                           </Button>
                         </div>
@@ -798,12 +711,7 @@ function EventDetail() {
             description="תיעוד הקמה ואירוע בזמן אמת — נשמר להוכחת ביצוע מול הלקוח ולהיסטוריה לשנה הבאה (מופרד מתמונות הצעת המחיר)"
             action={
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  value={photoCaption}
-                  onChange={(e) => setPhotoCaption(e.target.value)}
-                  placeholder="תיאור קצר לתמונה (אופציונלי)"
-                  className="h-9 w-48 text-xs"
-                />
+                <Input value={photoCaption} onChange={(e) => setPhotoCaption(e.target.value)} placeholder="תיאור קצר לתמונה (אופציונלי)" className="h-9 w-48 text-xs" />
                 <Button type="button" size="sm" disabled={uploadingPhoto} onClick={() => photoInputRef.current?.click()}>
                   <Camera className="size-4" /> {uploadingPhoto ? "מעלה…" : "צלם / העלה תמונות"}
                 </Button>
@@ -815,11 +723,7 @@ function EventDetail() {
                 icon={Camera}
                 title="עדיין לא הועלו תמונות מהשטח"
                 description="אנשי הצוות והמנהלים יכולים לצלם ולהעלות לכאן תמונות מההקמה ומהאירוע בלחיצה אחת."
-                action={
-                  <Button type="button" size="sm" onClick={() => photoInputRef.current?.click()}>
-                    <Camera className="size-4" /> העלאת תמונה ראשונה
-                  </Button>
-                }
+                action={<Button type="button" size="sm" onClick={() => photoInputRef.current?.click()}><Camera className="size-4" /> העלאת תמונה ראשונה</Button>}
               />
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -860,10 +764,7 @@ function EventDetail() {
           action={
             canOpenDispatchBoard ? (
               <Button asChild size="sm" variant="outline">
-                <Link to="/office">
-                  <ClipboardList className="size-4" />
-                  ניהול בלוח התפעול והשיבוץ
-                </Link>
+                <Link to="/office"><ClipboardList className="size-4" />ניהול בלוח התפעול והשיבוץ</Link>
               </Button>
             ) : null
           }
@@ -873,16 +774,7 @@ function EventDetail() {
               icon={HardHat}
               title="טרם שובץ צוות לאירוע בלוח התפעול"
               description="כל שיבוץ של הקמה, הפעלה, פירוק, רכבים וצוות מתבצע מלוח התפעול והשיבוץ ויופיע כאן אוטומטית."
-              action={
-                canOpenDispatchBoard ? (
-                  <Button asChild size="sm">
-                    <Link to="/office">
-                      <ClipboardList className="size-4" />
-                      עבור ללוח התפעול והשיבוץ
-                    </Link>
-                  </Button>
-                ) : undefined
-              }
+              action={canOpenDispatchBoard ? <Button asChild size="sm"><Link to="/office"><ClipboardList className="size-4" />עבור ללוח התפעול והשיבוץ</Link></Button> : undefined}
             />
           ) : (
             <div className="space-y-3">
@@ -904,14 +796,8 @@ function EventDetail() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${meta.badge}`}>{meta.label}</span>
-                        <span className="text-sm font-bold text-foreground">
-                          {weekdayShort(task.task_date)} · {dateLong(task.task_date)}
-                        </span>
-                        {task.sub_location ? (
-                          <span className="rounded bg-background/85 px-2 py-0.5 text-xs font-semibold text-foreground">
-                            זירה: {task.sub_location}
-                          </span>
-                        ) : null}
+                        <span className="text-sm font-bold text-foreground">{weekdayShort(task.task_date)} · {dateLong(task.task_date)}</span>
+                        {task.sub_location ? <span className="rounded bg-background/85 px-2 py-0.5 text-xs font-semibold text-foreground">זירה: {task.sub_location}</span> : null}
                       </div>
                       {vNames.length > 0 ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-background px-2.5 py-0.5 text-xs font-bold text-foreground">
@@ -920,9 +806,7 @@ function EventDetail() {
                       ) : null}
                     </div>
 
-                    {times.length > 0 ? (
-                      <p className="mt-1.5 text-xs font-medium text-muted-foreground">{times.join(" · ")}</p>
-                    ) : null}
+                    {times.length > 0 ? <p className="mt-1.5 text-xs font-medium text-muted-foreground">{times.join(" · ")}</p> : null}
 
                     {!tc.length ? (
                       <p className="mt-2 text-xs italic text-amber-800">משימה פתוחה בלוח — טרם נבחרו אנשי צוות.</p>
@@ -939,18 +823,12 @@ function EventDetail() {
                                   {isLead ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
                                   {member?.full_name ?? "איש צוות"}
                                 </span>
-                                {member?.phone ? (
-                                  <a href={`tel:${member.phone}`} dir="ltr" className="text-xs text-muted-foreground hover:text-primary">
-                                    {member.phone}
-                                  </a>
-                                ) : null}
+                                {member?.phone ? <a href={`tel:${member.phone}`} dir="ltr" className="text-xs text-muted-foreground hover:text-primary">{member.phone}</a> : null}
                               </div>
                               {row.task_roles.length > 0 ? (
                                 <div className="mt-1 flex flex-wrap gap-1">
                                   {row.task_roles.map((r) => (
-                                    <span key={r} className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-900">
-                                      {r}
-                                    </span>
+                                    <span key={r} className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-900">{r}</span>
                                   ))}
                                 </div>
                               ) : null}
@@ -958,23 +836,15 @@ function EventDetail() {
                                 {row.uses_personal_car ? <Car className="size-3.5 shrink-0 text-indigo-600" /> : <Truck className="size-3.5 shrink-0" />}
                                 <span>{rideDesc}</span>
                               </p>
-                              {row.personal_note ? (
-                                <p className="mt-1 text-[11px] font-semibold text-indigo-800">דגש אישי: {row.personal_note}</p>
-                              ) : null}
+                              {row.personal_note ? <p className="mt-1 text-[11px] font-semibold text-indigo-800">דגש אישי: {row.personal_note}</p> : null}
                             </div>
                           );
                         })}
                       </div>
                     )}
 
-                    {task.equipment_notes ? (
-                      <p className="mt-2 rounded bg-purple-50 px-2.5 py-1 text-xs font-medium text-purple-950">
-                        ציוד / תצורה: {task.equipment_notes}
-                      </p>
-                    ) : null}
-                    {task.ops_notes ? (
-                      <p className="mt-1 text-xs text-muted-foreground">הערות תפעול: {task.ops_notes}</p>
-                    ) : null}
+                    {task.equipment_notes ? <p className="mt-2 rounded bg-purple-50 px-2.5 py-1 text-xs font-medium text-purple-950">ציוד / תצורה: {task.equipment_notes}</p> : null}
+                    {task.ops_notes ? <p className="mt-1 text-xs text-muted-foreground">הערות תפעול: {task.ops_notes}</p> : null}
                   </div>
                 );
               })}
@@ -1021,12 +891,8 @@ function EventDetail() {
                 return (
                   <li key={a.id} className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-foreground">
-                        {item?.name ?? "פריט ציוד"} <span className="num text-muted-foreground">× {num(a.quantity)}</span>
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        יצא ב־{dateShort(a.out_at)} · {a.returned_at ? `הוחזר ב־${dateShort(a.returned_at)}` : "טרם הוחזר"}
-                      </p>
+                      <p className="text-sm font-semibold text-foreground">{item?.name ?? "פריט ציוד"} <span className="num text-muted-foreground">× {num(a.quantity)}</span></p>
+                      <p className="text-xs text-muted-foreground">יצא ב־{dateShort(a.out_at)} · {a.returned_at ? `הוחזר ב־${dateShort(a.returned_at)}` : "טרם הוחזר"}</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusPill status={a.returned_at ? "במחסן" : "בשטח"} />
@@ -1157,10 +1023,7 @@ function EventDetail() {
         source={profile?.role === "warehouse" ? "warehouse" : "field"}
         userId={user?.id}
         userName={profile?.full_name}
-        onSaved={() => {
-          changesQ.refetch();
-          qc.invalidateQueries({ queryKey: ["pending_equipment_changes"] });
-        }}
+        onSaved={() => { changesQ.refetch(); qc.invalidateQueries({ queryKey: ["pending_equipment_changes"] }); }}
       />
 
       <AssignDialog
@@ -1168,10 +1031,7 @@ function EventDetail() {
         onOpenChange={setAssignOpen}
         eventId={event.id}
         equipment={equipment}
-        onSaved={() => {
-          assignmentsQ.refetch();
-          equipmentQ.refetch();
-        }}
+        onSaved={() => { assignmentsQ.refetch(); equipmentQ.refetch(); }}
       />
 
       <FinanceDialog open={financeOpen} onOpenChange={setFinanceOpen} eventId={event.id} userId={user?.id} onSaved={() => financeQ.refetch()} />
@@ -1188,12 +1048,7 @@ function EventDetail() {
       />
 
       {zoomPhoto ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setZoomPhoto(null)}
-        >
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" onClick={() => setZoomPhoto(null)}>
           <div className="relative max-h-[90vh] max-w-4xl" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
@@ -1230,11 +1085,7 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
 }
 
 function AssignDialog({
-  open,
-  onOpenChange,
-  eventId,
-  equipment,
-  onSaved,
+  open, onOpenChange, eventId, equipment, onSaved,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -1266,12 +1117,7 @@ function AssignDialog({
     if (quantity > available) { setError(`אין מספיק מלאי. זמין כרגע: ${available}.`); return; }
     setBusy(true);
     const { error: dbError } = await db.from("equipment_assignments").insert({
-      equipment_item_id: itemId,
-      event_id: eventId,
-      quantity,
-      out_at: outAt,
-      returned_at: null,
-      notes: notes.trim() || null,
+      equipment_item_id: itemId, event_id: eventId, quantity, out_at: outAt, returned_at: null, notes: notes.trim() || null,
     });
     setBusy(false);
     if (dbError) { setError("לא הצלחנו לשבץ את הציוד. ייתכן שהמלאי השתנה — נסה שוב."); return; }
@@ -1319,11 +1165,7 @@ function AssignDialog({
 }
 
 function FinanceDialog({
-  open,
-  onOpenChange,
-  eventId,
-  userId,
-  onSaved,
+  open, onOpenChange, eventId, userId, onSaved,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -1348,16 +1190,9 @@ function FinanceDialog({
     if (!value || value <= 0) { setError("נא להזין סכום גדול מאפס."); return; }
     setBusy(true);
     const { error: dbError } = await db.from("finance_entries").insert({
-      event_id: eventId,
-      kind,
-      amount: value,
-      status,
-      doc_number: docNumber.trim() || null,
-      issued_at: issuedAt || null,
-      due_at: dueAt || null,
-      paid_at: status === "שולם" ? todayISO() : null,
-      notes: notes.trim() || null,
-      created_by: userId ?? null,
+      event_id: eventId, kind, amount: value, status, doc_number: docNumber.trim() || null,
+      issued_at: issuedAt || null, due_at: dueAt || null, paid_at: status === "שולם" ? todayISO() : null,
+      notes: notes.trim() || null, created_by: userId ?? null,
     });
     setBusy(false);
     if (dbError) { setError("לא הצלחנו לשמור את התנועה. נסה שוב."); return; }
