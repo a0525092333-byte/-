@@ -60,7 +60,6 @@ type NavEntry = (typeof site.nav)[number];
 const RESTRICTED_LABELS: Record<string, string> = {
   "/": "הסיכום שלי",
   "/calendar": "היומן שלי",
-  "/events": "האירועים שלי",
   "/office": "המשמרות שלי",
   "/attendance": "הנוכחות שלי",
   "/attendance-report": "הדוח החודשי שלי",
@@ -70,17 +69,29 @@ const RESTRICTED_LABELS: Record<string, string> = {
 
 function useVisibleNav(
   can: (m: Module, a?: "view" | "edit") => boolean,
+  isAdmin: boolean,
   isSuperAdmin: boolean,
   fullScope: boolean,
   role: Profile["role"],
 ) {
+  const isAccountingManager = isSuperAdmin || isAdmin || role === "accounting";
+
   return React.useMemo(() => {
-    if (isSuperAdmin) return [...site.nav];
+    // איחוד הלשוניות "אירועים" ו"כספים" ללשונית אחת: "הנהלת חשבונות" (למנהל והנה״ח בלבד)
+    const unifiedBase = site.nav
+      .filter((item) => item.to !== "/events")
+      .map((item) =>
+        item.to === "/finance"
+          ? ({ ...item, label: "הנהלת חשבונות" } as unknown as NavEntry)
+          : item,
+      );
+
+    if (isSuperAdmin) return unifiedBase;
+
     if (!fullScope) {
       const allowed = new Set([
         "/",
         "/calendar",
-        "/events",
         "/office",
         "/attendance",
         "/attendance-report",
@@ -88,8 +99,11 @@ function useVisibleNav(
         "/crew",
         "/settings",
       ]);
-      return site.nav
-        .filter((item) => allowed.has(item.to) || (item.to === "/equipment" && can("equipment", "view")))
+      return unifiedBase
+        .filter((item) => {
+          if (item.to === "/finance") return false;
+          return allowed.has(item.to) || (item.to === "/equipment" && can("equipment", "view"));
+        })
         .map((item) => ({
           ...item,
           label:
@@ -98,22 +112,14 @@ function useVisibleNav(
               : (RESTRICTED_LABELS[item.to] ?? item.label),
         })) as unknown as NavEntry[];
     }
-    return site.nav.filter((item) => {
+
+    return unifiedBase.filter((item) => {
+      if (item.to === "/finance") return isAccountingManager;
       if (item.module === "dashboard" || item.module === "settings") return true;
       if (item.module === "users") return can("users", "view");
-      if (item.to === "/events") {
-        return (
-          can("clients", "view") ||
-          can("calendar", "view") ||
-          can("crew", "view") ||
-          can("finance", "view") ||
-          can("equipment", "view") ||
-          can("office", "view")
-        );
-      }
       return can(item.module as Module, "view");
     });
-  }, [can, isSuperAdmin, fullScope, role]);
+  }, [can, isAdmin, isSuperAdmin, fullScope, role, isAccountingManager]);
 }
 
 function NavLink({ item, onNavigate, badge }: { item: NavEntry; onNavigate?: () => void; badge?: number }) {
@@ -160,6 +166,8 @@ export function AppShell({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const isDispatchRoute = location.pathname === "/office" || location.pathname.startsWith("/office/");
+  const isAccountingRoute = location.pathname === "/finance";
+  const isAccountingManager = isSuperAdmin || isAdmin || profile.role === "accounting";
 
   React.useEffect(() => {
     const onToggle = (e: Event) => {
@@ -181,6 +189,7 @@ export function AppShell({
   const canHandleAlerts =
     isSuperAdmin ||
     isAdmin ||
+    profile.role === "accounting" ||
     (fullScope && (can("quotes", "edit") || can("finance", "edit") || can("clients", "edit")));
 
   const pendingChangesQ = useQuery({
@@ -198,7 +207,7 @@ export function AppShell({
     },
   });
   const alertEventsQ = useEvents(canHandleAlerts);
-  const alertQuotesQ = useQuotes(canHandleAlerts && can("quotes", "view"));
+  const alertQuotesQ = useQuotes(canHandleAlerts && (can("quotes", "view") || isAccountingManager));
 
   const pendingChanges = pendingChangesQ.data ?? [];
   const alertEventsMap = React.useMemo(
@@ -233,15 +242,22 @@ export function AppShell({
     qc.invalidateQueries({ queryKey: ["event_equipment_changes"] });
   }
 
-  const visibleNav = useVisibleNav(can, isSuperAdmin, fullScope, profile.role);
-  const home = homeRouteFor(profile.role);
-  const safeHome = can(home === "/attendance" ? "attendance" : "calendar", "view")
-    ? home
-    : can("calendar", "view")
-      ? "/calendar"
-      : can("attendance", "view")
-        ? "/attendance"
-        : "/";
+  const visibleNav = useVisibleNav(can, isAdmin, isSuperAdmin, fullScope, profile.role);
+  const rawHome = homeRouteFor(profile.role);
+  const home = rawHome === "/events" ? (isAccountingManager ? "/finance" : "/calendar") : rawHome;
+  const safeHome =
+    home === "/finance" && isAccountingManager
+      ? "/finance"
+      : can(home === "/attendance" ? "attendance" : "calendar", "view")
+        ? home
+        : isAccountingManager
+          ? "/finance"
+          : can("calendar", "view")
+            ? "/calendar"
+            : can("attendance", "view")
+              ? "/attendance"
+              : "/";
+
   const nav = React.useMemo(() => {
     const hasRealHome = visibleNav.some((item) => item.module !== "dashboard" && item.to === safeHome);
     return visibleNav
@@ -251,10 +267,15 @@ export function AppShell({
         return {
           ...item,
           to: safeHome,
-          label: fullScope ? item.label : (RESTRICTED_LABELS[safeHome] ?? item.label),
+          label: fullScope
+            ? safeHome === "/finance"
+              ? "הנהלת חשבונות"
+              : item.label
+            : (RESTRICTED_LABELS[safeHome] ?? item.label),
         } as unknown as NavEntry;
       });
   }, [visibleNav, safeHome, fullScope]);
+
   const canUsers = can("users", "view");
   const profilesQ = useProfiles(canUsers);
   const pendingCount = canUsers
@@ -264,7 +285,7 @@ export function AppShell({
   const primaryModule: Module = !fullScope
     ? "calendar"
     : (["finance", "clients", "calendar", "quotes", "crew", "equipment", "office", "attendance", "search", "users", "backup"] as Module[])
-        .find((m) => can(m, "view")) ?? "calendar";
+        .find((m) => (m === "finance" ? isAccountingManager : can(m, "view"))) ?? "calendar";
 
   const mobileNav = React.useMemo(() => {
     const priority = [
@@ -272,11 +293,10 @@ export function AppShell({
       "/office",
       "/attendance",
       "/calendar",
-      "/events",
+      "/finance",
       "/my-documents",
       `/${primaryModule === "clients" ? "clients" : primaryModule}`,
       "/clients",
-      "/finance",
       "/crew",
       "/equipment",
       "/users",
@@ -344,7 +364,7 @@ export function AppShell({
                 badge={
                   item.to === "/users"
                     ? pendingCount
-                    : item.to === "/events" && canHandleAlerts
+                    : item.to === "/finance" && canHandleAlerts
                       ? pendingChanges.length || undefined
                       : undefined
                 }
@@ -438,7 +458,9 @@ export function AppShell({
           className={
             isDispatchRoute
               ? "mx-auto w-full max-w-none px-2.5 py-3 sm:px-4 lg:px-4 lg:py-3"
-              : "mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 lg:px-8 lg:py-8"
+              : isAccountingRoute
+                ? "mx-auto w-full max-w-[1600px] px-3 py-5 sm:px-5 lg:px-6 lg:py-6"
+                : "mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 lg:px-8 lg:py-8"
           }
         >
           {children}
@@ -482,7 +504,13 @@ export function AppShell({
             <NavLink
               key={item.to}
               item={item}
-              badge={item.to === "/users" ? pendingCount : undefined}
+              badge={
+                item.to === "/users"
+                  ? pendingCount
+                  : item.to === "/finance" && canHandleAlerts
+                    ? pendingChanges.length || undefined
+                    : undefined
+              }
               onNavigate={() => setMoreOpen(false)}
             />
           ))}
@@ -544,7 +572,7 @@ export function AppShell({
                       {ch.reason ? <p className="mt-0.5 text-xs text-muted-foreground">הערה: {ch.reason}</p> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {qId && can("quotes", "edit") ? (
+                      {qId && (can("quotes", "edit") || isAccountingManager) ? (
                         <Button asChild size="sm" variant="outline" onClick={() => setAlertsOpen(false)}>
                           <Link to="/quotes/$id" params={{ id: qId }}>
                             <ExternalLink className="size-3.5" /> פתח הצעה
