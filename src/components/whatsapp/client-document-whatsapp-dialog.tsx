@@ -25,6 +25,22 @@ type ContactOption = {
   role?: string | null;
 };
 
+const OFFICE_FOOTER_DIVIDER = "───────────────";
+
+export const CLIENT_OFFICE_HOURS_FOOTER = [
+  OFFICE_FOOTER_DIVIDER,
+  "🕘 הודעה זו נשלחה מהמשרד של נס מולטימדיה (המשרד פעיל בין השעות 09:00–15:30).",
+  "להערות, שינויים ותוספות דחופות נא להתקשר או לשלוח הודעה:",
+  "",
+  "• נתי גור אריה",
+  "📞 חיוג: 052-8815995",
+  "💬 וואטסאפ: https://wa.me/972528815995",
+  "",
+  "• ישי תשובה",
+  "📞 חיוג: 055-9540574",
+  "💬 וואטסאפ: https://wa.me/972559540574",
+].join("\n");
+
 function normalizeWaDigits(phone: string): string | null {
   const digits = String(phone || "").replace(/\D/g, "");
   if (!digits) return null;
@@ -41,7 +57,19 @@ function buildDefaultMessage(opts: {
   const greeting = opts.recipientName?.trim() ? `שלום ${opts.recipientName.trim()},` : "שלום רב,";
   const docTitle = opts.doc?.title || "המסמך";
   const evPart = opts.eventTitle?.trim() ? ` עבור ${opts.eventTitle.trim()}` : "";
-  return `${greeting}\nמצורף ${docTitle}${evPart}.\nנשמח לעמוד לרשותכם בכל שאלה.\nבברכה,\nנס מולטימדיה`;
+  return `${greeting}\nמצורף ${docTitle}${evPart}.\nנשמח לעמוד לרשותכם בכל שאלה.\nבברכה,\nנס מולטימדיה\n\n${CLIENT_OFFICE_HOURS_FOOTER}`;
+}
+
+function composeLocalWhatsappText(rawMessage: string, shareUrl: string): string {
+  const trimmed = rawMessage.trim();
+  const pdfBlock = `📄 לצפייה והורדת המסמך (PDF):\n${shareUrl}`;
+  const dividerIdx = trimmed.indexOf(OFFICE_FOOTER_DIVIDER);
+  if (dividerIdx > 0) {
+    const bodyPart = trimmed.slice(0, dividerIdx).trimEnd();
+    const footerPart = trimmed.slice(dividerIdx);
+    return `${bodyPart}\n\n${pdfBlock}\n\n${footerPart}`;
+  }
+  return `${trimmed}\n\n${pdfBlock}`;
 }
 
 export function ClientDocumentWhatsappDialog({
@@ -235,7 +263,7 @@ export function ClientDocumentWhatsappDialog({
     }
 
     if (preparedLinkQ.data?.shareUrl) {
-      const fullText = `${message.trim()}\n\n📄 לצפייה והורדת המסמך (PDF):\n${preparedLinkQ.data.shareUrl}`;
+      const fullText = composeLocalWhatsappText(message, preparedLinkQ.data.shareUrl);
       window.open(`https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`, "_blank", "noopener,noreferrer");
       toast.success("נפתחה שיחת וואטסאפ עם הקישור למסמך");
       return;
@@ -248,7 +276,7 @@ export function ClientDocumentWhatsappDialog({
       toast.error("לא הצלחנו להכין קישור למסמך — נסה שוב");
       return;
     }
-    const fullText = `${message.trim()}\n\n📄 לצפייה והורדת המסמך (PDF):\n${shareUrl}`;
+    const fullText = composeLocalWhatsappText(message, shareUrl);
     const waUrl = `https://wa.me/${digits}?text=${encodeURIComponent(fullText)}`;
     if (popup) popup.location.href = waUrl;
     else window.open(waUrl, "_blank", "noopener,noreferrer");
@@ -581,17 +609,17 @@ export function ClientDocumentWhatsappDialog({
             <Field
               label="הודעה מלווה למסמך"
               htmlFor="wa-client-message"
-              hint="בשליחה דרך ה-WhatsApp שלך יצורף אוטומטית בסוף ההודעה קישור ישיר לצפייה והורדת ה-PDF"
+              hint="בשליחה דרך ה-WhatsApp שלך יצורף אוטומטית הקישור לצפייה והורדת ה-PDF מעל חתימת שעות המשרד"
             >
               <Textarea
                 id="wa-client-message"
-                rows={3}
+                rows={8}
                 value={message}
                 onChange={(e) => {
                   setMessageTouched(true);
                   setMessage(e.target.value);
                 }}
-                className="text-sm"
+                className="text-xs leading-relaxed"
               />
             </Field>
 
