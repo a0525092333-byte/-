@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, MessageCircle, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowRight, BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, MessageCircle, Plus, Printer, Save, Trash2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -37,6 +37,7 @@ import {
   type PendingTechnicalSpec,
 } from "@/components/specs/technical-specs";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
+import { useSmartBack } from "@/lib/nav-memory";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
 type QuoteForm = {
@@ -155,6 +156,9 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [specsOpen, setSpecsOpen] = useState(false);
   const [whatsappOpen, setWhatsappOpen] = useState(false);
   const specsSectionRef = useRef<HTMLDetailsElement>(null);
+
+  const effectiveEventId = form.event_id || quoteQ.data?.event_id || initialEventId || "";
+  const smartBack = useSmartBack("quote", effectiveEventId ? `/events/${effectiveEventId}` : "/quotes");
 
   const versionsQ = useQuoteVersions(savedId, !!savedId);
   const specsQ = useQuoteTechnicalSpecs(savedId ?? quoteId, form.event_id || initialEventId, true);
@@ -583,7 +587,14 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         description="לקוח, אירוע, פריטים ומחירים"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button asChild variant="outline" size="sm" className="h-9"><Link to="/quotes">חזרה להצעות</Link></Button>
+            <Button type="button" variant="outline" size="sm" className="h-9" onClick={smartBack.goBack}>
+              <ArrowRight className="size-4" /> {smartBack.primary.label}
+            </Button>
+            {smartBack.hubShortcut ? (
+              <Button type="button" variant="ghost" size="sm" className="h-9 text-xs" onClick={smartBack.goToHubShortcut}>
+                {smartBack.hubShortcut.label}
+              </Button>
+            ) : null}
             {savedId ? (
               <Button
                 type="button"
