@@ -302,6 +302,16 @@ export function OfficeBoard() {
     return "week";
   });
   const [weekStart, setWeekStart] = useState<Date>(() => {
+    try {
+      const savedWeek = sessionStorage.getItem("office.weekStart");
+      if (savedWeek && /^\d{4}-\d{2}-\d{2}$/.test(savedWeek)) {
+        const parsed = new Date(`${savedWeek}T00:00:00`);
+        if (!Number.isNaN(parsed.getTime())) {
+          parsed.setHours(0, 0, 0, 0);
+          return parsed;
+        }
+      }
+    } catch { /* ignore */ }
     const now = new Date();
     now.setHours(0, 0, 0, 0);
     try {
@@ -309,7 +319,21 @@ export function OfficeBoard() {
     } catch { /* ignore */ }
     return startOfWeekSunday(now);
   });
-  const [selectedDay, setSelectedDay] = useState<string>(() => todayISO());
+  const [selectedDay, setSelectedDay] = useState<string>(() => {
+    try {
+      const savedDay = sessionStorage.getItem("office.selectedDay");
+      if (savedDay && /^\d{4}-\d{2}-\d{2}$/.test(savedDay)) return savedDay;
+    } catch { /* ignore */ }
+    return todayISO();
+  });
+
+  useEffect(() => {
+    try { sessionStorage.setItem("office.weekStart", dateKey(weekStart)); } catch { /* ignore */ }
+  }, [weekStart]);
+
+  useEffect(() => {
+    try { sessionStorage.setItem("office.selectedDay", selectedDay); } catch { /* ignore */ }
+  }, [selectedDay]);
   const [bankOpen, setBankOpen] = useState(true);
   const [onlyUnscheduled, setOnlyUnscheduled] = useState(false);
   const [highlightEventDate, setHighlightEventDate] = useState<string | null>(null);
@@ -1497,13 +1521,19 @@ export function OfficeBoard() {
         </div>
 
         {bankOpen ? (
-          <aside className="w-full shrink-0 rounded-xl border border-border bg-card p-2.5 shadow-xs xl:w-72">
-            <div className="mb-2 flex items-center justify-between gap-1 border-b border-border pb-2">
+          <aside className="w-full shrink-0 rounded-xl border border-border bg-card p-2.5 shadow-xs xl:w-80">
+            <div className="mb-2.5 flex items-center justify-between gap-1 border-b-2 border-border pb-2">
               <div>
                 <h2 className="text-xs font-extrabold text-foreground">בנק אירועים מהמשרד</h2>
                 <p className="text-[10px] text-muted-foreground">לחיצה מדגישה את היום בלוח ופותחת שיבוץ</p>
               </div>
-              <button type="button" onClick={() => setOnlyUnscheduled((v) => !v)} className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${onlyUnscheduled ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+              <button
+                type="button"
+                onClick={() => setOnlyUnscheduled((v) => !v)}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                  onlyUnscheduled ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
                 {onlyUnscheduled ? "רק לא משובצים" : "הכל"}
               </button>
             </div>
@@ -1511,74 +1541,139 @@ export function OfficeBoard() {
             {!bankEvents.length ? (
               <p className="py-6 text-center text-xs text-muted-foreground">אין אירועים בטווח זה.</p>
             ) : (
-              <div className="max-h-[72vh] space-y-2.5 overflow-y-auto pe-0.5">
-                {Array.from(bankByDate.entries()).map(([dayDate, evList]) => (
-                  <div key={dayDate} className="space-y-1">
-                    <div className="sticky top-0 z-10 flex items-center justify-between rounded bg-muted/85 px-2 py-0.5 backdrop-blur">
-                      <span className="text-[11px] font-extrabold text-foreground">{weekdayShort(dayDate)} · {dateShort(dayDate)}</span>
-                      <span className="text-[10px] font-semibold text-muted-foreground">{evList.length} אירועים</span>
-                    </div>
+              <div className="max-h-[72vh] overflow-y-auto pe-0.5">
+                {Array.from(bankByDate.entries()).map(([dayDate, evList], dayIdx) => {
+                  const isDayToday = dayDate === todayISO();
+                  const isDaySelected = dayDate === selectedDay;
+                  const dayHeaderTone = isDayToday
+                    ? "border-emerald-700 bg-emerald-700 text-white shadow-sm"
+                    : isDaySelected
+                      ? "border-indigo-700 bg-indigo-900 text-white shadow-sm"
+                      : "border-slate-700 bg-slate-800 text-white shadow-xs";
 
-                    {evList.map((ev) => {
-                      const evTasks = tasksByEvent.get(ev.id) ?? [];
-                      const allScheduledTypes = new Set(evTasks.flatMap((t) => getTaskTypes(t)));
-                      const hasSetup = allScheduledTypes.has("setup");
-                      const hasOp = allScheduledTypes.has("operation");
-                      const hasTd = allScheduledTypes.has("teardown") || allScheduledTypes.has("rollover");
-                      const multiDay = ev.end_date && ev.end_date > (ev.start_date ?? ev.event_date);
-                      const clName = ev.client_id ? clientsMap.get(ev.client_id) : null;
-
-                      return (
-                        <div
-                          key={ev.id}
-                          onMouseEnter={() => { setHighlightEventDate(ev.event_date); setHoveredEventId(ev.id); }}
-                          onMouseLeave={() => { setHighlightEventDate(null); setHoveredEventId(null); }}
-                          onClick={() => { setHighlightEventDate(ev.event_date); setSelectedDay(ev.event_date); }}
-                          className="rounded-lg border border-border bg-background p-2 transition-colors hover:border-primary/60"
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="num rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
-                              {weekdayShort(ev.event_date)} {dateShort(ev.event_date).slice(0, 5)}
-                              {ev.start_time ? ` · ${timeShort(ev.start_time)}` : ""}
-                              {multiDay ? ` עד ${dateShort(ev.end_date).slice(0, 5)}` : ""}
+                  return (
+                    <div
+                      key={dayDate}
+                      className={`space-y-1.5 ${dayIdx > 0 ? "mt-3.5 border-t-2 border-slate-300 pt-3" : ""}`}
+                    >
+                      {/* שורת הפרדה בולטת ומודגשת בין הימים */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDay(dayDate);
+                          setHighlightEventDate(dayDate);
+                        }}
+                        className={`sticky top-0 z-10 flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-1.5 text-start transition-colors ${dayHeaderTone}`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-black tracking-wide">
+                             {weekdayShort(dayDate)} · {dateShort(dayDate)}
+                          </span>
+                          {isDayToday ? (
+                            <span className="rounded bg-white/25 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
+                              היום
                             </span>
-                            <div className="flex items-center gap-1">
-                              {canEditBoard ? (
-                                <button type="button" onClick={(e) => { e.stopPropagation(); setEqChangeEvent({ id: ev.id, title: ev.title }); }} className="text-muted-foreground hover:text-indigo-600" title="עדכון / שינוי ציוד לאירוע (+/-)">
-                                  <PackagePlus className="size-3.5" />
-                                </button>
-                              ) : null}
-                              <Link to="/events/$id/crew-sheet" params={{ id: ev.id }} onClick={(e) => e.stopPropagation()} className="text-muted-foreground hover:text-primary" title="דוח אירוע">
-                                <FileText className="size-3.5" />
-                              </Link>
-                            </div>
-                          </div>
-
-                          <p className="mt-1 truncate text-xs font-bold text-foreground">{ev.title}</p>
-                          <p className="truncate text-[11px] text-muted-foreground">
-                            {[ev.venue, clName && clName !== ev.title ? clName : null].filter(Boolean).join(" · ") || "ללא מיקום"}
-                          </p>
-
-                          <div className="mt-1.5 flex items-center justify-between gap-1">
-                            <div className="flex items-center gap-1 text-[10px]">
-                              <span className={`rounded px-1 py-0.2 font-semibold ${hasSetup ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>הקמה</span>
-                              <span className={`rounded px-1 py-0.2 font-semibold ${hasOp ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>הפעלה</span>
-                              <span className={`rounded px-1 py-0.2 font-semibold ${hasTd ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>פירוק</span>
-                            </div>
-                            {canEditBoard ? (
-                              <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={(e) => {
-                                e.stopPropagation();
-                                openNewTask(selectedDay || ev.event_date, ev, !hasSetup ? "setup" : !hasOp ? "operation" : "teardown");
-                              }}>
-                                <Plus className="size-3" /> שבץ ל-{dateShort(selectedDay).slice(0, 5)}
-                              </Button>
-                            ) : null}
-                          </div>
+                          ) : null}
                         </div>
-                      );
-                    })}
-                  </div>
-                ))}
+                        <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
+                          {evList.length === 1 ? "אירוע 1" : `${evList.length} אירועים`}
+                        </span>
+                      </button>
+
+                      {evList.map((ev) => {
+                        const evTasks = tasksByEvent.get(ev.id) ?? [];
+                        const allScheduledTypes = new Set(evTasks.flatMap((t) => getTaskTypes(t)));
+                        const hasSetup = allScheduledTypes.has("setup");
+                        const hasOp = allScheduledTypes.has("operation");
+                        const hasTd = allScheduledTypes.has("teardown") || allScheduledTypes.has("rollover");
+                        const multiDay = ev.end_date && ev.end_date > (ev.start_date ?? ev.event_date);
+                        const clName = ev.client_id ? clientsMap.get(ev.client_id)?.trim() || null : null;
+                        const evTitle = ev.title?.trim() || "";
+                        const primaryClientName = clName || evTitle || "ללא שם לקוח";
+                        const showSecondaryTitle = Boolean(clName && evTitle && !sameDisplayName(clName, evTitle));
+
+                        return (
+                          <div
+                            key={ev.id}
+                            onMouseEnter={() => { setHighlightEventDate(ev.event_date); setHoveredEventId(ev.id); }}
+                            onMouseLeave={() => { setHighlightEventDate(null); setHoveredEventId(null); }}
+                            onClick={() => { setHighlightEventDate(ev.event_date); setSelectedDay(ev.event_date); }}
+                            className="rounded-lg border border-border/90 bg-background p-2.5 shadow-2xs transition-all hover:border-primary/70 hover:shadow-xs"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="num rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                                {weekdayShort(ev.event_date)} {dateShort(ev.event_date).slice(0, 5)}
+                                {ev.start_time ? ` · ${timeShort(ev.start_time)}` : ""}
+                                {multiDay ? ` עד ${dateShort(ev.end_date).slice(0, 5)}` : ""}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {canEditBoard ? (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); setEqChangeEvent({ id: ev.id, title: ev.title }); }}
+                                    className="text-muted-foreground hover:text-indigo-600"
+                                    title="עדכון / שינוי ציוד לאירוע (+/-)"
+                                  >
+                                    <PackagePlus className="size-3.5" />
+                                  </button>
+                                ) : null}
+                                <Link
+                                  to="/events/$id/crew-sheet"
+                                  params={{ id: ev.id }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-muted-foreground hover:text-primary"
+                                  title="דוח אירוע"
+                                >
+                                  <FileText className="size-3.5" />
+                                </Link>
+                              </div>
+                            </div>
+
+                            {/* שם הלקוח מודגש ובולט לעין */}
+                            <div className="mt-1.5 flex items-center gap-1.5 rounded-md border border-indigo-200/90 bg-indigo-50/90 px-2 py-1">
+                              <span className="shrink-0 text-[10px] font-bold text-indigo-700">לקוח:</span>
+                              <p className="truncate text-[13px] leading-snug font-black text-indigo-950" title={primaryClientName}>
+                                {primaryClientName}
+                              </p>
+                            </div>
+
+                            {showSecondaryTitle ? (
+                              <p className="mt-1 truncate text-xs font-bold text-foreground" title={evTitle}>
+                                {evTitle}
+                              </p>
+                            ) : null}
+
+                            <p className="mt-0.5 truncate text-[11px] font-semibold text-muted-foreground">
+                              {ev.venue?.trim() ? `📍 ${ev.venue.trim()}` : "ללא מיקום"}
+                            </p>
+
+                            <div className="mt-2 flex items-center justify-between gap-1">
+                              <div className="flex items-center gap-1 text-[10px]">
+                                <span className={`rounded px-1.5 py-0.2 font-bold ${hasSetup ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>הקמה</span>
+                                <span className={`rounded px-1.5 py-0.2 font-bold ${hasOp ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>הפעלה</span>
+                                <span className={`rounded px-1.5 py-0.2 font-bold ${hasTd ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>פירוק</span>
+                              </div>
+                              {canEditBoard ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10px] font-bold"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openNewTask(selectedDay || ev.event_date, ev, !hasSetup ? "setup" : !hasOp ? "operation" : "teardown");
+                                  }}
+                                >
+                                  <Plus className="size-3" /> שבץ ל-{dateShort(selectedDay).slice(0, 5)}
+                                </Button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </aside>
