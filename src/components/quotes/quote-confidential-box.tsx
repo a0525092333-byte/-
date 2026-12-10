@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { dataApiToken } from "@/integrations/neon/client";
 import { notifyDataChanged, subscribeDataChanged } from "@/lib/data-events";
-import { dateTime, money, money0, todayISO } from "@/lib/format";
-
+import { dateTime, todayISO } from "@/lib/format";
+import { money0, money2 } from "@/lib/quotes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
@@ -390,7 +390,7 @@ export function QuoteConfidentialBox({
                   <Field
                     label="מחיר ספק שסוכם מול המפיק (₪ לפני מע״מ)"
                     htmlFor={`conf-supplier-net-${quoteId}`}
-                    hint={`הצעה ללקוח לפני מע״מ: ${money(effectiveNet)}`}
+                    hint={`הצעה ללקוח לפני מע״מ: ${money2(effectiveNet)}`}
                   >
                     <Input
                       id={`conf-supplier-net-${quoteId}`}
@@ -434,9 +434,9 @@ export function QuoteConfidentialBox({
                 <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 sm:col-span-2">
                   <p className="text-[11px] font-bold text-indigo-900">עמלת מפיק מחושבת אוטומטית (סיכום לפני מע״מ):</p>
                   <div className="mt-1 flex flex-wrap items-baseline gap-3">
-                    <span className="num text-base font-black text-indigo-950">{money(previewNet)} לפני מע״מ</span>
+                    <span className="num text-base font-black text-indigo-950">{money2(previewNet)} לפני מע״מ</span>
                     <span className="num text-xs font-bold text-indigo-800">
-                      (כולל מע״מ {effectiveVat}%: {money(previewGross)} כנגד חשבונית מס מפיק)
+                      (כולל מע״מ {effectiveVat}%: {money2(previewGross)} כנגד חשבונית מס מפיק)
                     </span>
                   </div>
                 </div>
@@ -672,7 +672,7 @@ export function EventConfidentialSummaryCard({ eventId }: { eventId: string }) {
               {rec.has_producer ? (
                 <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md bg-indigo-50/70 px-2.5 py-1.5 font-bold text-indigo-950">
                   <span>עמלת מפיק (לפני מע״מ): {money0(rec.computed_commission_net)}</span>
-                  <span>כולל מע״מ ({rec.quote_vat_rate}%): {money(rec.computed_commission_gross)}</span>
+                  <span>כולל מע״מ ({rec.quote_vat_rate}%): {money2(rec.computed_commission_gross)}</span>
                   {rec.commission_mode === "spread" && rec.agreed_supplier_net !== null ? (
                     <span className="text-[11px] font-semibold text-indigo-900">
                       (הצעה {money0(rec.quote_total_before_vat)} − ספק {money0(rec.agreed_supplier_net)})
