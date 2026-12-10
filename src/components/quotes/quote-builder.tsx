@@ -17,6 +17,7 @@ import {
   useQuotes,
 } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
+import { notifyDataChanged } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ClientPicker } from "@/components/clients/client-picker";
@@ -134,8 +135,10 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const itemsQ = useQuoteItems(quoteId);
   const imagesQ = useQuoteImages(quoteId);
   const quotesQ = useQuotes(canEdit);
-  const clientsQ = useClients(canEdit || can("clients") || can("quotes"));
-  const eventsQ = useEvents(canEdit || can("clients") || can("calendar") || can("quotes"));
+  const canLoadClients = canEdit || can("clients") || can("quotes");
+  const canLoadEvents = canEdit || can("clients") || can("calendar") || can("quotes");
+  const clientsQ = useClients(canLoadClients);
+  const eventsQ = useEvents(canLoadEvents);
   const catalogQ = usePriceCatalog(canEdit);
   const settingsQ = useCompanySettings(true);
 
@@ -149,6 +152,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const quickNameRef = useRef<HTMLInputElement>(null);
   const baselineSnapRef = useRef<string | null>(null);
   const initialFieldNotesRef = useRef<string>("");
+  const touchedFieldsRef = useRef<Set<keyof QuoteForm>>(new Set());
   const [initialized, setInitialized] = useState(false);
   const [savedId, setSavedId] = useState<string | undefined>(quoteId);
   const [saving, setSaving] = useState(false);
@@ -185,6 +189,13 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const fieldNotesQ = useQuery({ queryKey: ["quote_field_notes", quoteId], queryFn: () => fetchQuoteFieldNotes(quoteId as string), enabled: !!quoteId && canEdit, retry: 1, staleTime: 0 });
 
   useEffect(() => {
+    if (!quoteId) return;
+    void quoteQ.refetch();
+    if (canLoadClients) void clientsQ.refetch();
+    if (canLoadEvents) void eventsQ.refetch();
+  }, [quoteId]);
+
+  useEffect(() => {
     if (!fieldNotesReady && quoteId && fieldNotesQ.data !== undefined) {
       initialFieldNotesRef.current = fieldNotesQ.data;
       setFieldNotes(fieldNotesQ.data);
@@ -198,7 +209,24 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       if (quoteQ.isLoading || sectionsQ.isLoading || itemsQ.isLoading || imagesQ.isLoading) return;
       const q = quoteQ.data;
       if (!q) return;
-      const loadedForm: QuoteForm = {
+      if (q.event_id && canLoadEvents && eventsQ.isLoading) return;
+      if ((q.client_id || q.event_id) && canLoadClients && clientsQ.isLoading) return;
+
+      const linkedEv = q.event_id ? (eventsQ.data ?? []).find((e) => e.id === q.event_id) : undefined;
+      const effectiveClientId = q.client_id || linkedEv?.client_id || "";
+      const linkedCl = effectiveClientId ? (clientsQ.data ?? []).find((c) => c.id === effectiveClientId) : undefined;
+
+      const resolvedClientName = linkedCl?.name?.trim() || q.client_name;
+      const resolvedClientAddress = linkedCl
+        ? linkedCl.address?.trim() ?? ""
+        : q.client_address ?? "";
+      const resolvedVenue = linkedEv?.venue?.trim() || q.venue || "";
+      const resolvedEventAddress = linkedEv
+        ? linkedEv.address?.trim() || q.event_address || ""
+        : q.event_address ?? "";
+      const resolvedEventDate = linkedEv?.event_date || q.event_date || todayISO();
+
+      const rawDbForm: QuoteForm = {
         quote_number: q.quote_number, client_id: q.client_id ?? "", client_name: q.client_name,
         client_address: q.client_address ?? "", venue: q.venue ?? "", event_address: q.event_address ?? "",
         event_contact_id: q.event_contact_id ?? "", event_contact_name: q.event_contact_name ?? "",
@@ -209,6 +237,17 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         discount_value: String(q.discount_value ?? 0), vat_rate: String(q.vat_rate ?? 18),
         notes: q.notes ?? "", termsText: quoteTermsText(q),
       };
+
+      const loadedForm: QuoteForm = {
+        ...rawDbForm,
+        client_id: effectiveClientId,
+        client_name: resolvedClientName,
+        client_address: resolvedClientAddress,
+        venue: resolvedVenue,
+        event_address: resolvedEventAddress,
+        event_date: resolvedEventDate,
+      };
+
       const loadedSections: SectionDraft[] = (sectionsQ.data ?? []).map((s) => ({
         id: s.id, name: s.name, show_section_totals: s.show_section_totals,
       }));
@@ -219,6 +258,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       const loadedImages: ImageDraft[] = (imagesQ.data ?? []).map((img) => ({
         id: String(img.id), data_url: img.data_url, mime: img.mime, caption: img.caption ?? "",
       }));
+
+      touchedFieldsRef.current.clear();
       setForm(loadedForm);
       setSections(loadedSections);
       setItems(loadedItems);
@@ -226,10 +267,11 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       for (const it of loadedItems) if (it.description.trim()) exp[it.id] = true;
       setExpandedDescIds(exp);
       setImages(loadedImages);
-      baselineSnapRef.current = makeQuoteSnapshot(loadedForm, loadedSections, loadedItems, loadedImages);
+      baselineSnapRef.current = makeQuoteSnapshot(rawDbForm, loadedSections, loadedItems, loadedImages);
       setInitialized(true);
       return;
     }
+
     if (settingsQ.isLoading || quotesQ.isLoading) return;
     if (initialEventId) {
       const existing = (quotesQ.data ?? []).find((it) => it.event_id === initialEventId);
@@ -247,10 +289,11 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       vat_rate: String(s?.default_vat_rate ?? 18), notes: s?.default_notes ?? "",
       termsText: s?.default_terms_text ?? DEFAULT_TERMS.join("\n"),
       event_id: ev?.id ?? "", event_date: ev?.event_date ?? initialDate ?? todayISO(),
-      venue: ev?.venue || ev?.title || "", event_address: ev?.address || "", subject: ev?.title ?? "",
-      client_id: cl?.id ?? "", client_name: cl?.name || ev?.title || "", client_address: cl?.address || ev?.address || "",
+      venue: ev?.venue || ev?.title || "", event_address: ev?.address?.trim() ?? "", subject: ev?.title ?? "",
+      client_id: cl?.id ?? "", client_name: cl?.name || ev?.title || "", client_address: cl?.address?.trim() ?? "",
     };
     const initSections: SectionDraft[] = [{ id: sid, name: "כללי", show_section_totals: true }];
+    touchedFieldsRef.current.clear();
     setForm(initForm);
     setSections(initSections);
     setItems([]);
@@ -262,8 +305,75 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     initialized, quoteId, quoteQ.isLoading, quoteQ.data, sectionsQ.isLoading, sectionsQ.data,
     itemsQ.isLoading, itemsQ.data, imagesQ.isLoading, imagesQ.data, settingsQ.isLoading, settingsQ.data,
     quotesQ.isLoading, quotesQ.data, initialDate, initialEventId, eventsQ.isLoading, eventsQ.isFetching,
-    eventsQ.data, clientsQ.isLoading, clientsQ.isFetching, clientsQ.data, navigate,
+    eventsQ.data, clientsQ.isLoading, clientsQ.isFetching, clientsQ.data, canLoadClients, canLoadEvents, navigate,
   ]);
+
+  useEffect(() => {
+    if (!initialized) return;
+    const linkedEv = form.event_id ? (eventsQ.data ?? []).find((e) => e.id === form.event_id) : undefined;
+    const effClientId = form.client_id || linkedEv?.client_id || "";
+    const linkedCl = effClientId ? (clientsQ.data ?? []).find((c) => c.id === effClientId) : undefined;
+    if (!linkedEv && !linkedCl) return;
+
+    setForm((cur) => {
+      const touched = touchedFieldsRef.current;
+      let changed = false;
+      const next = { ...cur };
+
+      if (!touched.has("client_id") && !cur.client_id && effClientId) {
+        next.client_id = effClientId;
+        changed = true;
+      }
+      if (linkedCl) {
+        const liveClName = linkedCl.name?.trim() || "";
+        const liveClAddr = linkedCl.address?.trim() ?? "";
+        if (!touched.has("client_name") && liveClName && cur.client_name !== liveClName) {
+          next.client_name = liveClName;
+          changed = true;
+        }
+        if (!touched.has("client_address") && cur.client_address !== liveClAddr) {
+          next.client_address = liveClAddr;
+          changed = true;
+        }
+      }
+      if (linkedEv) {
+        const liveVenue = linkedEv.venue?.trim() || (quoteQ.data?.venue?.trim() ?? "");
+        const liveEvAddr = linkedEv.address?.trim() || (quoteQ.data?.event_address?.trim() ?? "");
+        const liveEvDate = linkedEv.event_date || quoteQ.data?.event_date || "";
+        if (!touched.has("venue") && liveVenue && cur.venue !== liveVenue) {
+          next.venue = liveVenue;
+          changed = true;
+        }
+        if (!touched.has("event_address") && cur.event_address !== liveEvAddr) {
+          next.event_address = liveEvAddr;
+          changed = true;
+        }
+        if (!touched.has("event_date") && liveEvDate && cur.event_date !== liveEvDate) {
+          next.event_date = liveEvDate;
+          changed = true;
+        }
+      }
+      return changed ? next : cur;
+    });
+  }, [initialized, clientsQ.data, eventsQ.data, quoteQ.data, form.client_id, form.event_id]);
+
+  // עדכון תמונת הבסיס מול השרת לאחר רענון ברקע כאשר המשתמש טרם ערך שדות בטופס
+  useEffect(() => {
+    if (!initialized || !quoteId || !quoteQ.data || touchedFieldsRef.current.size > 0) return;
+    const q = quoteQ.data;
+    const rawDbForm: QuoteForm = {
+      quote_number: q.quote_number, client_id: q.client_id ?? "", client_name: q.client_name,
+      client_address: q.client_address ?? "", venue: q.venue ?? "", event_address: q.event_address ?? "",
+      event_contact_id: q.event_contact_id ?? "", event_contact_name: q.event_contact_name ?? "",
+      event_contact_phone: q.event_contact_phone ?? "", subject: q.subject ?? "", event_id: q.event_id ?? "",
+      event_date: q.event_date ?? todayISO(), quote_date: q.issue_date ?? q.quote_date ?? todayISO(),
+      valid_until: q.valid_until ?? "", status: q.status, currency: q.currency ?? "ILS",
+      discount_type: q.discount_type === "fixed" ? "amount" : q.discount_type,
+      discount_value: String(q.discount_value ?? 0), vat_rate: String(q.vat_rate ?? 18),
+      notes: q.notes ?? "", termsText: quoteTermsText(q),
+    };
+    baselineSnapRef.current = makeQuoteSnapshot(rawDbForm, sections, items, images);
+  }, [initialized, quoteId, quoteQ.data]);
 
   const clients = clientsQ.data ?? [];
   const catalog = catalogQ.data ?? [];
@@ -372,6 +482,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
     if (!savedId) setSavedId(id);
     setForm(nextFormSnapshot);
+    touchedFieldsRef.current.clear();
     if (pendingSpecs.length > 0) {
       await flushPendingQuoteSpecs({
         quoteId: id,
@@ -385,8 +496,9 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     baselineSnapRef.current = makeQuoteSnapshot(nextFormSnapshot, sections, effItems, images);
     if (fieldNotesReady) initialFieldNotesRef.current = fieldNotes;
 
-    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"], ["events"]]) {
-      qc.invalidateQueries({ queryKey: k });
+    notifyDataChanged("all");
+    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"], ["events"], ["clients"], ["event_report"]]) {
+      void qc.invalidateQueries({ queryKey: k });
     }
 
     if (opts.silentAutoSave) {
@@ -457,17 +569,27 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   if (!initialized) return <PageSkeleton />;
 
   const contacts: ClientContact[] = contactsQ.data ?? [];
-  const updateForm = (patch: Partial<QuoteForm>) => setForm((cur) => ({ ...cur, ...patch }));
+  const updateForm = (patch: Partial<QuoteForm>) => {
+    for (const k of Object.keys(patch) as Array<keyof QuoteForm>) {
+      touchedFieldsRef.current.add(k);
+    }
+    setForm((cur) => ({ ...cur, ...patch }));
+  };
   const updateItem = (id: string, patch: Partial<ItemDraft>) => setItems((cur) => cur.map((it) => (it.id === id ? { ...it, ...patch } : it)));
 
   function onClientChange(id: string) {
     const cl = clients.find((it) => it.id === id);
+    touchedFieldsRef.current.add("client_id");
+    touchedFieldsRef.current.add("client_name");
+    touchedFieldsRef.current.add("client_address");
     setForm((cur) => ({
       ...cur,
       event_contact_id: cur.client_id === id ? cur.event_contact_id : "",
       event_contact_name: cur.client_id === id ? cur.event_contact_name : "",
       event_contact_phone: cur.client_id === id ? cur.event_contact_phone : "",
-      client_id: id, client_name: cl?.name ?? cur.client_name, client_address: cl?.address ?? cur.client_address,
+      client_id: id,
+      client_name: cl ? cl.name : cur.client_name,
+      client_address: cl ? (cl.address?.trim() ?? "") : cur.client_address,
     }));
   }
 
@@ -791,11 +913,11 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           </div>
         </div>
 
-        <details className="mt-2 border-t border-border/50 pt-2">
+        <details className="mt-2 border-t border-border/50 pt-2" open={Boolean(form.client_address.trim() || form.subject.trim())}>
           <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (כתובת לקוח / נושא הצעה)</summary>
           <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת הלקוח</label>
+              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת הלקוח (מסונכרן מכרטיס הלקוח)</label>
               <Input id="quote-client-address" value={form.client_address} onChange={(e) => updateForm({ client_address: e.target.value })} className="h-9 text-sm" />
             </div>
             <div>
