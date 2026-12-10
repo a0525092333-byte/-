@@ -1,6 +1,54 @@
 import crypto from "node:crypto";
 import { buildQuotePdf } from "./routes.mjs";
 
+const OFFICE_FOOTER_DIVIDER = "───────────────";
+
+const CLIENT_OFFICE_HOURS_FOOTER = [
+  OFFICE_FOOTER_DIVIDER,
+  "🕘 הודעה זו נשלחה מהמשרד של נס מולטימדיה (המשרד פעיל בין השעות 09:00–15:30).",
+  "להערות, שינויים ותוספות דחופות נא להתקשר או לשלוח הודעה:",
+  "",
+  "• נתי גור אריה",
+  "📞 חיוג: 052-8815995",
+  "💬 וואטסאפ: https://wa.me/972528815995",
+  "",
+  "• ישי תשובה",
+  "📞 חיוג: 055-9540574",
+  "💬 וואטסאפ: https://wa.me/972559540574",
+].join("\n");
+
+const WORKER_OFFICE_HOURS_FOOTER = [
+  OFFICE_FOOTER_DIVIDER,
+  "🕘 הודעה זו נשלחה מהמשרד של נס מולטימדיה (המשרד פעיל בין השעות 09:00–15:30).",
+  "לכל שינוי או שאלה נא להתקשר או לשלוח הודעה:",
+  "",
+  "• נתי גור אריה",
+  "📞 חיוג: 052-8815995",
+  "💬 וואטסאפ: https://wa.me/972528815995",
+  "",
+  "• ישי תשובה",
+  "📞 חיוג: 055-9540574",
+  "💬 וואטסאפ: https://wa.me/972559540574",
+].join("\n");
+
+function hasOfficeFooterAlready(text) {
+  const raw = String(text || "");
+  return raw.includes("8815995") || raw.includes("9540574") || raw.includes("15:30");
+}
+
+function ensureClientOfficeFooter(caption) {
+  const trimmed = String(caption || "").trim();
+  if (hasOfficeFooterAlready(trimmed)) return trimmed;
+  return trimmed ? `${trimmed}\n\n${CLIENT_OFFICE_HOURS_FOOTER}` : CLIENT_OFFICE_HOURS_FOOTER;
+}
+
+function ensureWorkerOfficeFooter(message) {
+  const trimmed = String(message || "").trim();
+  if (!trimmed) return "";
+  if (hasOfficeFooterAlready(trimmed)) return trimmed;
+  return `${trimmed}\n\n${WORKER_OFFICE_HOURS_FOOTER}`;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -390,6 +438,7 @@ function resolvePublicOrigin(headers, url) {
 }
 
 const DOC_TYPE_HE = {
+  payment_request: "חשבון עסקה / דרישת תשלום",
   transaction_account: "חשבון עסקה / דרישת תשלום",
   invoice: "חשבונית מס",
   receipt: "קבלה",
@@ -827,7 +876,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
     const sourceType = String(body.sourceType || "").trim();
     const sourceId = String(body.sourceId || "").trim();
     const externalUrl = body.externalUrl ? String(body.externalUrl).trim() : null;
-    const caption = String(body.message || "").trim();
+    const caption = ensureClientOfficeFooter(body.message);
 
     if (!sourceType || !sourceId) {
       return { status: 400, body: { ok: false, message: "נא לבחור מסמך לשליחה" } };
@@ -896,7 +945,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
     };
   }
 
-  // 6. שליחת סידור עבודה לצוות (ללא שינוי)
+  // 6. שליחת סידור עבודה לצוות
   if (method === "POST" && path === "/api/whatsapp/send-bulk") {
     if (!cfg) {
       return {
@@ -942,7 +991,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
     if (recipients.length === 1) {
       const r = recipients[0] || {};
       const digits = normalizePhoneDigits(r.phone);
-      const message = String(r.message || "").trim();
+      const message = ensureWorkerOfficeFooter(r.message);
       const memberId = String(r.member_id || "").trim();
       const memberName = String(r.member_name || "").trim();
       const taskIds = Array.isArray(r.task_ids) ? r.task_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
@@ -1006,7 +1055,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
     for (const r of recipients) {
       const memberId = String(r?.member_id || "").trim();
       const memberName = String(r?.member_name || "").trim();
-      const message = String(r?.message || "").trim();
+      const message = ensureWorkerOfficeFooter(r?.message);
       const digits = normalizePhoneDigits(r?.phone);
       const taskIds = Array.isArray(r?.task_ids) ? r.task_ids.map((x) => String(x || "").trim()).filter(Boolean) : [];
 
