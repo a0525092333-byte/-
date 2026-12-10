@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, useRouterState } from "@tanstack/react-router";
 import type { CalendarViewMode } from "@/components/calendar/month-grid";
 
@@ -9,6 +9,13 @@ export type NavTarget = {
   label: string;
 };
 
+export type NavStackEntry = {
+  pathname: string;
+  href: string;
+  hash: string;
+  enteredAt: number;
+};
+
 export type CalendarMemoryState = {
   monthIso: string; // YYYY-MM-01
   viewMode?: CalendarViewMode;
@@ -17,16 +24,19 @@ export type CalendarMemoryState = {
   focusedDate?: string | null;   // YYYY-MM-DD
 };
 
+export type BeforeBackOutcome =
+  | { status: "clean" }
+  | { status: "saved" }
+  | { status: "blocked"; message?: string };
+
+export type BeforeBackHandler = () => Promise<BeforeBackOutcome> | BeforeBackOutcome;
+
 const CAL_STATE_KEY = "nsmm.calendar.state.v1";
 const EVENT_TAB_PREFIX = "nsmm.event.tab.v1:";
 const SCROLL_MAP_KEY = "nsmm.nav.scrollMap.v1";
 const RETURN_RESTORE_KEY = "nsmm.nav.pendingScrollRestore.v1";
-const LAST_LOC_KEY = "nsmm.nav.lastLoc.v1";
-
-const HUB_ORIGIN_KEY = "nsmm.nav.hubOrigin.v1";
-const EVENT_RETURN_KEY = "nsmm.nav.eventReturn.v1";
-const SUB_EVENT_RETURN_KEY = "nsmm.nav.subEventReturn.v1";
-const QUOTE_RETURN_KEY = "nsmm.nav.quoteReturn.v1";
+const NAV_STACK_KEY = "nsmm.nav.stack.v2";
+const NAV_MEM_EVENT = "nsmm:nav-memory-updated";
 
 const HEBREW_MONTHS = [
   "ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני",
@@ -52,7 +62,16 @@ function safeSetSession(key: string, value: unknown): void {
   }
 }
 
-function normalizePath(p: string): string {
+function emitNavMemoryUpdated(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new Event(NAV_MEM_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function normalizePath(p: string): string {
   if (!p || p === "/") return "/";
   return p.endsWith("/") ? p.slice(0, -1) : p;
 }
@@ -79,14 +98,7 @@ export function writeCalendarMemory(patch: Partial<CalendarMemoryState>): void {
   const prev = readCalendarMemory() ?? { monthIso: "" };
   const next: CalendarMemoryState = { ...prev, ...patch };
   safeSetSession(CAL_STATE_KEY, next);
-
-  const calLabel = formatCalendarBackLabel(next.monthIso);
-  for (const key of [HUB_ORIGIN_KEY, EVENT_RETURN_KEY, SUB_EVENT_RETURN_KEY, QUOTE_RETURN_KEY]) {
-    const saved = safeGetSession<NavTarget>(key);
-    if (saved && normalizePath(saved.pathname) === "/calendar") {
-      safeSetSession(key, { ...saved, label: calLabel });
-    }
-  }
+  emitNavMemoryUpdated();
 }
 
 export function readEventTabMemory(eventId: string): string | null {
@@ -107,46 +119,6 @@ export function writeEventTabMemory(eventId: string, tab: string): void {
   }
 }
 
-type RouteCategory =
-  | "hub"
-  | "event_detail"
-  | "event_sub"
-  | "quote_detail"
-  | "other";
-
-function classifyPath(rawPath: string): RouteCategory {
-  const p = normalizePath(rawPath);
-  if (
-    p === "/" ||
-    p === "/calendar" ||
-    p === "/office" ||
-    p === "/events" ||
-    p === "/quotes" ||
-    p === "/finance" ||
-    p === "/clients" ||
-    p === "/attendance" ||
-    p === "/monthly-report" ||
-    p === "/equipment" ||
-    p === "/crew" ||
-    p === "/documents" ||
-    p === "/users" ||
-    p === "/settings" ||
-    p === "/backup"
-  ) {
-    return "hub";
-  }
-  if (/^\/events\/[^/]+\/(crew-sheet|accounting)$/.test(p)) {
-    return "event_sub";
-  }
-  if (/^\/events\/[^/]+$/.test(p)) {
-    return "event_detail";
-  }
-  if (p === "/quotes/new" || /^\/quotes\/[^/]+(\/print)?$/.test(p)) {
-    return "quote_detail";
-  }
-  return "other";
-}
-
 export function labelForPath(rawPath: string): string {
   const p = normalizePath(rawPath);
   if (p === "/calendar") return formatCalendarBackLabel();
@@ -156,66 +128,156 @@ export function labelForPath(rawPath: string): string {
   if (p === "/finance") return "חזרה לכספים";
   if (p === "/clients") return "חזרה ללקוחות";
   if (p === "/attendance") return "חזרה לשעון נוכחות";
-  if (p === "/monthly-report") return "חזרה לדוח חודשי";
+  if (p === "/attendance-report" || p === "/monthly-report") return "חזרה לדוח חודשי";
   if (p === "/equipment") return "חזרה לציוד ומחסן";
   if (p === "/crew") return "חזרה לצוות בשטח";
-  if (p === "/documents") return "חזרה למסמכים";
+  if (p === "/my-documents" || p === "/documents") return "חזרה למסמכים";
+  if (p === "/users") return "חזרה לניהול משתמשים";
+  if (p === "/settings") return "חזרה לפרופיל והגדרות";
+  if (p === "/backup") return "חזרה לגיבוי ושחזור";
+  if (p === "/search") return "חזרה לחיפוש";
   if (p === "/") return "חזרה לדף הבית";
   if (/^\/events\/[^/]+\/accounting$/.test(p)) return "חזרה להנה״ח האירוע";
   if (/^\/events\/[^/]+\/crew-sheet$/.test(p)) return "חזרה לדוח האירוע";
   if (/^\/events\/[^/]+$/.test(p)) return "חזרה לאירוע";
-  if (/^\/quotes\/[^/]+/.test(p)) return "חזרה להצעה";
-  return "חזור לאחור";
+  if (/^\/quotes\/[^/]+\/print$/.test(p)) return "חזרה לתצוגת ההצעה";
+  if (/^\/quotes\/[^/]+$/.test(p)) return "חזרה להצעת המחיר";
+  return "חזור שלב אחורה";
 }
 
-type LocSnapshot = { pathname: string; href: string; hash: string };
+function fallbackParentForPath(rawPath: string): NavTarget | null {
+  const p = normalizePath(rawPath);
+  const evSub = /^\/events\/([^/]+)\/(crew-sheet|accounting)$/.exec(p);
+  if (evSub) {
+    const parentPath = `/events/${evSub[1]}`;
+    return { href: parentPath, pathname: parentPath, hash: "", label: labelForPath(parentPath) };
+  }
+  if (p === "/events/new" || /^\/events\/[^/]+$/.test(p)) {
+    return { href: "/calendar", pathname: "/calendar", hash: "", label: formatCalendarBackLabel() };
+  }
+  if (/^\/quotes\/[^/]+\/print$/.test(p) || /^\/quotes\/[^/]+$/.test(p)) {
+    return { href: "/quotes", pathname: "/quotes", hash: "", label: "חזרה להצעות" };
+  }
+  return null;
+}
 
-function syncNavigationTrail(pathname: string, href: string, hash: string): void {
-  if (typeof window === "undefined") return;
+function readNavStack(): NavStackEntry[] {
+  const list = safeGetSession<NavStackEntry[]>(NAV_STACK_KEY);
+  return Array.isArray(list) ? list : [];
+}
+
+function writeNavStack(stack: NavStackEntry[]): void {
+  safeSetSession(NAV_STACK_KEY, stack.slice(-30));
+}
+
+function syncNavigationStack(pathname: string, href: string, hash: string): NavStackEntry[] {
+  if (typeof window === "undefined") return [];
   const curNorm = normalizePath(pathname);
-  const curCat = classifyPath(curNorm);
-  const prev = safeGetSession<LocSnapshot>(LAST_LOC_KEY);
-
-  if (prev && normalizePath(prev.pathname) !== curNorm) {
-    const prevNorm = normalizePath(prev.pathname);
-    const prevCat = classifyPath(prevNorm);
-    const prevTarget: NavTarget = {
-      href: prev.href || prevNorm,
-      pathname: prevNorm,
-      hash: prev.hash || "",
-      label: labelForPath(prevNorm),
-    };
-
-    if (prevCat === "hub") {
-      safeSetSession(HUB_ORIGIN_KEY, prevTarget);
-    }
-    if (curCat === "event_detail" && prevCat === "hub") {
-      safeSetSession(EVENT_RETURN_KEY, prevTarget);
-    }
-    if (curCat === "event_sub" && prevCat !== "event_sub") {
-      safeSetSession(SUB_EVENT_RETURN_KEY, prevTarget);
-    }
-    if (curCat === "quote_detail" && prevCat !== "quote_detail") {
-      safeSetSession(QUOTE_RETURN_KEY, prevTarget);
-    }
+  if (curNorm === "/login" || curNorm === "/set-password") {
+    writeNavStack([]);
+    return [];
   }
 
-  if (curCat === "hub") {
-    safeSetSession(HUB_ORIGIN_KEY, {
-      href: href || curNorm,
-      pathname: curNorm,
-      hash: hash || "",
-      label: labelForPath(curNorm),
-    });
+  const now = Date.now();
+  const cleanHref = href || curNorm;
+  const cleanHash = hash || "";
+  let stack = readNavStack();
+
+  if (stack.length === 0) {
+    const first: NavStackEntry = { pathname: curNorm, href: cleanHref, hash: cleanHash, enteredAt: now };
+    writeNavStack([first]);
+    return [first];
   }
 
-  safeSetSession(LAST_LOC_KEY, {
-    pathname: curNorm,
-    href: href || curNorm,
-    hash: hash || "",
-  });
+  const top = stack[stack.length - 1];
+  if (top.pathname === curNorm) {
+    if (top.href !== cleanHref || top.hash !== cleanHash) {
+      stack = [...stack.slice(0, -1), { ...top, href: cleanHref, hash: cleanHash }];
+      writeNavStack(stack);
+    }
+    return stack;
+  }
+
+  // מניעת צעד סרק בעת הפניה אוטומטית מהירה (למשל /quotes/new -> /quotes/$id או / -> /attendance)
+  const isAutoRedirectFromNewQuote = top.pathname === "/quotes/new" && /^\/quotes\/[^/]+$/.test(curNorm);
+  const isInstantBootRedirect = top.pathname === "/" && now - top.enteredAt < 450;
+  if (isAutoRedirectFromNewQuote || isInstantBootRedirect) {
+    stack = [...stack.slice(0, -1), { pathname: curNorm, href: cleanHref, hash: cleanHash, enteredAt: now }];
+    writeNavStack(stack);
+    return stack;
+  }
+
+  const existingIdx = stack.findIndex((entry) => entry.pathname === curNorm);
+  if (existingIdx !== -1) {
+    stack = [
+      ...stack.slice(0, existingIdx),
+      { pathname: curNorm, href: cleanHref, hash: cleanHash, enteredAt: stack[existingIdx].enteredAt || now },
+    ];
+    writeNavStack(stack);
+    return stack;
+  }
+
+  stack = [...stack, { pathname: curNorm, href: cleanHref, hash: cleanHash, enteredAt: now }];
+  writeNavStack(stack);
+  return stack;
 }
 
+// ============================================================================
+// מנגנון שמירה אוטומטית לפני חזרה שלב אחורה
+// ============================================================================
+const beforeBackHandlers = new Set<BeforeBackHandler>();
+const savingListeners = new Set<(saving: boolean) => void>();
+let isSavingBeforeBack = false;
+
+function setSavingBeforeBack(next: boolean): void {
+  if (isSavingBeforeBack === next) return;
+  isSavingBeforeBack = next;
+  savingListeners.forEach((fn) => fn(next));
+}
+
+/**
+ * כל מסך עם שדות עריכה רושם כאן פונקציית שמירה אוטומטית:
+ * אם לא בוצע שינוי — מחזיר { status: "clean" } וחוזרים מיד אחורה.
+ * אם בוצע שינוי — שומר את השינוי ומחזיר { status: "saved" } ואז חוזרים שלב אחורה.
+ */
+export function useRegisterBeforeBack(handler: BeforeBackHandler): void {
+  const ref = useRef<BeforeBackHandler>(handler);
+  ref.current = handler;
+
+  useEffect(() => {
+    const wrapper: BeforeBackHandler = () => ref.current();
+    beforeBackHandlers.add(wrapper);
+    return () => {
+      beforeBackHandlers.delete(wrapper);
+    };
+  }, []);
+}
+
+async function runAllBeforeBackHandlers(): Promise<boolean> {
+  if (beforeBackHandlers.size === 0) return true;
+  if (typeof document !== "undefined" && document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  const handlers = Array.from(beforeBackHandlers);
+  setSavingBeforeBack(true);
+  try {
+    for (const fn of handlers) {
+      const res = await fn();
+      if (res?.status === "blocked") {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    setSavingBeforeBack(false);
+  }
+}
+
+// ============================================================================
+// שמירת ושחזור מיקום גלילה בכל שלב
+// ============================================================================
 type ScrollSnapshot = { winY: number; containerY: number };
 
 function findPrimaryScrollContainer(): HTMLElement | null {
@@ -297,8 +359,7 @@ export function useNavigationMemory(): void {
     }),
   });
 
-  // סנכרון מיידי בזמן הרינדור כך שכל דף בן יקרא את מסלול החזרה העדכני כבר בפריים הראשון
-  syncNavigationTrail(location.pathname, location.href, location.hash);
+  syncNavigationStack(location.pathname, location.href, location.hash);
 
   useEffect(() => {
     activeTrackedPath = location.pathname;
@@ -339,15 +400,10 @@ export function useNavigationMemory(): void {
   }, []);
 }
 
-export function useSmartBack(
-  kind: "quote" | "event" | "sub-event",
-  fallbackPathname: string,
-  fallbackLabel?: string,
-): {
-  primary: NavTarget;
-  hubShortcut: NavTarget | null;
-  goBack: () => void;
-  goToHubShortcut: () => void;
+export function useStepBack(): {
+  target: NavTarget | null;
+  saving: boolean;
+  goStepBack: () => Promise<void>;
 } {
   const router = useRouter();
   const location = useRouterState({
@@ -357,63 +413,84 @@ export function useSmartBack(
       hash: s.location.hash,
     }),
   });
+  const [saving, setSaving] = useState(isSavingBeforeBack);
+  const [, setTick] = useState(0);
 
-  syncNavigationTrail(location.pathname, location.href, location.hash);
+  useEffect(() => {
+    const onSaveChange = (v: boolean) => setSaving(v);
+    const onMemUpdate = () => setTick((t) => t + 1);
+    savingListeners.add(onSaveChange);
+    if (typeof window !== "undefined") {
+      window.addEventListener(NAV_MEM_EVENT, onMemUpdate);
+    }
+    return () => {
+      savingListeners.delete(onSaveChange);
+      if (typeof window !== "undefined") {
+        window.removeEventListener(NAV_MEM_EVENT, onMemUpdate);
+      }
+    };
+  }, []);
+
+  const stack = syncNavigationStack(location.pathname, location.href, location.hash);
   const curNorm = normalizePath(location.pathname);
 
-  const storageKey =
-    kind === "quote"
-      ? QUOTE_RETURN_KEY
-      : kind === "event"
-        ? EVENT_RETURN_KEY
-        : SUB_EVENT_RETURN_KEY;
+  let target: NavTarget | null = null;
+  if (stack.length >= 2) {
+    const prev = stack[stack.length - 2];
+    target = {
+      href: prev.href || prev.pathname,
+      pathname: prev.pathname,
+      hash: prev.hash || "",
+      label: labelForPath(prev.pathname),
+    };
+  } else {
+    target = fallbackParentForPath(curNorm);
+  }
 
-  const saved = safeGetSession<NavTarget>(storageKey);
-  const hubSaved = safeGetSession<NavTarget>(HUB_ORIGIN_KEY);
+  async function goStepBack(): Promise<void> {
+    if (!target || isSavingBeforeBack) return;
+    const canProceed = await runAllBeforeBackHandlers();
+    if (!canProceed) return;
 
+    const currentStack = readNavStack();
+    if (currentStack.length >= 2) {
+      writeNavStack(currentStack.slice(0, -1));
+    }
+
+    const destPath = normalizePath(target.pathname);
+    markPendingScrollRestore(destPath);
+    router.history.push(target.href || destPath);
+  }
+
+  return { target, saving, goStepBack };
+}
+
+export function useSmartBack(
+  _kind: "quote" | "event" | "sub-event",
+  fallbackPathname: string,
+  fallbackLabel?: string,
+): {
+  primary: NavTarget;
+  hubShortcut: NavTarget | null;
+  goBack: () => void;
+  goToHubShortcut: () => void;
+} {
+  const { target, goStepBack } = useStepBack();
   const fbNorm = normalizePath(fallbackPathname);
-  const fallbackTarget: NavTarget = {
+  const primary: NavTarget = target ?? {
     href: fbNorm,
     pathname: fbNorm,
     hash: "",
     label: fallbackLabel || labelForPath(fbNorm),
   };
 
-  let primary = saved && normalizePath(saved.pathname) !== curNorm ? saved : fallbackTarget;
-  if (normalizePath(primary.pathname) === "/calendar") {
-    primary = { ...primary, label: formatCalendarBackLabel() };
-  }
-
-  let hubShortcut: NavTarget | null = null;
-  if (
-    hubSaved &&
-    normalizePath(hubSaved.pathname) !== curNorm &&
-    normalizePath(hubSaved.pathname) !== normalizePath(primary.pathname) &&
-    (normalizePath(hubSaved.pathname) === "/calendar" ||
-      normalizePath(hubSaved.pathname) === "/office" ||
-      normalizePath(hubSaved.pathname) === "/finance")
-  ) {
-    hubShortcut =
-      normalizePath(hubSaved.pathname) === "/calendar"
-        ? { ...hubSaved, label: formatCalendarBackLabel() }
-        : hubSaved;
-  }
-
-  function navigateToTarget(target: NavTarget) {
-    const destPath = normalizePath(target.pathname);
-    markPendingScrollRestore(destPath);
-    const cleanHash = target.hash ? target.hash.replace(/^#/, "") : "";
-    const destHref = cleanHash ? `${destPath}#${cleanHash}` : destPath;
-    router.history.push(destHref);
-  }
-
   return {
     primary,
-    hubShortcut,
-    goBack: () => navigateToTarget(primary),
-    goToHubShortcut: () => {
-      if (hubShortcut) navigateToTarget(hubShortcut);
+    hubShortcut: null,
+    goBack: () => {
+      void goStepBack();
     },
+    goToHubShortcut: () => {},
   };
 }
 // END OF FILE - src/lib/nav-memory.ts
