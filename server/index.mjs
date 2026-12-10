@@ -15,6 +15,7 @@ import {
   injectWhatsappBadgeIntoQuotePdf,
   syncOfficialOfficeSettings,
 } from "./office-mail.mjs";
+import { initEntitySync } from "./entity-sync.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
 
@@ -76,6 +77,7 @@ const db = {
 };
 
 void syncOfficialOfficeSettings(db);
+void initEntitySync(db);
 
 const sseClients = new Set();
 let liveSyncSeq = 1;
@@ -238,7 +240,7 @@ const server = http.createServer(async (req, res) => {
       broadcastLiveSync(["office"], "server-wa");
     }
     if (req.method === "POST" && (result.status || 200) < 400 && url.pathname === "/api/quotes/save") {
-      broadcastLiveSync(["quotes", "events", "office"], "server-quote");
+      broadcastLiveSync(["quotes", "events", "clients", "office"], "server-quote");
     }
 
     const outHeaders = { ...(result.headers || {}) };
