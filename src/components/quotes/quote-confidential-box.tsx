@@ -5,7 +5,16 @@ import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { dataApiToken } from "@/integrations/neon/client";
 import { notifyDataChanged, subscribeDataChanged } from "@/lib/data-events";
-import { dateTime, money0, money2, todayISO } from "@/lib/format";
+import { dateTime, money, money0, todayISO } from "@/lib/format";
+
+function money2(val: number | null | undefined): string {
+  const n = Number(val ?? 0) || 0;
+  if (!Number.isFinite(n)) return money(0);
+  const hasCents = Math.abs(Math.round(n * 100) - Math.round(n) * 100) > 0;
+  return hasCents
+    ? `₪${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : money(n);
+}
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
