@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, CalendarPlus, Copy, ExternalLink, FileText, Mail, MessageCircle, Pencil, Printer } from "lucide-react";
+import { CalendarPlus, Copy, ExternalLink, FileText, Mail, MessageCircle, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useCompanySettings, useEvents, useQuote, useQuoteImages, useQuoteItems, useQuoteSections, useQuotes } from "@/hooks/use-data";
@@ -13,7 +13,6 @@ import {
   quoteIssueDate, quoteItemLineTotal, quoteItemQuantity, quoteTermsText, splitLines, weekdayLetter,
 } from "@/lib/quotes";
 import { OFFICE_EMAIL, OFFICE_PHONE, OFFICE_WHATSAPP_URL } from "@/lib/quote-email";
-import { useSmartBack } from "@/lib/nav-memory";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
 import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
@@ -51,7 +50,6 @@ function QuotePrintPage() {
   const { id } = Route.useParams();
   const { user, profile, can } = useSession();
   const navigate = useNavigate();
-  const smartBack = useSmartBack("quote", "/quotes", "חזרה להצעות");
   const canView = can("quotes");
   const canEdit = can("quotes", "edit");
   const canCreateEvent = canEdit && can("clients", "edit");
@@ -76,18 +74,31 @@ function QuotePrintPage() {
   const printableSpecs = (specsQ.data ?? []).filter((s) => s.show_on_quote_print !== false);
   const settings = settingsQ.data;
   const quotes = quotesQ.data ?? [];
-  const client = (clientsQ.data ?? []).find((c) => c.id === quote?.client_id) ?? null;
+
   const event = (eventsQ.data ?? []).find((e) => e.id === quote?.event_id) ?? null;
-  const eventAddress = quote?.event_address?.trim() || event?.address || null;
+  const effectiveClientId = quote?.client_id || event?.client_id || null;
+  const client = effectiveClientId ? (clientsQ.data ?? []).find((c) => c.id === effectiveClientId) ?? null : null;
+
+  const resolvedClientName = client?.name?.trim() || quote?.client_name || "";
+  const resolvedClientAddress = client
+    ? client.address?.trim() || null
+    : quote?.client_address?.trim() || null;
+  const eventAddress = event
+    ? event.address?.trim() || quote?.event_address?.trim() || null
+    : quote?.event_address?.trim() || null;
+  const resolvedVenue =
+    (event as { venue?: string | null } | null)?.venue?.trim() ||
+    quote?.venue?.trim() ||
+    null;
   const resolvedEventDate =
-    quote?.event_date ||
     (event as { event_date?: string | null; start_date?: string | null } | null)?.event_date ||
     (event as { start_date?: string | null } | null)?.start_date ||
+    quote?.event_date ||
     null;
-  const resolvedVenue = quote?.venue?.trim() || (event as { venue?: string | null } | null)?.venue || null;
+
   const pdfFileTitle = useMemo(
-    () => (quote ? buildQuoteFileTitle(quote.client_name, resolvedEventDate, resolvedVenue, quote.quote_number) : ""),
-    [quote, resolvedEventDate, resolvedVenue],
+    () => (quote ? buildQuoteFileTitle(resolvedClientName, resolvedEventDate, resolvedVenue, quote.quote_number) : ""),
+    [quote, resolvedClientName, resolvedEventDate, resolvedVenue],
   );
 
   useEffect(() => {
@@ -133,9 +144,10 @@ function QuotePrintPage() {
     const newId = crypto.randomUUID();
     const newNumber = nextQuoteNumber(quotes.map((it) => it.quote_number), settings?.quote_number_prefix ?? "");
     const { error } = await db.from("quotes").insert({
-      id: newId, quote_number: newNumber, client_id: quote.client_id, client_name: quote.client_name,
-      client_address: quote.client_address, venue: quote.venue, subject: quote.subject, event_id: null,
-      event_date: quote.event_date, quote_date: todayISO(), issue_date: todayISO(), valid_until: quote.valid_until,
+      id: newId, quote_number: newNumber, client_id: effectiveClientId, client_name: resolvedClientName,
+      client_address: resolvedClientAddress, venue: resolvedVenue, event_address: eventAddress,
+      subject: quote.subject, event_id: null,
+      event_date: resolvedEventDate, quote_date: todayISO(), issue_date: todayISO(), valid_until: quote.valid_until,
       print_date: todayISO(), currency: "ILS", status: "draft", discount_type: quote.discount_type,
       discount_value: quote.discount_value, vat_rate: quote.vat_rate, notes: quote.notes, terms: quote.terms,
       terms_text: quote.terms_text, subtotal: totals.subtotal, discount_amount: totals.discountAmount,
@@ -176,9 +188,9 @@ function QuotePrintPage() {
     const { data, error } = await db
       .from<{ id: string }>("events")
       .insert({
-        title: quote.subject || quote.venue || `אירוע ${quote.quote_number}`,
-        client_id: quote.client_id, event_type: "אחר", event_date: quote.event_date || todayISO(),
-        venue: quote.venue, address: quote.client_address, status: "נסגר",
+        title: quote.subject || resolvedVenue || `אירוע ${quote.quote_number}`,
+        client_id: effectiveClientId, event_type: "אחר", event_date: resolvedEventDate || todayISO(),
+        venue: resolvedVenue, address: eventAddress || resolvedClientAddress, status: "נסגר",
         sales_rep_id: user?.id ?? null, sales_rep_name: profile?.full_name ?? null,
         notes: quote.notes, total_amount: totals.grandTotal,
       })
@@ -195,22 +207,12 @@ function QuotePrintPage() {
     <div>
       <div className="print-hidden mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" onClick={smartBack.goBack}>
-            <ArrowRight className="size-4" /> {smartBack.primary.label}
+          <StatusPill status={QUOTE_STATUS_LABELS[quote.status]} />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/quotes">לכל ההצעות</Link>
           </Button>
-          {smartBack.hubShortcut ? (
-            <Button type="button" variant="ghost" onClick={smartBack.goToHubShortcut}>
-              {smartBack.hubShortcut.label}
-            </Button>
-          ) : null}
-          {smartBack.primary.pathname !== "/quotes" ? (
-            <Button asChild variant="ghost">
-              <Link to="/quotes">לכל ההצעות</Link>
-            </Button>
-          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <StatusPill status={QUOTE_STATUS_LABELS[quote.status]} />
           {canEdit ? (
             <Button asChild variant="outline">
               <Link to="/quotes/$id" params={{ id: quote.id }}><Pencil className="size-4" /> עריכה</Link>
@@ -304,18 +306,18 @@ function QuotePrintPage() {
         </div>
 
         <div className="mt-5 space-y-1 text-sm">
-          <p><span className="font-semibold">לכבוד:</span> {quote.client_name}</p>
-          {quote.venue ? <p><span className="font-semibold">{quote.venue.trim().startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>{quote.venue.trim()}</p> : null}
+          <p><span className="font-semibold">לכבוד:</span> {resolvedClientName}</p>
+          {resolvedVenue ? <p><span className="font-semibold">{resolvedVenue.startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>{resolvedVenue}</p> : null}
           {eventAddress ? <p><span className="font-semibold">כתובת האירוע:</span> {eventAddress}</p> : null}
-          {quote.client_address ? <p><span className="font-semibold">כתובת הלקוח:</span> {quote.client_address}</p> : null}
-          {quote.event_date ? <p><span className="font-semibold">בתאריך:</span> יום {weekdayLetter(quote.event_date)}, {dateShortYY(quote.event_date)}</p> : null}
+          {resolvedClientAddress ? <p><span className="font-semibold">כתובת הלקוח:</span> {resolvedClientAddress}</p> : null}
+          {resolvedEventDate ? <p><span className="font-semibold">בתאריך:</span> יום {weekdayLetter(resolvedEventDate)}, {dateShortYY(resolvedEventDate)}</p> : null}
           {quote.event_contact_name ? (
             <p>
               <span className="font-semibold">איש קשר באירוע:</span> {quote.event_contact_name}
               {quote.event_contact_phone ? <> · <span dir="ltr">{quote.event_contact_phone}</span></> : null}
             </p>
           ) : null}
-          {quote.subject && !sameDisplayName(quote.subject, quote.client_name) ? <p><span className="font-semibold">נושא:</span> {quote.subject}</p> : null}
+          {quote.subject && !sameDisplayName(quote.subject, resolvedClientName) ? <p><span className="font-semibold">נושא:</span> {quote.subject}</p> : null}
         </div>
 
         <table className="mt-6 w-full border-collapse text-sm">
@@ -448,11 +450,11 @@ function QuotePrintPage() {
         onOpenChange={setWhatsappOpen}
         quoteId={quote.id}
         eventId={quote.event_id ?? null}
-        clientId={quote.client_id ?? null}
-        clientName={quote.client_name ?? null}
+        clientId={effectiveClientId}
+        clientName={resolvedClientName || null}
         eventTitle={resolvedVenue || quote.subject || event?.title || null}
         initialPhone={quote.event_contact_phone || client?.phone || null}
-        initialRecipientName={quote.event_contact_name || quote.client_name || null}
+        initialRecipientName={quote.event_contact_name || resolvedClientName || null}
       />
       <PaperlessIssueDialog
         open={paperlessOpen}
