@@ -14,7 +14,7 @@ import { site } from "@/content/site";
 import { isFullScope } from "@/lib/scope";
 import { canAccessPath } from "@/lib/permissions";
 import { NoAccessScreen } from "@/components/require-full-scope";
-import { useNavigationMemory, useSmartBack } from "@/lib/nav-memory";
+import { useNavigationMemory, useStepBack } from "@/lib/nav-memory";
 
 export const Route = createFileRoute("/_app")({ component: AppLayout });
 
@@ -29,19 +29,27 @@ function FullScreenLoader() {
   );
 }
 
-function AccountingSmartBackStrip({ eventId }: { eventId: string }) {
-  const smartBack = useSmartBack("sub-event", `/events/${eventId}`, "חזרה לאירוע");
+function GlobalSmartBackBar() {
+  const { target, saving, goStepBack } = useStepBack();
+  if (!target) return null;
+
   return (
-    <div className="print-hidden mb-3 flex flex-wrap items-center gap-2">
-      <Button type="button" variant="outline" size="sm" onClick={smartBack.goBack}>
-        <ArrowRight className="size-4" />
-        {smartBack.primary.label}
+    <div className="print-hidden mb-3 flex items-center">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={saving}
+        onClick={() => void goStepBack()}
+        className="h-9 gap-1.5 rounded-lg border-border bg-card px-3.5 text-xs font-semibold text-foreground shadow-xs hover:border-primary/40 hover:bg-accent sm:text-sm"
+      >
+        {saving ? (
+          <Loader2 className="size-4 animate-spin text-primary" />
+        ) : (
+          <ArrowRight className="size-4 text-primary" />
+        )}
+        <span>{saving ? "שומר שינויים…" : target.label}</span>
       </Button>
-      {smartBack.hubShortcut ? (
-        <Button type="button" variant="ghost" size="sm" onClick={smartBack.goToHubShortcut}>
-          {smartBack.hubShortcut.label}
-        </Button>
-      ) : null}
     </div>
   );
 }
@@ -249,15 +257,13 @@ function AppLayout() {
       pathname === "/users" ||
       pathname.startsWith("/users/");
 
-  const accountingMatch = /^\/events\/([^/]+)\/accounting\/?$/.exec(pathname);
-
   return (
     <AppShell profile={profile} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} can={can} onLogout={logout}>
       {blocked ? (
         <NoAccessScreen />
       ) : (
         <>
-          {accountingMatch ? <AccountingSmartBackStrip eventId={accountingMatch[1]} /> : null}
+          <GlobalSmartBackBar />
           <Outlet />
         </>
       )}
