@@ -460,7 +460,6 @@ export function QuoteConfidentialBox({
                 />
               </Field>
 
-              {/* בקרת תשלום עמלה להנהלת חשבונות */}
               <div className="rounded-lg border border-slate-200 bg-slate-50/90 p-2.5">
                 <div className="mb-2 flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
                   <Wallet className="size-3.5 text-slate-700" />
