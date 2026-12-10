@@ -29,6 +29,7 @@ import { FloatingWindow } from "@/components/floating-window";
 import { EventForm } from "@/components/event-form";
 import { EventAccountingButton, EventAccountingSummaryLink } from "@/components/events/event-accounting-button";
 import { EventQuoteButton, EventQuotesSection } from "@/components/events/event-quotes";
+import { EventConfidentialSummaryCard } from "@/components/quotes/quote-confidential-box";
 import { EquipmentChangeDialog, TASK_TYPE_META, describeRideForMember } from "@/components/office/office-window";
 import { isFullScope } from "@/lib/scope";
 import { NoAccessScreen } from "@/components/require-full-scope";
@@ -919,6 +920,8 @@ function EventDetail() {
             <StatCard label="יתרה פתוחה" value={money(financeSummary.due)} icon={CircleDollarSign} tone={financeSummary.due > 0 ? "amber" : "green"} />
             <StatCard label="הוצאות" value={money(financeSummary.expenses)} icon={Wallet} tone="red" />
           </div>
+
+          <EventConfidentialSummaryCard eventId={event.id} />
 
           <SectionCard
             title="תנועות כספיות"
