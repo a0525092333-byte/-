@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowRight, Loader2, LogOut, ShieldAlert, UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -7,6 +7,7 @@ import { useSession } from "@/hooks/use-session";
 import { useAutoBackup } from "@/hooks/use-auto-backup";
 import { signOut } from "@/integrations/neon/auth";
 import { dataApiToken, db } from "@/integrations/neon/client";
+import { subscribeDataChanged } from "@/lib/data-events";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/shared";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,42 @@ function GlobalSmartBackBar() {
 
 function AppLayout() {
   useNavigationMemory();
+  const qc = useQueryClient();
+
+  useEffect(() => {
+    return subscribeDataChanged((scopes) => {
+      const hasAll = scopes.includes("all");
+      const touchesClient = hasAll || scopes.includes("clients");
+      const touchesEvent = hasAll || scopes.includes("events");
+      const touchesQuote = hasAll || scopes.includes("quotes");
+
+      if (touchesClient || touchesQuote) {
+        void qc.invalidateQueries({ queryKey: ["clients"] });
+        void qc.invalidateQueries({ queryKey: ["client_contacts"] });
+      }
+      if (touchesEvent || touchesQuote || touchesClient) {
+        void qc.invalidateQueries({ queryKey: ["events"] });
+        void qc.invalidateQueries({ queryKey: ["event_days"] });
+        void qc.invalidateQueries({ queryKey: ["event_report"] });
+      }
+      if (touchesQuote || touchesClient || touchesEvent) {
+        void qc.invalidateQueries({ queryKey: ["quotes"] });
+        void qc.invalidateQueries({ queryKey: ["quote"] });
+      }
+      if (hasAll || scopes.includes("finance")) {
+        void qc.invalidateQueries({ queryKey: ["finance_entries"] });
+      }
+      if (hasAll || scopes.includes("equipment")) {
+        void qc.invalidateQueries({ queryKey: ["equipment_items"] });
+        void qc.invalidateQueries({ queryKey: ["equipment_assignments"] });
+      }
+      if (hasAll || scopes.includes("crew")) {
+        void qc.invalidateQueries({ queryKey: ["crew_members"] });
+        void qc.invalidateQueries({ queryKey: ["shifts"] });
+      }
+    });
+  }, [qc]);
+
   const {
     user,
     authLoading,
