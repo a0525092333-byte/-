@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { CalendarPlus, Copy, ExternalLink, FileText, Mail, MessageCircle, Pencil, Printer } from "lucide-react";
+import { CalendarPlus, Copy, ExternalLink, Mail, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useCompanySettings, useEvents, useQuote, useQuoteImages, useQuoteItems, useQuoteSections, useQuotes } from "@/hooks/use-data";
@@ -14,12 +14,19 @@ import {
 } from "@/lib/quotes";
 import { OFFICE_EMAIL, OFFICE_PHONE, OFFICE_WHATSAPP_URL } from "@/lib/quote-email";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
-import { PaperlessIssueDialog } from "@/components/quotes/paperless-issue-dialog";
 import { ClientDocumentWhatsappDialog } from "@/components/whatsapp/client-document-whatsapp-dialog";
 import { useQuoteTechnicalSpecs } from "@/components/specs/technical-specs";
 import { QuoteConfidentialBox } from "@/components/quotes/quote-confidential-box";
 
 export const Route = createFileRoute("/_app/quotes/$id_/print")({ component: QuotePrintPage });
+
+function WhatsappLogoIcon({ className = "size-4" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2Zm5.82 14.01c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.83-.11-.42-.14-.97-.32-1.66-.62-2.92-1.26-4.83-4.2-4.98-4.39-.14-.19-1.19-1.58-1.19-3.02 0-1.44.75-2.14 1.02-2.44.27-.29.59-.37.79-.37.2 0 .39 0 .57.01.18.01.43-.07.67.51.24.59.83 2.03.9 2.18.07.15.12.32.02.51-.1.2-.15.32-.29.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.02 1.12 1 2.06 1.31 2.35 1.46.29.15.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.29.15.49.22.56.34.07.12.07.71-.17 1.39Z" />
+    </svg>
+  );
+}
 
 function OfficialWhatsappBadge() {
   return (
@@ -66,7 +73,6 @@ function QuotePrintPage() {
   const [busy, setBusy] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const [whatsappOpen, setWhatsappOpen] = useState(false);
-  const [paperlessOpen, setPaperlessOpen] = useState(false);
 
   const quote = quoteQ.data;
   const items = itemsQ.data ?? [];
@@ -219,34 +225,6 @@ function QuotePrintPage() {
               <Link to="/quotes/$id" params={{ id: quote.id }}><Pencil className="size-4" /> עריכה</Link>
             </Button>
           ) : null}
-          <Button type="button" onClick={() => setEmailOpen(true)} disabled={!canEdit}>
-            <Mail className="size-4" /> שלח הצעה ללקוח במייל
-          </Button>
-          {canEdit ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100"
-              onClick={() => setWhatsappOpen(true)}
-            >
-              <MessageCircle className="size-4 text-emerald-600" /> שלח בוואטסאפ
-            </Button>
-          ) : null}
-          {canEdit ? (
-            <Button type="button" variant="outline" onClick={() => setPaperlessOpen(true)}>
-              <FileText className="size-4" /> הפק מסמך ב-Paperless
-            </Button>
-          ) : null}
-          {(quote as { paperless_url?: string | null }).paperless_url ? (
-            <Button asChild variant="outline">
-              <a href={(quote as { paperless_url?: string | null }).paperless_url ?? "#"} target="_blank" rel="noreferrer">
-                <ExternalLink className="size-4" /> צפה בחשבונית {(quote as { paperless_document_number?: string | null }).paperless_document_number ?? ""}
-              </a>
-            </Button>
-          ) : null}
-          <Button type="button" variant="outline" onClick={handlePrintPdf}>
-            <Printer className="size-4" /> הדפסה / PDF
-          </Button>
           {canEdit ? (
             <Button type="button" variant="outline" onClick={duplicateQuote} disabled={busy || quotesQ.isLoading}>
               <Copy className="size-4" /> שכפול
@@ -262,6 +240,46 @@ function QuotePrintPage() {
               <Link to="/events/$id" params={{ id: quote.event_id }}>פתח אירוע</Link>
             </Button>
           ) : null}
+          {(quote as { paperless_url?: string | null }).paperless_url ? (
+            <Button asChild variant="outline">
+              <a href={(quote as { paperless_url?: string | null }).paperless_url ?? "#"} target="_blank" rel="noreferrer">
+                <ExternalLink className="size-4" /> צפה במסמך {(quote as { paperless_document_number?: string | null }).paperless_document_number ?? ""}
+              </a>
+            </Button>
+          ) : null}
+
+          {/* שלישיית לחצני סמל אחידה כמו בהנהלת חשבונות: וואטסאפ · מייל · הדפסה */}
+          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1 shadow-2xs">
+            <button
+              type="button"
+              disabled={!canEdit}
+              onClick={() => setWhatsappOpen(true)}
+              aria-label="שליחת הצעה בוואטסאפ"
+              title="שליחת הצעת המחיר בוואטסאפ"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200/90 bg-emerald-50 text-[#16a34a] transition-all hover:border-emerald-400 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <WhatsappLogoIcon className="size-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!canEdit}
+              onClick={() => setEmailOpen(true)}
+              aria-label="שליחת הצעה במייל"
+              title="שליחת הצעת המחיר ללקוח במייל"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200/90 bg-indigo-50/80 text-indigo-700 transition-all hover:border-indigo-400 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Mail className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintPdf}
+              aria-label="הדפסה / PDF"
+              title="הדפסה או שמירה כ-PDF"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-700 transition-all hover:border-slate-400 hover:bg-slate-100 hover:text-slate-950"
+            >
+              <Printer className="size-4" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -465,12 +483,6 @@ function QuotePrintPage() {
         eventTitle={resolvedVenue || quote.subject || event?.title || null}
         initialPhone={quote.event_contact_phone || client?.phone || null}
         initialRecipientName={quote.event_contact_name || resolvedClientName || null}
-      />
-      <PaperlessIssueDialog
-        open={paperlessOpen}
-        onOpenChange={setPaperlessOpen}
-        quote={quote}
-        onIssued={() => { quoteQ.refetch(); quotesQ.refetch(); }}
       />
     </div>
   );
