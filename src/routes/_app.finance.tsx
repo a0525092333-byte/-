@@ -3,8 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   AlertTriangle, ArrowUpDown, CalendarDays, CheckCircle2, ChevronDown,
-  ChevronUp, Download, ExternalLink, FileCheck2, FileText, Mail, MapPin,
-  MessageCircle, Pencil, Plus, Printer, Receipt, RotateCcw, Search,
+  ChevronUp, Download, ExternalLink, FileCheck2, Mail, MapPin,
+  Pencil, Plus, Printer, Receipt, RotateCcw, Search,
   ShieldAlert, UserCheck, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -48,6 +48,14 @@ const GREGORIAN_MONTHS = [
   { num: "11", label: "נובמבר" },
   { num: "12", label: "דצמבר" },
 ] as const;
+
+function WhatsappLogoIcon({ className = "size-4" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2Zm5.82 14.01c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.83-.11-.42-.14-.97-.32-1.66-.62-2.92-1.26-4.83-4.2-4.98-4.39-.14-.19-1.19-1.58-1.19-3.02 0-1.44.75-2.14 1.02-2.44.27-.29.59-.37.79-.37.2 0 .39 0 .57.01.18.01.43-.07.67.51.24.59.83 2.03.9 2.18.07.15.12.32.02.51-.1.2-.15.32-.29.49-.15.17-.31.38-.44.51-.15.15-.3.31-.13.6.17.29.76 1.25 1.63 2.02 1.12 1 2.06 1.31 2.35 1.46.29.15.46.12.63-.07.17-.2.73-.85.92-1.14.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.29.15.49.22.56.34.07.12.07.71-.17 1.39Z" />
+    </svg>
+  );
+}
 
 type QuoteWithPaperless = Quote & {
   updated_at?: string | null;
@@ -619,24 +627,24 @@ function AccountingHubPage() {
 
       {/* אזור טבלת האירועים: הכותרת הכהה קבועה בראש הטבלה והגלילה מתבצעת אך ורק בשורות האירועים */}
       <div ref={tableZoneRef} className="min-h-0 flex-1">
-        {/* טבלת 10 העמודות לדסקטופ — כותרת sticky top-0 קבועה וגלילה פנימית בלבד */}
+        {/* טבלת הנהלת חשבונות לדסקטופ — כותרות נקיות ללא מספור, הצעת מחיר רחבה ו-3 לחצני סמל בסוף כל שורה */}
         <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:block">
           <div
             ref={desktopScrollRef}
             style={fixedBoxStyle}
             className="overflow-auto overscroll-contain"
           >
-            <table className="w-full min-w-[1260px] border-separate border-spacing-0 text-xs">
+            <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-xs">
               <thead>
-                <tr className="text-[11px] font-extrabold text-white">
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">
+                <tr className="text-[11.5px] font-extrabold text-white">
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">
                     <button
                       type="button"
                       onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
                       className="inline-flex items-center gap-1 hover:text-indigo-200"
                       title="לחץ להיפוך סדר המיון לפי תאריך"
                     >
-                      <span>1. תאריך</span>
+                      <span>תאריך</span>
                       {sortDir === "asc" ? (
                         <ChevronUp className="size-3.5 text-indigo-300" />
                       ) : (
@@ -644,21 +652,20 @@ function AccountingHubPage() {
                       )}
                     </button>
                   </th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">2. שם לקוח</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">3. מיקום האירוע</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">4. סטטוס</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">5. סכום האירוע</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">6. הפק חשבון עסקה</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">7. הפק חשבונית מס</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2 py-2.5 text-center">8. וואטסאפ</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2 py-2.5 text-center">9. מייל</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">10. הצעת מחיר</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">שם לקוח</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">מיקום האירוע</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סטטוס</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סכום האירוע</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבון עסקה</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבונית מס</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הצעת מחיר</th>
+                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-center">שליחה והדפסה</th>
                 </tr>
               </thead>
               <tbody>
                 {!filtered.length ? (
                   <tr>
-                    <td colSpan={10} className="px-4 py-12">
+                    <td colSpan={9} className="px-4 py-12">
                       <EmptyState
                         icon={Wallet}
                         title="לא נמצאו אירועים בתקופה שנבחרה"
@@ -690,8 +697,8 @@ function AccountingHubPage() {
 
                     return (
                       <tr key={r.event.id} className="transition-colors hover:bg-muted/35">
-                        {/* 1. תאריך */}
-                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2 align-middle">
+                        {/* תאריך */}
+                        <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
                           <Link
                             to="/events/$id"
                             params={{ id: r.event.id }}
@@ -707,8 +714,8 @@ function AccountingHubPage() {
                           </Link>
                         </td>
 
-                        {/* 2. שם לקוח עם קישור לכרטיס לקוח */}
-                        <td className="max-w-[180px] border-b border-border/70 px-2.5 py-2 align-middle">
+                        {/* שם לקוח עם קישור לכרטיס לקוח */}
+                        <td className="max-w-[195px] border-b border-border/70 px-3 py-2.5 align-middle">
                           {r.client ? (
                             <button
                               type="button"
@@ -748,8 +755,8 @@ function AccountingHubPage() {
                           )}
                         </td>
 
-                        {/* 3. מיקום האירוע */}
-                        <td className="max-w-[165px] border-b border-border/70 px-2.5 py-2 align-middle">
+                        {/* מיקום האירוע */}
+                        <td className="max-w-[185px] border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="flex items-start justify-between gap-1">
                             <div className="min-w-0">
                               <p className="truncate font-semibold text-foreground" title={r.event.venue || ""}>
@@ -775,8 +782,8 @@ function AccountingHubPage() {
                           </div>
                         </td>
 
-                        {/* 4. סטטוס עם שינוי מיידי */}
-                        <td className="border-b border-border/70 px-2.5 py-2 align-middle">
+                        {/* סטטוס עם שינוי מיידי */}
+                        <td className="border-b border-border/70 px-2.5 py-2.5 align-middle">
                           <select
                             aria-label={`סטטוס אירוע ${r.clientName}`}
                             value={r.event.status}
@@ -792,8 +799,8 @@ function AccountingHubPage() {
                           </select>
                         </td>
 
-                        {/* 5. סכום האירוע */}
-                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2 align-middle">
+                        {/* סכום האירוע */}
+                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
                           <p className="num text-xs font-black text-foreground">
                             {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
                           </p>
@@ -810,14 +817,14 @@ function AccountingHubPage() {
                           ) : null}
                         </td>
 
-                        {/* 6. הפק חשבון עסקה */}
-                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
+                        {/* הפק חשבון עסקה */}
+                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
                           <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
                               size="sm"
                               variant={r.proformaDoc ? "outline" : "secondary"}
-                              className="h-7 px-2.5 text-[11px] font-extrabold"
+                              className="h-8 whitespace-nowrap px-3 text-[11px] font-extrabold"
                               onClick={() => setIssueTarget({ mode: "proforma", row: r })}
                             >
                               <FileCheck2 className="size-3.5 text-indigo-700" />
@@ -842,14 +849,14 @@ function AccountingHubPage() {
                           </div>
                         </td>
 
-                        {/* 7. הפק חשבונית מס מפייפרלס */}
-                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
+                        {/* הפק חשבונית מס מפייפרלס */}
+                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
                           <div className="flex flex-col items-center gap-0.5">
                             <Button
                               type="button"
                               size="sm"
                               variant={r.taxInvoiceDoc ? "outline" : "default"}
-                              className={`h-7 px-2.5 text-[11px] font-extrabold ${
+                              className={`h-8 whitespace-nowrap px-3 text-[11px] font-extrabold ${
                                 !r.hasTaxId && !r.taxInvoiceDoc
                                   ? "border border-red-300 bg-red-50 text-red-900 hover:bg-red-100"
                                   : ""
@@ -883,67 +890,95 @@ function AccountingHubPage() {
                           </div>
                         </td>
 
-                        {/* 8. שליחת מסמכים ללקוח בוואטסאפ */}
-                        <td className="border-b border-border/70 px-2 py-2 text-center align-middle">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setWaTarget(r)}
-                            className="h-7 border-emerald-300 bg-emerald-50/75 px-2.5 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100"
-                          >
-                            <MessageCircle className="size-3.5 text-emerald-600" />
-                            וואטסאפ
-                            {r.totalLinkedDocs > 0 ? (
-                              <span className="num rounded-full bg-emerald-200/80 px-1.5 text-[10px] text-emerald-950">
-                                {r.totalLinkedDocs}
-                              </span>
-                            ) : null}
-                          </Button>
-                        </td>
-
-                        {/* 9. שליחת מסמכים ללקוח במייל */}
-                        <td className="border-b border-border/70 px-2 py-2 text-center align-middle">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setEmailTarget(r)}
-                            className="h-7 border-indigo-200 bg-indigo-50/60 px-2.5 text-[11px] font-extrabold text-indigo-950 hover:bg-indigo-100"
-                          >
-                            <Mail className="size-3.5 text-indigo-700" />
-                            מייל
-                            {r.totalLinkedDocs > 0 ? (
-                              <span className="num rounded-full bg-indigo-200/70 px-1.5 text-[10px] text-indigo-950">
-                                {r.totalLinkedDocs}
-                              </span>
-                            ) : null}
-                          </Button>
-                        </td>
-
-                        {/* 10. הצעת מחיר עם גישה לתיקון נתונים בהצעה */}
-                        <td className="border-b border-border/70 px-2.5 py-2 text-center align-middle">
+                        {/* הצעת מחיר — כפתור מוגדל עם הכיתוב המלא "הצעת מחיר + מספר" */}
+                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
                           {r.latestQuote ? (
-                            <div className="inline-flex items-center gap-1">
-                              <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-[11px] font-extrabold">
-                                <Link to="/quotes/$id" params={{ id: r.latestQuote.id }} title="תיקון ועריכת נתונים בהצעת המחיר">
-                                  <Pencil className="size-3 text-primary" />
+                            <Button
+                              asChild
+                              size="sm"
+                              variant="outline"
+                              className="h-8 whitespace-nowrap rounded-full border-slate-300 bg-slate-50/85 px-3.5 text-xs font-extrabold text-slate-900 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-950"
+                            >
+                              <Link to="/quotes/$id" params={{ id: r.latestQuote.id }} title="תיקון ועריכת נתונים בהצעת המחיר">
+                                <Pencil className="size-3.5 shrink-0 text-indigo-600" />
+                                <span>הצעת מחיר</span>
+                                <span dir="ltr" className="num font-black text-indigo-950">
                                   #{r.latestQuote.quote_number}
-                                </Link>
-                              </Button>
-                              <Button asChild size="icon" variant="ghost" className="size-7" title="תצוגת הדפסה / PDF של ההצעה">
-                                <Link to="/quotes/$id/print" params={{ id: r.latestQuote.id }}>
-                                  <Printer className="size-3.5 text-muted-foreground" />
-                                </Link>
-                              </Button>
-                            </div>
+                                </span>
+                              </Link>
+                            </Button>
                           ) : (
-                            <Button asChild size="sm" variant="outline" className="h-7 border-dashed px-2.5 text-[11px] font-bold">
+                            <Button
+                              asChild
+                              size="sm"
+                              variant="outline"
+                              className="h-8 whitespace-nowrap rounded-full border-dashed px-3.5 text-xs font-bold"
+                            >
                               <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
-                                <Plus className="size-3" /> צור הצעה
+                                <Plus className="size-3.5" /> צור הצעת מחיר
                               </Link>
                             </Button>
                           )}
+                        </td>
+
+                        {/* סוף השורה: 3 לחצני סמל צמודים — וואטסאפ / מייל / הדפסה */}
+                        <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
+                          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1 shadow-2xs">
+                            {/* 1. לוגו וואטסאפ */}
+                            <button
+                              type="button"
+                              onClick={() => setWaTarget(r)}
+                              aria-label="שליחת מסמכים בוואטסאפ"
+                              title={`שליחת מסמכים ללקוח בוואטסאפ${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
+                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200/90 bg-emerald-50 text-[#16a34a] transition-all hover:border-emerald-400 hover:bg-emerald-100"
+                            >
+                              <WhatsappLogoIcon className="size-4" />
+                              {r.totalLinkedDocs > 1 ? (
+                                <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
+                                  {r.totalLinkedDocs}
+                                </span>
+                              ) : null}
+                            </button>
+
+                            {/* 2. סמל מייל */}
+                            <button
+                              type="button"
+                              onClick={() => setEmailTarget(r)}
+                              aria-label="שליחת מסמכים במייל"
+                              title={`שליחת מסמכים ללקוח במייל${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
+                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200/90 bg-indigo-50/80 text-indigo-700 transition-all hover:border-indigo-400 hover:bg-indigo-100"
+                            >
+                              <Mail className="size-4" />
+                              {r.totalLinkedDocs > 1 ? (
+                                <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
+                                  {r.totalLinkedDocs}
+                                </span>
+                              ) : null}
+                            </button>
+
+                            {/* 3. סמל הדפסה */}
+                            {r.latestQuote ? (
+                              <Link
+                                to="/quotes/$id/print"
+                                params={{ id: r.latestQuote.id }}
+                                aria-label="הדפסת הצעת מחיר"
+                                title={`תצוגת הדפסה / PDF של הצעת מחיר #${r.latestQuote.quote_number}`}
+                                className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-700 transition-all hover:border-slate-400 hover:bg-slate-100 hover:text-slate-950"
+                              >
+                                <Printer className="size-4" />
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                aria-label="אין הצעת מחיר להדפסה"
+                                title="טרם נוצרה הצעת מחיר להדפסה"
+                                className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-slate-200/60 bg-white/60 text-slate-300"
+                              >
+                                <Printer className="size-4" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1052,31 +1087,67 @@ function AccountingHubPage() {
                     <Button type="button" size="sm" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}>
                       <Receipt className="size-3.5" /> {r.taxInvoiceDoc ? `חשבונית #${r.taxInvoiceDoc.doc_number}` : "הפק חשבונית מס"}
                     </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-8 border-emerald-300 bg-emerald-50/70 text-xs font-bold text-emerald-900" onClick={() => setWaTarget(r)}>
-                      <MessageCircle className="size-3.5 text-emerald-600" /> וואטסאפ ({r.totalLinkedDocs})
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-8 border-indigo-200 bg-indigo-50/60 text-xs font-bold text-indigo-950" onClick={() => setEmailTarget(r)}>
-                      <Mail className="size-3.5 text-indigo-700" /> מייל ({r.totalLinkedDocs})
-                    </Button>
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-border/50 pt-2 text-xs">
-                    <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
-                      תיק אירוע מלא <ExternalLink className="inline size-3" />
-                    </Link>
-                    {r.latestQuote ? (
-                      <Button asChild size="sm" variant="outline" className="h-7 text-xs font-bold">
-                        <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
-                          <FileText className="size-3.5" /> תיקון הצעה #{r.latestQuote.quote_number}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      {r.latestQuote ? (
+                        <Button asChild size="sm" variant="outline" className="h-8 rounded-full px-3 text-xs font-extrabold">
+                          <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
+                            <Pencil className="size-3.5 text-indigo-600" />
+                            <span>הצעת מחיר</span>
+                            <span dir="ltr" className="num font-black">#{r.latestQuote.quote_number}</span>
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button asChild size="sm" variant="outline" className="h-8 rounded-full border-dashed px-3 text-xs">
+                          <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
+                            <Plus className="size-3" /> צור הצעת מחיר
+                          </Link>
+                        </Button>
+                      )}
+                      <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
+                        תיק אירוע <ExternalLink className="inline size-3" />
+                      </Link>
+                    </div>
+
+                    <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setWaTarget(r)}
+                        aria-label="שליחת מסמכים בוואטסאפ"
+                        className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-[#16a34a]"
+                      >
+                        <WhatsappLogoIcon className="size-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEmailTarget(r)}
+                        aria-label="שליחת מסמכים במייל"
+                        className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700"
+                      >
+                        <Mail className="size-4" />
+                      </button>
+                      {r.latestQuote ? (
+                        <Link
+                          to="/quotes/$id/print"
+                          params={{ id: r.latestQuote.id }}
+                          aria-label="הדפסת הצעת מחיר"
+                          className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700"
+                        >
+                          <Printer className="size-4" />
                         </Link>
-                      </Button>
-                    ) : (
-                      <Button asChild size="sm" variant="outline" className="h-7 border-dashed text-xs">
-                        <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
-                          <Plus className="size-3" /> צור הצעה
-                        </Link>
-                      </Button>
-                    )}
+                      ) : (
+                        <button
+                          type="button"
+                          disabled
+                          aria-label="אין הצעת מחיר להדפסה"
+                          className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-slate-200/60 bg-white/60 text-slate-300"
+                        >
+                          <Printer className="size-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
