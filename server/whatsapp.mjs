@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { buildQuotePdf } from "./routes.mjs";
+import { generateProformaPdfForQuote } from "./paperless.mjs";
 
 const OFFICE_FOOTER_DIVIDER = "───────────────";
 
@@ -47,6 +48,17 @@ function ensureWorkerOfficeFooter(message) {
   if (!trimmed) return "";
   if (hasOfficeFooterAlready(trimmed)) return trimmed;
   return `${trimmed}\n\n${WORKER_OFFICE_HOURS_FOOTER}`;
+}
+
+function parseInternalProformaUrl(rawUrl) {
+  const str = String(rawUrl || "").trim();
+  if (!str) return null;
+  const match = str.match(/(?:^|https?:\/\/[^/]+)\/api\/paperless\/proforma\/([^/?#]+)(?:\?([^#]*))?/i);
+  if (!match) return null;
+  const quoteId = decodeURIComponent(match[1]);
+  const params = new URLSearchParams(match[2] || "");
+  const dueDate = params.get("due") || null;
+  return { quoteId, dueDate };
 }
 
 function sleep(ms) {
@@ -358,25 +370,65 @@ async function resolveDocumentContent(db, { sourceType, sourceId, externalUrl })
     };
   }
 
+  if (sourceType === "proforma") {
+    return await generateProformaPdfForQuote(db, sourceId, null);
+  }
+
   if (sourceType === "paperless" || sourceType === "document_url") {
     let targetUrl = externalUrl || "";
     let fallbackName = "מסמך.pdf";
 
-    if (sourceType === "paperless" && !targetUrl) {
+    const directProforma = parseInternalProformaUrl(targetUrl);
+    if (directProforma) {
+      return await generateProformaPdfForQuote(db, directProforma.quoteId, directProforma.dueDate);
+    }
+
+    if (sourceType === "paperless") {
       const plRows = await db.query(
-        `SELECT doc_url, doc_number, doc_type FROM public.paperless_documents WHERE id::text = $1 LIMIT 1`,
+        `SELECT quote_id, doc_url, doc_number, doc_type FROM public.paperless_documents WHERE id::text = $1 LIMIT 1`,
         [sourceId],
       );
-      if (plRows[0]?.doc_url) {
-        targetUrl = plRows[0].doc_url;
-        fallbackName = sanitizeFileName(`מסמך-${plRows[0].doc_number || sourceId.slice(0, 6)}.pdf`);
+      const pl = plRows[0];
+      if (pl) {
+        if (!targetUrl && pl.doc_url) targetUrl = String(pl.doc_url);
+        const plProforma = parseInternalProformaUrl(targetUrl);
+        if (plProforma) {
+          return await generateProformaPdfForQuote(db, plProforma.quoteId, plProforma.dueDate);
+        }
+        if (pl.doc_type === "payment_request" && pl.quote_id) {
+          return await generateProformaPdfForQuote(db, String(pl.quote_id), null);
+        }
+        const plLabel = DOC_TYPE_HE[pl.doc_type] || "מסמך";
+        fallbackName = sanitizeFileName(`${plLabel}-${pl.doc_number || sourceId.slice(0, 6)}.pdf`);
       }
     } else if (sourceType === "document_url" && !targetUrl) {
       const docRows = await db.query(`SELECT name, url FROM public.documents WHERE id::text = $1 LIMIT 1`, [sourceId]);
       if (docRows[0]?.url) {
         targetUrl = docRows[0].url;
         fallbackName = sanitizeFileName(docRows[0].name || "מסמך.pdf");
+      } else {
+        const qRows = await db.query(
+          `SELECT id, paperless_url, paperless_document_type, paperless_document_number FROM public.quotes WHERE id::text = $1 LIMIT 1`,
+          [sourceId],
+        );
+        const q = qRows[0];
+        if (q) {
+          const qProforma = parseInternalProformaUrl(q.paperless_url);
+          if (qProforma || q.paperless_document_type === "payment_request") {
+            return await generateProformaPdfForQuote(db, qProforma?.quoteId || String(q.id), qProforma?.dueDate || null);
+          }
+          if (q.paperless_url) {
+            targetUrl = String(q.paperless_url);
+            const qLabel = DOC_TYPE_HE[q.paperless_document_type] || "מסמך חשבונאי";
+            fallbackName = sanitizeFileName(`${qLabel}-${q.paperless_document_number || sourceId.slice(0, 6)}.pdf`);
+          }
+        }
       }
+    }
+
+    const lateProforma = parseInternalProformaUrl(targetUrl);
+    if (lateProforma) {
+      return await generateProformaPdfForQuote(db, lateProforma.quoteId, lateProforma.dueDate);
     }
 
     if (!targetUrl) {
@@ -557,7 +609,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
       headers: {
         "content-type": resolved.mime || "application/pdf",
         "content-disposition": `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalName)}`,
-        "cache-control": "private, max-age=300",
+        "cache-control": "no-store",
       },
       body: resolved.buffer,
     };
@@ -637,6 +689,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
 
     const documents = [];
     const seenKeys = new Set();
+    const seenExternalUrls = new Set();
     const contacts = [];
     const seenPhones = new Set();
 
@@ -653,9 +706,12 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
     };
 
     const pushDoc = (doc) => {
-      const k = `${doc.sourceType}:${doc.sourceId}:${doc.externalUrl || ""}`;
+      const normExt = String(doc.externalUrl || "").trim();
+      if (normExt && seenExternalUrls.has(normExt)) return;
+      const k = `${doc.sourceType}:${doc.sourceId}:${normExt}`;
       if (seenKeys.has(k)) return;
       seenKeys.add(k);
+      if (normExt) seenExternalUrls.add(normExt);
       documents.push(doc);
     };
 
@@ -688,7 +744,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
             sourceId: String(q.id),
             docKindLabel: plLabel,
             title: `${plLabel}${q.paperless_document_number ? ` מס׳ ${q.paperless_document_number}` : ""}`,
-            subtitle: "הופק ב-Paperless",
+            subtitle: q.paperless_document_type === "payment_request" ? "דרישת תשלום" : "הופק ב-Paperless",
             fileName: sanitizeFileName(`${plLabel}-${q.paperless_document_number || q.quote_number}.pdf`),
             externalUrl: String(q.paperless_url),
           });
@@ -740,7 +796,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
             sourceId: String(q.id),
             docKindLabel: plLabel,
             title: `${plLabel}${q.paperless_document_number ? ` מס׳ ${q.paperless_document_number}` : ""}`,
-            subtitle: "הופק ב-Paperless",
+            subtitle: q.paperless_document_type === "payment_request" ? "דרישת תשלום" : "הופק ב-Paperless",
             fileName: sanitizeFileName(`${plLabel}-${q.paperless_document_number || q.quote_number}.pdf`),
             externalUrl: String(q.paperless_url),
           });
@@ -756,7 +812,7 @@ export async function handleWhatsappApi({ method, path, url, headers, json, env,
           sourceId: String(pl.id),
           docKindLabel: plLabel,
           title: `${plLabel}${pl.doc_number ? ` מס׳ ${pl.doc_number}` : ""}`,
-          subtitle: pl.amount != null ? `${Number(pl.amount).toLocaleString("he-IL")} ₪` : "Paperless",
+          subtitle: pl.amount != null ? `${Number(pl.amount).toLocaleString("he-IL")} ₪` : pl.doc_type === "payment_request" ? "דרישת תשלום" : "Paperless",
           fileName: sanitizeFileName(`${plLabel}-${pl.doc_number || String(pl.id).slice(0, 6)}.pdf`),
           externalUrl: String(pl.doc_url),
         });
