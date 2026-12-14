@@ -22,9 +22,320 @@ import {
   handleAccountingHubApi,
   syncAccountingRolePermissions,
 } from "./accounting-hub.mjs";
-import { handleLedRobotRoute } from "./led-robot.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
+const ledRobotMod = await import("./led-robot.mjs")
+  .catch(() => import("../led-robot.mjs"))
+  .catch(() => null);
+
+// --- Built-in Owner-Only LED Sketch Robot Handler (Fallback if ./led-robot.mjs is absent) ---
+const LED_OWNER_EMAIL = "a0525092333@gmail.com";
+const LED_MAX_RAW_BYTES = 10 * 1024 * 1024;
+const LED_ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+
+const LED_SYSTEM_PROMPT = `אתה מהנדס מסכי LED מומחה של חברת "נס מולטימדיה".
+תפקידך לפענח תמונת סקיצה או שרטוט PDF של מסכי לדים ולהחזיר אך ורק אובייקט JSON תקני (ללא טקסט חופשי וללא עטיפת Markdown).
+
+חוקי זיהוי קריטיים:
+1. גודל קוביית בסיס סטנדרטית בסקיצות גריד והדמיות הוא 0.5x0.5 מטר (אלא אם צוין במפורש קוביות 1.0x0.5 מטר של חוץ).
+2. הפרדת גופי מסך: אם בסקיצה יש כמה מסכים מופרדים פיזית (למשל: מסך מרכזי, כנף ימין, כנף שמאל, אלמנט עליון מרחף, עמודים נפרדים), פצל כל גוף מסך לאיבר נפרד במערך screens. אל תאחד מסכים שיש ביניהם רווח או עמודי תאורה!
+3. קוביות צורניות (בבסיס 0.5x0.5 מטר):
+   - halfCircle ("חצי עיגול"): יחידה פינתית מעוגלת (רבע עיגול בפינה של משבצת 0.5x0.5). כיפה עגולה ברוחב 1 מטר מורכבת מ-2 יחידות halfCircle צמודות. אלמנט ריבועי מעוגל ב-4 פינותיו כולל 4 יחידות halfCircle.
+   - halfTriangle ("חצי משולש"): משולש ישר-זווית (חצי קובייה חתוכה באלכסון 45 מעלות) — משמש לכתרים/שפיצים למעלה או לתמיכה אלכסונית הפוכה בצדדים.
+   - corner90 ("זווית 90 מעלות"): קוביות פינה בכיפוף 90 מעלות.
+   - full50x50: קובייה ריבועית מלאה רגילה של 0.5x0.5 מטר.
+   - full100x50: קובייה מלבנית עומדת של 1.0x0.5 מטר (רק אם מצוין/מצויר מפורשות מלבנים אנכיים כפולים של מסך חוץ; אחרת שים 0 והשאר הכל ב-full50x50).
+4. מפות פיקסלים (Resolume Arena): השתמש במספור הטורים בתחתית ובמספור השורות בצד לספירה מדויקת.
+5. הדמיות VISUALiVE / שרטוטי CAD: קרא את סרגל הנתונים בתחתית או בצד השרטוט והצלב מול ספירת המשבצות המצוירות בפועל בגריד! אם יש סתירה בין המקרא הכתוב לציור בגריד, החזר את הכמות המצוירת בגריד ופרט את הפער בשדה discrepancyWarning.
+6. זיהוי תלייה מול במה (mounting): מונח על במה/רייזר/רצפה -> "stage", מרחף באוויר -> "hanging".
+
+החזר בדיוק את מבנה ה-JSON הבא:
+{
+  "sketchType": "grid_cad | resolume_map | visualive_3d | stage_3d | other",
+  "confidence": "high | medium | low",
+  "suggestedSeries": "absen_26 | absen_39 | unilumin_39 | yestech_39",
+  "summaryHe": "תיאור קצר בעברית של מה שזוהה בסקיצה",
+  "legendTextFound": "ציטוט קצר של מידות או כמויות שהופיעו בטקסט על גבי הסקיצה, או null",
+  "discrepancyWarning": "תיאור ברור בעברית אם נמצא פער בין הטקסט הכתוב בסקיצה לבין ספירת הגריד בפועל, או null אם אין פער",
+  "screens": [
+    {
+      "name": "שם הגוף בעברית",
+      "widthM": 5.0,
+      "heightM": 3.0,
+      "cols": 10,
+      "rows": 6,
+      "full50x50": 60,
+      "full100x50": 0,
+      "halfCircle": 0,
+      "halfTriangle": 0,
+      "corner90": 0,
+      "mounting": "stage",
+      "isSteppedOrShaped": false,
+      "notesHe": ""
+    }
+  ]
+}`;
+
+function ledUserIdFromAuth(headers) {
+  const auth = headers?.authorization || headers?.Authorization || "";
+  const token = String(auth).replace(/^Bearer\s+/i, "").trim();
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return payload.sub || payload.user_id || payload.id || null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyLedRobotOwner(headers, env, dbConn) {
+  const auth = headers?.authorization || headers?.Authorization;
+  if (!auth || !/^Bearer\s+\S+$/i.test(String(auth))) {
+    return { ok: false, status: 401, error: "unauthorized", message: "נדרשת התחברות למערכת" };
+  }
+  const userId = ledUserIdFromAuth(headers);
+  if (!userId) {
+    return { ok: false, status: 401, error: "unauthorized", message: "אסימון התחברות לא תקין" };
+  }
+  const base = String(env.NEON_DATA_API_URL || env.VITE_NEON_DATA_API_URL || "").replace(/\/+$/, "");
+  if (!base) {
+    return { ok: false, status: 503, error: "auth_unavailable", message: "שירות אימות ההרשאות אינו זמין" };
+  }
+  try {
+    const rpcRes = await fetch(`${base}/rpc/is_super_admin`, {
+      method: "POST",
+      headers: { authorization: auth, "content-type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (rpcRes.status === 401) {
+      return { ok: false, status: 401, error: "unauthorized", message: "פג תוקף החיבור — התחבר מחדש" };
+    }
+    if (!rpcRes.ok) {
+      return { ok: false, status: 503, error: "auth_unavailable", message: "לא ניתן לאמת הרשאת בעלים כרגע" };
+    }
+    const rawRpc = await rpcRes.json();
+    const isSuper =
+      rawRpc === true ||
+      rawRpc?.is_super_admin === true ||
+      (Array.isArray(rawRpc) && rawRpc[0]?.is_super_admin === true);
+    if (!isSuper) {
+      return { ok: false, status: 403, error: "owner_only", message: "כלי זה פתוח לבעל החשבון בלבד" };
+    }
+  } catch (err) {
+    console.error("[led-robot] Neon RPC auth failed:", err?.message || err);
+    return { ok: false, status: 503, error: "auth_unavailable", message: "שגיאה באימות מול שרת ההרשאות" };
+  }
+  try {
+    const resDb = await dbConn.query(
+      `SELECT id, email, is_active FROM public.profiles WHERE id::text = $1 LIMIT 1`,
+      [userId],
+    );
+    const rows = Array.isArray(resDb) ? resDb : Array.isArray(resDb?.rows) ? resDb.rows : [];
+    const prof = rows[0];
+    const email = String(prof?.email || "").trim().toLowerCase();
+    if (!prof || prof.is_active === false || email !== LED_OWNER_EMAIL) {
+      return { ok: false, status: 403, error: "owner_only", message: "הגישה לרובוט הלדים מוגבלת לחשבון הבעלים בלבד" };
+    }
+    return { ok: true, userId, email };
+  } catch (err) {
+    console.error("[led-robot] DB profile check failed:", err?.message || err);
+    return { ok: false, status: 503, error: "server", message: "שגיאה בבדיקת פרופיל המשתמש" };
+  }
+}
+
+function sanitizeLedDecoded(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rawScreens = Array.isArray(raw.screens) ? raw.screens : [];
+  if (!rawScreens.length || rawScreens.length > 24) return null;
+  const allowedSeries = new Set(["absen_26", "absen_39", "unilumin_39", "yestech_39"]);
+  let suggestedSeries = allowedSeries.has(raw.suggestedSeries) ? raw.suggestedSeries : "absen_39";
+  const clampInt = (v, max = 2000) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const clampDim = (v, max = 60) => Math.max(0.5, Math.min(max, Math.round((Number(v) || 0) * 2) / 2));
+
+  const screens = rawScreens.map((s, idx) => {
+    const halfCircle = clampInt(s?.halfCircle, 200);
+    const halfTriangle = clampInt(s?.halfTriangle, 200);
+    const corner90 = clampInt(s?.corner90, 200);
+    const full100x50 = clampInt(s?.full100x50, 1000);
+    let full50x50 = clampInt(s?.full50x50, 2000);
+    const widthM = clampDim(s?.widthM || (Number(s?.cols) || 2) * 0.5);
+    const heightM = clampDim(s?.heightM || (Number(s?.rows) || 2) * 0.5);
+    const cols = Math.max(1, Math.round(Number(s?.cols) || widthM / 0.5));
+    const rows = Math.max(1, Math.round(Number(s?.rows) || heightM / 0.5));
+    if (full50x50 === 0 && full100x50 === 0 && halfCircle === 0 && halfTriangle === 0 && corner90 === 0) {
+      full50x50 = cols * rows;
+    }
+    const hasShapes = halfCircle > 0 || halfTriangle > 0 || corner90 > 0;
+    if (hasShapes) suggestedSeries = "yestech_39";
+    return {
+      name: String(s?.name || `מסך ${idx + 1}`).slice(0, 80).trim() || `מסך ${idx + 1}`,
+      widthM,
+      heightM,
+      cols,
+      rows,
+      full50x50,
+      full100x50,
+      halfCircle,
+      halfTriangle,
+      corner90,
+      mounting: s?.mounting === "hanging" ? "hanging" : "stage",
+      isSteppedOrShaped: Boolean(s?.isSteppedOrShaped || hasShapes),
+      notesHe: s?.notesHe ? String(s.notesHe).slice(0, 240).trim() : "",
+    };
+  });
+
+  return {
+    sketchType: String(raw.sketchType || "other").slice(0, 40),
+    confidence: ["high", "medium", "low"].includes(raw.confidence) ? raw.confidence : "medium",
+    suggestedSeries,
+    summaryHe: String(raw.summaryHe || "").slice(0, 500).trim(),
+    legendTextFound: raw.legendTextFound ? String(raw.legendTextFound).slice(0, 400).trim() : null,
+    discrepancyWarning: raw.discrepancyWarning ? String(raw.discrepancyWarning).slice(0, 500).trim() : null,
+    screens,
+  };
+}
+
+async function builtinHandleLedRobotRoute({ method, path: routePath, headers, rawBody, json, env, db: dbConn }) {
+  const reply = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
+
+  if (routePath === "/api/led-robot/ping" && method === "GET") {
+    const owner = await verifyLedRobotOwner(headers, env, dbConn);
+    if (!owner.ok) return reply(owner.status, { ok: false, error: owner.error, message: owner.message });
+    return reply(200, {
+      ok: true,
+      ownerEmail: owner.email,
+      geminiConfigured: Boolean(String(env.GEMINI_API_KEY || "").trim()),
+    });
+  }
+
+  if (routePath === "/api/led-robot/decode") {
+    if (method !== "POST") {
+      return {
+        status: 405,
+        body: { ok: false, error: "method_not_allowed", message: "שיטת הבקשה אינה נתמכת" },
+        headers: { "Cache-Control": "no-store", Allow: "POST" },
+      };
+    }
+    const owner = await verifyLedRobotOwner(headers, env, dbConn);
+    if (!owner.ok) return reply(owner.status, { ok: false, error: owner.error, message: owner.message });
+
+    const apiKey = String(env.GEMINI_API_KEY || "").trim();
+    if (!apiKey) {
+      return reply(503, {
+        ok: false,
+        error: "missing_gemini_key",
+        message: "חסר משתנה סביבה GEMINI_API_KEY בשרת Render — יש להגדירו כדי להפעיל פענוח תמונות ו-PDF",
+      });
+    }
+    if (rawBody && Buffer.byteLength(rawBody) > LED_MAX_RAW_BYTES) {
+      return reply(413, { ok: false, error: "file_too_large", message: "הקובץ גדול מדי (מקסימום 7MB)" });
+    }
+
+    let body = {};
+    try {
+      body = typeof json === "function" ? await json() : json || {};
+    } catch {
+      return reply(400, { ok: false, error: "invalid_json", message: "בקשה לא תקינה" });
+    }
+
+    let mime = String(body?.mime || "").trim().toLowerCase();
+    let base64Data = String(body?.data || "").trim();
+    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(base64Data);
+    if (dataUrlMatch) {
+      if (!mime) mime = dataUrlMatch[1].trim().toLowerCase();
+      base64Data = dataUrlMatch[2].trim();
+    }
+    if (mime === "image/jpg") mime = "image/jpeg";
+    base64Data = base64Data.replace(/\s+/g, "");
+
+    if (!LED_ALLOWED_MIMES.has(mime)) {
+      return reply(400, {
+        ok: false,
+        error: "unsupported_mime",
+        message: "סוג הקובץ אינו נתמך — יש להעלות תמונה (JPG / PNG / WEBP) או קובץ PDF",
+      });
+    }
+    if (!base64Data || base64Data.length < 32) {
+      return reply(400, { ok: false, error: "empty_file", message: "לא התקבל תוכן קובץ לפענוח" });
+    }
+
+    const models = [env.GEMINI_LED_MODEL, env.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"].filter(
+      (m, i, arr) => Boolean(m) && arr.indexOf(m) === i,
+    );
+    const promptText = body?.hint
+      ? `${LED_SYSTEM_PROMPT}\n\nהנחיה נוספת מהמשתמש עבור סקיצה זו: ${String(body.hint).slice(0, 400)}`
+      : LED_SYSTEM_PROMPT;
+
+    let lastError = "לא התקבלה תשובה תקינה ממנוע ה-AI";
+    for (const model of models) {
+      try {
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const aiRes = await fetch(apiUrl, {
+          method: "POST",
+          signal: AbortSignal.timeout(45000),
+          headers: { "x-goog-api-key": apiKey, "content-type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: promptText }, { inlineData: { mimeType: mime, data: base64Data } }] }],
+            generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 4096 },
+          }),
+        });
+        if (aiRes.status === 404) {
+          lastError = `מודל ${model} לא נמצא (404)`;
+          await aiRes.body?.cancel().catch(() => {});
+          continue;
+        }
+        if (aiRes.status === 401 || aiRes.status === 403) {
+          await aiRes.body?.cancel().catch(() => {});
+          return reply(503, { ok: false, error: "decode_failed", message: "מפתח GEMINI_API_KEY בשרת נדחה (401/403)" });
+        }
+        if (aiRes.status === 429) {
+          await aiRes.body?.cancel().catch(() => {});
+          return reply(429, { ok: false, error: "decode_failed", message: "עומס רגעי במנוע ה-AI (429) — נסה שוב בעוד מספר שניות" });
+        }
+        if (!aiRes.ok) {
+          lastError = `שגיאת ספק AI (${aiRes.status})`;
+          await aiRes.body?.cancel().catch(() => {});
+          continue;
+        }
+        const payload = await aiRes.json();
+        const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
+          ? payload.candidates[0].content.parts.filter((p) => p?.thought !== true && typeof p?.text === "string")
+          : [];
+        const rawText = parts.map((p) => p.text).join("\n").trim();
+        if (!rawText) {
+          lastError = "מנוע ה-AI החזיר תשובה ריקה";
+          continue;
+        }
+        const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+        let parsed;
+        try {
+          parsed = JSON.parse(cleaned);
+        } catch {
+          const fIdx = cleaned.indexOf("{");
+          const lIdx = cleaned.lastIndexOf("}");
+          if (fIdx !== -1 && lIdx > fIdx) parsed = JSON.parse(cleaned.slice(fIdx, lIdx + 1));
+          else throw new Error("תשובת ה-AI אינה בפורמט JSON תקין");
+        }
+        const sanitized = sanitizeLedDecoded(parsed);
+        if (!sanitized) {
+          lastError = "לא זוהו גופי מסך תקינים בסקיצה — נסה צילום חד יותר או הזן מידות ידנית";
+          continue;
+        }
+        return reply(200, { ok: true, modelUsed: model, decoded: sanitized });
+      } catch (err) {
+        if (err?.name === "AbortError" || err?.name === "TimeoutError") {
+          return reply(504, { ok: false, error: "decode_failed", message: "פענוח הסקיצה חרג מגבול הזמן (45 שניות) — נסה תמונה קלה יותר" });
+        }
+        lastError = err?.message || "שגיאה בפענוח תשובת ה-AI";
+      }
+    }
+    return reply(422, { ok: false, error: "decode_failed", message: lastError });
+  }
+
+  return null;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -219,7 +530,8 @@ const server = http.createServer(async (req, res) => {
           if (officeMailRes) {
             result = officeMailRes;
           } else if (url.pathname.startsWith("/api/led-robot/")) {
-            result = (await handleLedRobotRoute(reqCtx)) || {
+            const ledHandler = ledRobotMod?.handleLedRobotRoute || builtinHandleLedRobotRoute;
+            result = (await ledHandler(reqCtx)) || {
               status: 404,
               body: { ok: false, error: "not_found", message: "נתיב רובוט הלדים לא נמצא" },
             };
