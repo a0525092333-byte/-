@@ -24,14 +24,12 @@ import {
 } from "./accounting-hub.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
-const ledRobotMod = await import("./led-robot.mjs")
-  .catch(() => import("../led-robot.mjs"))
-  .catch(() => null);
 
-// --- Built-in Owner-Only LED Sketch Robot Handler (Fallback if ./led-robot.mjs is absent) ---
+// --- Built-in Owner-Only LED Sketch Robot Handler (Auto-Discovery + AQ/AIza support) ---
 const LED_OWNER_EMAIL = "a0525092333@gmail.com";
 const LED_MAX_RAW_BYTES = 10 * 1024 * 1024;
 const LED_ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+let ledCachedRoute = null; // { cacheKey, endpointKind, authMode, model }
 
 const LED_SYSTEM_PROMPT = `אתה מהנדס מסכי LED מומחה של חברת "נס מולטימדיה".
 תפקידך לפענח תמונת סקיצה או שרטוט PDF של מסכי לדים ולהחזיר אך ורק אובייקט JSON תקני (ללא טקסט חופשי וללא עטיפת Markdown).
@@ -197,6 +195,100 @@ function sanitizeLedDecoded(raw) {
   };
 }
 
+function cleanModelId(m) {
+  return String(m || "")
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^publishers\/google\/models\//i, "");
+}
+
+function scoreDiscoveredModel(id, preferred) {
+  const low = id.toLowerCase();
+  if (!low.startsWith("gemini-")) return -1;
+  for (const skip of ["embedding", "imagen", "veo", "tts", "aqa", "transcribe", "native-audio", "live", "thinking-exp"]) {
+    if (low.includes(skip)) return -1;
+  }
+  if (preferred && low === preferred.toLowerCase()) return 10000;
+  if (preferred && low.startsWith(preferred.toLowerCase())) return 9000;
+  let score = 100;
+  if (low.includes("flash") && !low.includes("lite")) score += 400;
+  else if (low.includes("flash-lite")) score += 250;
+  else if (low.includes("pro")) score += 200;
+  const verMatch = /gemini-(\d+(?:\.\d+)?)/.exec(low);
+  if (verMatch) score += Math.round(parseFloat(verMatch[1]) * 100);
+  if (low.endsWith("-latest")) score += 50;
+  return score;
+}
+
+async function discoverGeminiModels(apiKey, preferredModel) {
+  const authVariants = apiKey.startsWith("AQ.")
+    ? ["x-goog-api-key", "bearer"]
+    : ["x-goog-api-key"];
+
+  for (const authMode of authVariants) {
+    try {
+      const headers =
+        authMode === "bearer"
+          ? { Authorization: `Bearer ${apiKey}` }
+          : { "x-goog-api-key": apiKey };
+      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      const list = Array.isArray(data?.models) ? data.models : [];
+      const ranked = list
+        .filter((m) => Array.isArray(m?.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => cleanModelId(m.name))
+        .map((id) => ({ id, score: scoreDiscoveredModel(id, preferredModel) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.id);
+      if (ranked.length > 0) {
+        return { ok: true, authMode, models: ranked.slice(0, 5) };
+      }
+    } catch {
+      /* continue to fallback */
+    }
+  }
+  return { ok: false, authMode: "x-goog-api-key", models: [] };
+}
+
+function buildGenerateRequest({ endpointKind, authMode, model, apiKey }) {
+  const encodedModel = encodeURIComponent(model);
+  if (endpointKind === "vertex_v1" || endpointKind === "vertex_v1beta1") {
+    const ver = endpointKind === "vertex_v1" ? "v1" : "v1beta1";
+    const url = `https://aiplatform.googleapis.com/${ver}/publishers/google/models/${encodedModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    return {
+      url,
+      headers: { "content-type": "application/json" },
+    };
+  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
+  const headers =
+    authMode === "bearer"
+      ? { "content-type": "application/json", Authorization: `Bearer ${apiKey}` }
+      : { "content-type": "application/json", "x-goog-api-key": apiKey };
+  return { url, headers };
+}
+
+async function readGoogleErrorSummary(res) {
+  try {
+    const txt = await res.text();
+    if (!txt) return `HTTP ${res.status}`;
+    const parsed = JSON.parse(txt);
+    const msg = parsed?.error?.message || parsed?.message || txt;
+    return String(msg).slice(0, 220);
+  } catch {
+    return `HTTP ${res.status}`;
+  }
+}
+
 async function builtinHandleLedRobotRoute({ method, path: routePath, headers, rawBody, json, env, db: dbConn }) {
   const reply = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 
@@ -207,6 +299,7 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
       ok: true,
       ownerEmail: owner.email,
       geminiConfigured: Boolean(String(env.GEMINI_API_KEY || "").trim()),
+      configuredModel: cleanModelId(env.GEMINI_LED_MODEL || env.GEMINI_MODEL || "") || "auto",
     });
   }
 
@@ -261,44 +354,109 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
       return reply(400, { ok: false, error: "empty_file", message: "לא התקבל תוכן קובץ לפענוח" });
     }
 
-    const models = [env.GEMINI_LED_MODEL, env.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"].filter(
-      (m, i, arr) => Boolean(m) && arr.indexOf(m) === i,
-    );
+    const preferredModel = cleanModelId(env.GEMINI_LED_MODEL || env.GEMINI_MODEL || "");
+    const cacheKey = `${apiKey.slice(0, 12)}:${apiKey.length}:${preferredModel}`;
+
+    const attempts = [];
+    if (ledCachedRoute && ledCachedRoute.cacheKey === cacheKey) {
+      attempts.push(ledCachedRoute);
+    }
+
+    const discovery = await discoverGeminiModels(apiKey, preferredModel);
+    if (discovery.ok) {
+      for (const m of discovery.models) {
+        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: discovery.authMode, model: m });
+      }
+    }
+
+    const candidateModels = [
+      preferredModel,
+      "gemini-3.6-flash",
+      "gemini-3.6-flash-preview",
+      "gemini-3.5-flash-lite",
+      "gemini-3-flash-preview",
+      "gemini-2.5-flash",
+      "gemini-flash-latest",
+      "gemini-2.0-flash-001",
+    ].filter((m, i, arr) => Boolean(m) && arr.indexOf(m) === i);
+
+    if (apiKey.startsWith("AQ.")) {
+      for (const m of candidateModels.slice(0, 6)) {
+        attempts.push({ cacheKey, endpointKind: "vertex_v1", authMode: "query_key", model: m });
+      }
+      for (const m of candidateModels.slice(0, 4)) {
+        attempts.push({ cacheKey, endpointKind: "vertex_v1beta1", authMode: "query_key", model: m });
+      }
+      if (!discovery.ok) {
+        for (const m of candidateModels.slice(0, 4)) {
+          attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m });
+          attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "bearer", model: m });
+        }
+      }
+    } else if (!discovery.ok) {
+      for (const m of candidateModels) {
+        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m });
+      }
+    }
+
+    const seenAttempts = new Set();
+    const uniqueAttempts = attempts.filter((a) => {
+      const k = `${a.endpointKind}|${a.authMode}|${a.model}`;
+      if (seenAttempts.has(k)) return false;
+      seenAttempts.add(k);
+      return true;
+    });
+
     const promptText = body?.hint
       ? `${LED_SYSTEM_PROMPT}\n\nהנחיה נוספת מהמשתמש עבור סקיצה זו: ${String(body.hint).slice(0, 400)}`
       : LED_SYSTEM_PROMPT;
 
+    const requestBodyStr = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: promptText }, { inlineData: { mimeType: mime, data: base64Data } }] }],
+      generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 4096 },
+    });
+
+    const deadAuthEndpoints = new Set();
+    const diagnostics = [];
     let lastError = "לא התקבלה תשובה תקינה ממנוע ה-AI";
-    for (const model of models) {
+
+    for (const attempt of uniqueAttempts) {
+      const epKey = `${attempt.endpointKind}|${attempt.authMode}`;
+      if (deadAuthEndpoints.has(epKey)) continue;
+
       try {
-        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-        const aiRes = await fetch(apiUrl, {
+        const reqSpec = buildGenerateRequest({
+          endpointKind: attempt.endpointKind,
+          authMode: attempt.authMode,
+          model: attempt.model,
+          apiKey,
+        });
+        const aiRes = await fetch(reqSpec.url, {
           method: "POST",
           signal: AbortSignal.timeout(45000),
-          headers: { "x-goog-api-key": apiKey, "content-type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: promptText }, { inlineData: { mimeType: mime, data: base64Data } }] }],
-            generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 4096 },
-          }),
+          headers: reqSpec.headers,
+          body: requestBodyStr,
         });
-        if (aiRes.status === 404) {
-          lastError = `מודל ${model} לא נמצא (404)`;
-          await aiRes.body?.cancel().catch(() => {});
-          continue;
-        }
-        if (aiRes.status === 401 || aiRes.status === 403) {
-          await aiRes.body?.cancel().catch(() => {});
-          return reply(503, { ok: false, error: "decode_failed", message: "מפתח GEMINI_API_KEY בשרת נדחה (401/403)" });
-        }
+
         if (aiRes.status === 429) {
           await aiRes.body?.cancel().catch(() => {});
           return reply(429, { ok: false, error: "decode_failed", message: "עומס רגעי במנוע ה-AI (429) — נסה שוב בעוד מספר שניות" });
         }
+
         if (!aiRes.ok) {
-          lastError = `שגיאת ספק AI (${aiRes.status})`;
-          await aiRes.body?.cancel().catch(() => {});
+          const detail = await readGoogleErrorSummary(aiRes);
+          if (diagnostics.length < 3) {
+            diagnostics.push(`${attempt.endpointKind}/${attempt.model} (${aiRes.status}): ${detail}`);
+          }
+          if (aiRes.status === 401 || aiRes.status === 403) {
+            deadAuthEndpoints.add(epKey);
+          }
+          if (ledCachedRoute && ledCachedRoute.model === attempt.model && ledCachedRoute.endpointKind === attempt.endpointKind) {
+            ledCachedRoute = null;
+          }
           continue;
         }
+
         const payload = await aiRes.json();
         const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
           ? payload.candidates[0].content.parts.filter((p) => p?.thought !== true && typeof p?.text === "string")
@@ -323,7 +481,13 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
           lastError = "לא זוהו גופי מסך תקינים בסקיצה — נסה צילום חד יותר או הזן מידות ידנית";
           continue;
         }
-        return reply(200, { ok: true, modelUsed: model, decoded: sanitized });
+
+        ledCachedRoute = attempt;
+        return reply(200, {
+          ok: true,
+          modelUsed: `${attempt.model} (${attempt.endpointKind})`,
+          decoded: sanitized,
+        });
       } catch (err) {
         if (err?.name === "AbortError" || err?.name === "TimeoutError") {
           return reply(504, { ok: false, error: "decode_failed", message: "פענוח הסקיצה חרג מגבול הזמן (45 שניות) — נסה תמונה קלה יותר" });
@@ -331,7 +495,12 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
         lastError = err?.message || "שגיאה בפענוח תשובת ה-AI";
       }
     }
-    return reply(422, { ok: false, error: "decode_failed", message: lastError });
+
+    return reply(422, {
+      ok: false,
+      error: "decode_failed",
+      message: diagnostics.length > 0 ? `שגיאת ספק AI — ${diagnostics.join(" | ")}` : lastError,
+    });
   }
 
   return null;
@@ -530,8 +699,7 @@ const server = http.createServer(async (req, res) => {
           if (officeMailRes) {
             result = officeMailRes;
           } else if (url.pathname.startsWith("/api/led-robot/")) {
-            const ledHandler = ledRobotMod?.handleLedRobotRoute || builtinHandleLedRobotRoute;
-            result = (await ledHandler(reqCtx)) || {
+            result = (await builtinHandleLedRobotRoute(reqCtx)) || {
               status: 404,
               body: { ok: false, error: "not_found", message: "נתיב רובוט הלדים לא נמצא" },
             };
