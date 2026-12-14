@@ -2,7 +2,7 @@ import { QuoteConfidentialBox } from "@/components/quotes/quote-confidential-box
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { BookOpen, ChevronDown, ChevronUp, Copy, FileText, History, ImagePlus, Plus, Save, Trash2, UserPlus, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Copy, Cpu, FileText, History, ImagePlus, Plus, Save, Trash2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -38,6 +38,7 @@ import {
   useQuoteTechnicalSpecs,
   type PendingTechnicalSpec,
 } from "@/components/specs/technical-specs";
+import { LedSketchRobotDialog, isLedRobotOwner } from "@/components/quotes/led-sketch-robot";
 import { useRegisterBeforeBack } from "@/lib/nav-memory";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
@@ -180,6 +181,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const [activeGrossEdit, setActiveGrossEdit] = useState<{ id: string; value: string } | null>(null);
   const [pendingSpecs, setPendingSpecs] = useState<PendingTechnicalSpec[]>([]);
   const [specsOpen, setSpecsOpen] = useState(false);
+  const [ledRobotOpen, setLedRobotOpen] = useState(false);
+  const showOwnerLedRobot = isLedRobotOwner(user?.email, profile?.email);
   const specsSectionRef = useRef<HTMLDetailsElement>(null);
 
   const versionsQ = useQuoteVersions(savedId, !!savedId);
@@ -922,6 +925,18 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-muted-foreground">{items.length} שורות</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            {showOwnerLedRobot ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 border-indigo-300 bg-indigo-50/80 text-xs font-semibold text-indigo-900 hover:bg-indigo-100"
+                onClick={() => setLedRobotOpen(true)}
+                title="חשוף לחשבון הבעלים בלבד"
+              >
+                <Cpu className="size-3.5 text-indigo-700" /> רובוט סקיצות לדים (ניסוי)
+              </Button>
+            ) : null}
             <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => { setCatalogSearch(""); setCatalogOpen(true); }}>
               <BookOpen className="size-3.5" /> בחר מהמחירון
             </Button>
@@ -1312,6 +1327,47 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           if (sid) void applyCopy(sid);
         }}
       />
+
+      {showOwnerLedRobot ? (
+        <LedSketchRobotDialog
+          open={ledRobotOpen}
+          onOpenChange={setLedRobotOpen}
+          catalog={catalog}
+          quoteImages={images}
+          onInjectToQuote={({ items: robotItems, customerPowerNote, crewFieldNotesBlock }) => {
+            if (robotItems.length > 0) {
+              const newDrafts: ItemDraft[] = robotItems.map((ri) => ({
+                id: crypto.randomUUID(),
+                section_id: defaultSectionId,
+                name: ri.name,
+                description: ri.description,
+                qty: String(ri.qty),
+                unit: ri.unit,
+                unit_price: String(ri.unitPrice),
+                is_optional: false,
+              }));
+              setItems((cur) => [...cur, ...newDrafts]);
+              setExpandedDescIds((prev) => {
+                const next = { ...prev };
+                for (const d of newDrafts) {
+                  if (d.description.trim()) next[d.id] = true;
+                }
+                return next;
+              });
+            }
+            if (customerPowerNote) {
+              const curNotes = form.notes.trim();
+              if (!curNotes.includes(customerPowerNote)) {
+                updateForm({ notes: curNotes ? `${curNotes}\n${customerPowerNote}` : customerPowerNote });
+              }
+            }
+            if (crewFieldNotesBlock && fieldNotesReady) {
+              setFieldNotes((cur) => (cur.trim() ? `${cur.trim()}\n\n${crewFieldNotesBlock}` : crewFieldNotesBlock));
+            }
+            toast.success("נתוני רובוט הלדים הוזרמו לטיוטת ההצעה");
+          }}
+        />
+      ) : null}
     </div>
   );
 }
