@@ -25,27 +25,35 @@ import {
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
 
-// --- Built-in Owner-Only LED Sketch Robot Handler (Auto-Discovery + AQ/AIza support) ---
+// --- Built-in Owner-Only LED Sketch Robot Handler (Fast Bounded-Thinking + Auto-Discovery) ---
 const LED_OWNER_EMAIL = "a0525092333@gmail.com";
 const LED_MAX_RAW_BYTES = 10 * 1024 * 1024;
 const LED_ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
-let ledCachedRoute = null; // { cacheKey, endpointKind, authMode, model }
+let ledCachedRoute = null; // { cacheKey, endpointKind, authMode, model, useThinkingCap }
 
 const LED_SYSTEM_PROMPT = `אתה מהנדס מסכי LED מומחה של חברת "נס מולטימדיה".
-תפקידך לפענח תמונת סקיצה או שרטוט PDF של מסכי לדים ולהחזיר אך ורק אובייקט JSON תקני (ללא טקסט חופשי וללא עטיפת Markdown).
+פענח את תמונת הסקיצה או שרטוט ה-PDF של מסכי הלדים והחזר אך ורק אובייקט JSON תקני (ללא טקסט חופשי וללא Markdown).
 
-חוקי זיהוי קריטיים:
-1. גודל קוביית בסיס סטנדרטית בסקיצות גריד והדמיות הוא 0.5x0.5 מטר (אלא אם צוין במפורש קוביות 1.0x0.5 מטר של חוץ).
-2. הפרדת גופי מסך: אם בסקיצה יש כמה מסכים מופרדים פיזית (למשל: מסך מרכזי, כנף ימין, כנף שמאל, אלמנט עליון מרחף, עמודים נפרדים), פצל כל גוף מסך לאיבר נפרד במערך screens. אל תאחד מסכים שיש ביניהם רווח או עמודי תאורה!
-3. קוביות צורניות (בבסיס 0.5x0.5 מטר):
-   - halfCircle ("חצי עיגול"): יחידה פינתית מעוגלת (רבע עיגול בפינה של משבצת 0.5x0.5). כיפה עגולה ברוחב 1 מטר מורכבת מ-2 יחידות halfCircle צמודות. אלמנט ריבועי מעוגל ב-4 פינותיו כולל 4 יחידות halfCircle.
-   - halfTriangle ("חצי משולש"): משולש ישר-זווית (חצי קובייה חתוכה באלכסון 45 מעלות) — משמש לכתרים/שפיצים למעלה או לתמיכה אלכסונית הפוכה בצדדים.
-   - corner90 ("זווית 90 מעלות"): קוביות פינה בכיפוף 90 מעלות.
-   - full50x50: קובייה ריבועית מלאה רגילה של 0.5x0.5 מטר.
-   - full100x50: קובייה מלבנית עומדת של 1.0x0.5 מטר (רק אם מצוין/מצויר מפורשות מלבנים אנכיים כפולים של מסך חוץ; אחרת שים 0 והשאר הכל ב-full50x50).
-4. מפות פיקסלים (Resolume Arena): השתמש במספור הטורים בתחתית ובמספור השורות בצד לספירה מדויקת.
-5. הדמיות VISUALiVE / שרטוטי CAD: קרא את סרגל הנתונים בתחתית או בצד השרטוט והצלב מול ספירת המשבצות המצוירות בפועל בגריד! אם יש סתירה בין המקרא הכתוב לציור בגריד, החזר את הכמות המצוירת בגריד ופרט את הפער בשדה discrepancyWarning.
-6. זיהוי תלייה מול במה (mounting): מונח על במה/רייזר/רצפה -> "stage", מרחף באוויר -> "hanging".
+חוקי חישוב מהיר ומדויק (קריטי!):
+1. אל תבזבז זמן על ספירת מאות משבצות אחת-אחת! חשב אלגברית לפי המידות הרשומות:
+   - יחידת בסיס סטנדרטית היא 0.5x0.5 מטר: cols = widthM / 0.5, rows = heightM / 0.5, וכמות קוביות במלבן מלא = cols * rows (או שטח במ"ר כפול 4).
+   - במסך עם פתח שער/קשת או מדרגות (כמו מסך שער עם בליטה או כנפי צד מדורגות): חשב אלגברית = (קוביות המלבן התוחם) פחות (מדרגות חסרות למעלה) פחות (פתח השער/הדלת בתחתית) ועוד (בליטות).
+2. המרת סנטימטרים למטרים אוטומטית:
+   - בשרטוטי במה המידות רשומות לעיתים בסנטימטרים ללא יחידה (למשל: 950, 300, 400, 200, 100). כל מידה >= 50 היא בסנטימטרים — חלק ב-100 להמרה למטרים (950 -> 9.5 מ', 300 -> 3.0 מ', 100 -> 1.0 מ').
+3. הפרדת גופי מסך:
+   - פצל כל גוף מסך מופרד פיזית לאיבר נפרד במערך screens (מסך מרכזי, מסך צד ימין, מסך צד שמאל, מסך שער, מסך גב מאחורי השער, סטריפים לכיכרות/במה). אם מצויר זוג כנפיים (ימין ושמאל), צור שורה נפרדת לכנף ימין ושורה נפרדת לכנף שמאל!
+4. קוביות צורניות (בבסיס 0.5x0.5 מטר):
+   - halfCircle ("חצי עיגול"): יחידה פינתית מעוגלת חיצונית (רבע עיגול במשבצת 0.5x0.5, למשל בפינת מדרגה מעוגלת בכנפי צד או בראש קשת). פינת מדרגה חיצונית מעוגלת של 0.5x0.5 היא 1 יח' halfCircle (ומופחתת ממניין ה-full50x50 באותה משבצת).
+   - halfTriangle ("חצי משולש"): משולש ישר-זווית אלכסוני 45 מעלות.
+   - corner90 ("זווית 90 מעלות"): קוביית פינה בכיפוף 90 מעלות.
+   - full50x50: קובייה ריבועית מלאה רגילה 0.5x0.5 מטר.
+   - full100x50: השאר 0 (אלא אם צוין במפורש קוביות חוץ 1.0x0.5 מטר).
+5. הצלבת טבלה/מקרא מול השרטוט (קריטי לתפיסת טעויות!):
+   - אם מופיעה בסקיצה טבלת מסכים (אורך, גובה, מ"ר, סה"כ) או מקרא כמויות, בדוק מתמטית שכל שורה מקיימת אורך * גובה = מ"ר ושסכום המ"ר תואם לשרטוט!
+   - אם יש טעות בטבלה (למשל רשום מסך באורך 2 וגובה 3 אבל בעמודת מ"ר נרשם 2 במקום 6 מ"ר, או פער בין מקרא לציור), הזן בנתוני המסך את הגודל הפיזי האמיתי שבונים בשטח מהשרטוט (2x3 מ' = 24 קוביות) וכתוב התראה ברורה בעברית בשדה discrepancyWarning!
+6. הצבה והערות:
+   - מונח על במה/רצפה -> mounting: "stage". מרחף באוויר ללא תמיכה מלמטה -> mounting: "hanging".
+   - אם רשום על מסך או סטריפ "התעגלות" / "התעקלות", ציין זאת ב-notesHe.
 
 החזר בדיוק את מבנה ה-JSON הבא:
 {
@@ -53,8 +61,8 @@ const LED_SYSTEM_PROMPT = `אתה מהנדס מסכי LED מומחה של חבר
   "confidence": "high | medium | low",
   "suggestedSeries": "absen_26 | absen_39 | unilumin_39 | yestech_39",
   "summaryHe": "תיאור קצר בעברית של מה שזוהה בסקיצה",
-  "legendTextFound": "ציטוט קצר של מידות או כמויות שהופיעו בטקסט על גבי הסקיצה, או null",
-  "discrepancyWarning": "תיאור ברור בעברית אם נמצא פער בין הטקסט הכתוב בסקיצה לבין ספירת הגריד בפועל, או null אם אין פער",
+  "legendTextFound": "ציטוט קצר של טבלת המסכים או המקרא שנמצא בסקיצה, או null",
+  "discrepancyWarning": "התראה ברורה בעברית אם נמצאה טעות חישוב בטבלת הסקיצה או פער בין המקרא לשרטוט, או null אם הכל תואם",
   "screens": [
     {
       "name": "שם הגוף בעברית",
@@ -149,19 +157,23 @@ function sanitizeLedDecoded(raw) {
   if (!rawScreens.length || rawScreens.length > 24) return null;
   const allowedSeries = new Set(["absen_26", "absen_39", "unilumin_39", "yestech_39"]);
   let suggestedSeries = allowedSeries.has(raw.suggestedSeries) ? raw.suggestedSeries : "absen_39";
-  const clampInt = (v, max = 2000) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
-  const clampDim = (v, max = 60) => Math.max(0.5, Math.min(max, Math.round((Number(v) || 0) * 2) / 2));
+  const clampInt = (v, max = 3000) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const clampDim = (v, max = 80) => {
+    let n = Number(v) || 0;
+    if (n >= 50) n = n / 100; // Safety auto-convert if model left cm instead of m
+    return Math.max(0.5, Math.min(max, Math.round(n * 2) / 2));
+  };
 
   const screens = rawScreens.map((s, idx) => {
     const halfCircle = clampInt(s?.halfCircle, 200);
     const halfTriangle = clampInt(s?.halfTriangle, 200);
     const corner90 = clampInt(s?.corner90, 200);
-    const full100x50 = clampInt(s?.full100x50, 1000);
-    let full50x50 = clampInt(s?.full50x50, 2000);
+    const full100x50 = clampInt(s?.full100x50, 1500);
+    let full50x50 = clampInt(s?.full50x50, 3000);
     const widthM = clampDim(s?.widthM || (Number(s?.cols) || 2) * 0.5);
     const heightM = clampDim(s?.heightM || (Number(s?.rows) || 2) * 0.5);
-    const cols = Math.max(1, Math.round(Number(s?.cols) || widthM / 0.5));
-    const rows = Math.max(1, Math.round(Number(s?.rows) || heightM / 0.5));
+    const cols = Math.max(1, Math.round(widthM / 0.5));
+    const rows = Math.max(1, Math.round(heightM / 0.5));
     if (full50x50 === 0 && full100x50 === 0 && halfCircle === 0 && halfTriangle === 0 && corner90 === 0) {
       full50x50 = cols * rows;
     }
@@ -179,7 +191,7 @@ function sanitizeLedDecoded(raw) {
       halfTriangle,
       corner90,
       mounting: s?.mounting === "hanging" ? "hanging" : "stage",
-      isSteppedOrShaped: Boolean(s?.isSteppedOrShaped || hasShapes),
+      isSteppedOrShaped: Boolean(s?.isSteppedOrShaped || hasShapes || full50x50 !== cols * rows),
       notesHe: s?.notesHe ? String(s.notesHe).slice(0, 240).trim() : "",
     };
   });
@@ -205,36 +217,54 @@ function cleanModelId(m) {
 function scoreDiscoveredModel(id, preferred) {
   const low = id.toLowerCase();
   if (!low.startsWith("gemini-")) return -1;
-  for (const skip of ["embedding", "imagen", "veo", "tts", "aqa", "transcribe", "native-audio", "live", "thinking-exp"]) {
+  // Strictly exclude image-generation, audio, TTS, robotics, computer-use, and deep-research models!
+  for (const skip of [
+    "embedding",
+    "imagen",
+    "image",
+    "veo",
+    "tts",
+    "aqa",
+    "transcribe",
+    "audio",
+    "live",
+    "thinking",
+    "computer-use",
+    "robotics",
+    "deep-research",
+    "learnlm",
+    "bison",
+    "1.0",
+    "1.5",
+    "2.0-flash-exp",
+  ]) {
     if (low.includes(skip)) return -1;
   }
-  if (preferred && low === preferred.toLowerCase()) return 10000;
-  if (preferred && low.startsWith(preferred.toLowerCase())) return 9000;
+  // Prefer proven fast GA / Flash models first so complex sketches decode in ~6-10 seconds
+  if (low === "gemini-2.5-flash") return 9800;
+  if (preferred && low === preferred.toLowerCase()) return 9600;
+  if (low === "gemini-3-flash-preview" || low === "gemini-3.0-flash") return 9400;
+  if (low === "gemini-2.5-flash-lite") return 9200;
+  if (low === "gemini-flash-latest") return 9000;
   let score = 100;
-  if (low.includes("flash") && !low.includes("lite")) score += 400;
-  else if (low.includes("flash-lite")) score += 250;
-  else if (low.includes("pro")) score += 200;
+  if (low.includes("flash") && !low.includes("lite")) score += 500;
+  else if (low.includes("flash-lite")) score += 420;
+  else if (low.includes("pro")) score += 150;
+  if (!low.includes("preview") && !low.includes("exp")) score += 120;
   const verMatch = /gemini-(\d+(?:\.\d+)?)/.exec(low);
-  if (verMatch) score += Math.round(parseFloat(verMatch[1]) * 100);
-  if (low.endsWith("-latest")) score += 50;
+  if (verMatch) score += Math.round(parseFloat(verMatch[1]) * 80);
   return score;
 }
 
 async function discoverGeminiModels(apiKey, preferredModel) {
-  const authVariants = apiKey.startsWith("AQ.")
-    ? ["x-goog-api-key", "bearer"]
-    : ["x-goog-api-key"];
-
+  const authVariants = apiKey.startsWith("AQ.") ? ["x-goog-api-key", "bearer"] : ["x-goog-api-key"];
   for (const authMode of authVariants) {
     try {
-      const headers =
-        authMode === "bearer"
-          ? { Authorization: `Bearer ${apiKey}` }
-          : { "x-goog-api-key": apiKey };
+      const headers = authMode === "bearer" ? { Authorization: `Bearer ${apiKey}` } : { "x-goog-api-key": apiKey };
       const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
         method: "GET",
         headers,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(5000),
       });
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
@@ -250,10 +280,10 @@ async function discoverGeminiModels(apiKey, preferredModel) {
         .sort((a, b) => b.score - a.score)
         .map((x) => x.id);
       if (ranked.length > 0) {
-        return { ok: true, authMode, models: ranked.slice(0, 5) };
+        return { ok: true, authMode, models: ranked.slice(0, 4) };
       }
     } catch {
-      /* continue to fallback */
+      /* continue */
     }
   }
   return { ok: false, authMode: "x-goog-api-key", models: [] };
@@ -264,10 +294,7 @@ function buildGenerateRequest({ endpointKind, authMode, model, apiKey }) {
   if (endpointKind === "vertex_v1" || endpointKind === "vertex_v1beta1") {
     const ver = endpointKind === "vertex_v1" ? "v1" : "v1beta1";
     const url = `https://aiplatform.googleapis.com/${ver}/publishers/google/models/${encodedModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    return {
-      url,
-      headers: { "content-type": "application/json" },
-    };
+    return { url, headers: { "content-type": "application/json" } };
   }
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
   const headers =
@@ -275,6 +302,26 @@ function buildGenerateRequest({ endpointKind, authMode, model, apiKey }) {
       ? { "content-type": "application/json", Authorization: `Bearer ${apiKey}` }
       : { "content-type": "application/json", "x-goog-api-key": apiKey };
   return { url, headers };
+}
+
+function makeGeminiPayload({ promptText, mime, base64Data, model, capMode }) {
+  const low = String(model || "").toLowerCase();
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: "application/json",
+    maxOutputTokens: 16384,
+  };
+  if (capMode === "capped") {
+    if (low.startsWith("gemini-3")) {
+      generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
+    } else if (low.includes("2.5-") || low.includes("flash-latest")) {
+      generationConfig.thinkingConfig = { thinkingBudget: low.includes("lite") ? 0 : 1024 };
+    }
+  }
+  return JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: promptText }, { inlineData: { mimeType: mime, data: base64Data } }] }],
+    generationConfig,
+  });
 }
 
 async function readGoogleErrorSummary(res) {
@@ -354,6 +401,8 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
       return reply(400, { ok: false, error: "empty_file", message: "לא התקבל תוכן קובץ לפענוח" });
     }
 
+    const requestStartMs = Date.now();
+    const TOTAL_BUDGET_MS = 92000; // Stay safely under Render's 100s HTTP proxy timeout
     const preferredModel = cleanModelId(env.GEMINI_LED_MODEL || env.GEMINI_MODEL || "");
     const cacheKey = `${apiKey.slice(0, 12)}:${apiKey.length}:${preferredModel}`;
 
@@ -365,37 +414,33 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
     const discovery = await discoverGeminiModels(apiKey, preferredModel);
     if (discovery.ok) {
       for (const m of discovery.models) {
-        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: discovery.authMode, model: m });
+        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: discovery.authMode, model: m, useThinkingCap: true });
       }
     }
 
-    const candidateModels = [
-      preferredModel,
-      "gemini-3.6-flash",
-      "gemini-3.6-flash-preview",
-      "gemini-3.5-flash-lite",
-      "gemini-3-flash-preview",
+    const fastFallbackModels = [
       "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-3-flash-preview",
+      preferredModel,
       "gemini-flash-latest",
-      "gemini-2.0-flash-001",
     ].filter((m, i, arr) => Boolean(m) && arr.indexOf(m) === i);
 
     if (apiKey.startsWith("AQ.")) {
-      for (const m of candidateModels.slice(0, 6)) {
-        attempts.push({ cacheKey, endpointKind: "vertex_v1", authMode: "query_key", model: m });
+      for (const m of fastFallbackModels) {
+        attempts.push({ cacheKey, endpointKind: "vertex_v1beta1", authMode: "query_key", model: m, useThinkingCap: true });
       }
-      for (const m of candidateModels.slice(0, 4)) {
-        attempts.push({ cacheKey, endpointKind: "vertex_v1beta1", authMode: "query_key", model: m });
+      for (const m of fastFallbackModels) {
+        attempts.push({ cacheKey, endpointKind: "vertex_v1", authMode: "query_key", model: m, useThinkingCap: false });
       }
       if (!discovery.ok) {
-        for (const m of candidateModels.slice(0, 4)) {
-          attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m });
-          attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "bearer", model: m });
+        for (const m of fastFallbackModels) {
+          attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m, useThinkingCap: true });
         }
       }
     } else if (!discovery.ok) {
-      for (const m of candidateModels) {
-        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m });
+      for (const m of fastFallbackModels) {
+        attempts.push({ cacheKey, endpointKind: "generativelanguage", authMode: "x-goog-api-key", model: m, useThinkingCap: true });
       }
     }
 
@@ -411,95 +456,119 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
       ? `${LED_SYSTEM_PROMPT}\n\nהנחיה נוספת מהמשתמש עבור סקיצה זו: ${String(body.hint).slice(0, 400)}`
       : LED_SYSTEM_PROMPT;
 
-    const requestBodyStr = JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: promptText }, { inlineData: { mimeType: mime, data: base64Data } }] }],
-      generationConfig: { temperature: 0.1, responseMimeType: "application/json", maxOutputTokens: 4096 },
-    });
-
     const deadAuthEndpoints = new Set();
     const diagnostics = [];
     let lastError = "לא התקבלה תשובה תקינה ממנוע ה-AI";
 
-    for (const attempt of uniqueAttempts) {
+    for (let idx = 0; idx < uniqueAttempts.length; idx++) {
+      const attempt = uniqueAttempts[idx];
+      const elapsedMs = Date.now() - requestStartMs;
+      const remainingMs = TOTAL_BUDGET_MS - elapsedMs;
+      if (remainingMs < 6000) break;
+
       const epKey = `${attempt.endpointKind}|${attempt.authMode}`;
       if (deadAuthEndpoints.has(epKey)) continue;
 
-      try {
-        const reqSpec = buildGenerateRequest({
-          endpointKind: attempt.endpointKind,
-          authMode: attempt.authMode,
-          model: attempt.model,
-          apiKey,
-        });
-        const aiRes = await fetch(reqSpec.url, {
-          method: "POST",
-          signal: AbortSignal.timeout(45000),
-          headers: reqSpec.headers,
-          body: requestBodyStr,
-        });
+      const hasMoreFallbacks = idx < uniqueAttempts.length - 1;
+      const perAttemptTimeoutMs = hasMoreFallbacks
+        ? Math.min(30000, remainingMs - 6000)
+        : Math.min(55000, remainingMs - 1500);
 
-        if (aiRes.status === 429) {
-          await aiRes.body?.cancel().catch(() => {});
-          return reply(429, { ok: false, error: "decode_failed", message: "עומס רגעי במנוע ה-AI (429) — נסה שוב בעוד מספר שניות" });
-        }
+      const capModes = attempt.useThinkingCap ? ["capped", "none"] : ["none"];
 
-        if (!aiRes.ok) {
-          const detail = await readGoogleErrorSummary(aiRes);
-          if (diagnostics.length < 3) {
-            diagnostics.push(`${attempt.endpointKind}/${attempt.model} (${aiRes.status}): ${detail}`);
-          }
-          if (aiRes.status === 401 || aiRes.status === 403) {
-            deadAuthEndpoints.add(epKey);
-          }
-          if (ledCachedRoute && ledCachedRoute.model === attempt.model && ledCachedRoute.endpointKind === attempt.endpointKind) {
-            ledCachedRoute = null;
-          }
-          continue;
-        }
-
-        const payload = await aiRes.json();
-        const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
-          ? payload.candidates[0].content.parts.filter((p) => p?.thought !== true && typeof p?.text === "string")
-          : [];
-        const rawText = parts.map((p) => p.text).join("\n").trim();
-        if (!rawText) {
-          lastError = "מנוע ה-AI החזיר תשובה ריקה";
-          continue;
-        }
-        const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-        let parsed;
+      for (const capMode of capModes) {
         try {
-          parsed = JSON.parse(cleaned);
-        } catch {
-          const fIdx = cleaned.indexOf("{");
-          const lIdx = cleaned.lastIndexOf("}");
-          if (fIdx !== -1 && lIdx > fIdx) parsed = JSON.parse(cleaned.slice(fIdx, lIdx + 1));
-          else throw new Error("תשובת ה-AI אינה בפורמט JSON תקין");
-        }
-        const sanitized = sanitizeLedDecoded(parsed);
-        if (!sanitized) {
-          lastError = "לא זוהו גופי מסך תקינים בסקיצה — נסה צילום חד יותר או הזן מידות ידנית";
-          continue;
-        }
+          const reqSpec = buildGenerateRequest({
+            endpointKind: attempt.endpointKind,
+            authMode: attempt.authMode,
+            model: attempt.model,
+            apiKey,
+          });
+          const bodyStr = makeGeminiPayload({
+            promptText,
+            mime,
+            base64Data,
+            model: attempt.model,
+            capMode,
+          });
 
-        ledCachedRoute = attempt;
-        return reply(200, {
-          ok: true,
-          modelUsed: `${attempt.model} (${attempt.endpointKind})`,
-          decoded: sanitized,
-        });
-      } catch (err) {
-        if (err?.name === "AbortError" || err?.name === "TimeoutError") {
-          return reply(504, { ok: false, error: "decode_failed", message: "פענוח הסקיצה חרג מגבול הזמן (45 שניות) — נסה תמונה קלה יותר" });
+          const aiRes = await fetch(reqSpec.url, {
+            method: "POST",
+            signal: AbortSignal.timeout(Math.max(6000, perAttemptTimeoutMs)),
+            headers: reqSpec.headers,
+            body: bodyStr,
+          });
+
+          if (aiRes.status === 429) {
+            await aiRes.body?.cancel().catch(() => {});
+            return reply(429, { ok: false, error: "decode_failed", message: "עומס רגעי במנוע ה-AI (429) — נסה שוב בעוד מספר שניות" });
+          }
+
+          if (!aiRes.ok) {
+            const detail = await readGoogleErrorSummary(aiRes);
+            if (aiRes.status === 400 && capMode === "capped" && /thinking/i.test(detail)) {
+              continue;
+            }
+            if (diagnostics.length < 3) {
+              diagnostics.push(`${attempt.endpointKind}/${attempt.model} (${aiRes.status}): ${detail}`);
+            }
+            if (aiRes.status === 401 || aiRes.status === 403) {
+              deadAuthEndpoints.add(epKey);
+            }
+            if (ledCachedRoute && ledCachedRoute.model === attempt.model && ledCachedRoute.endpointKind === attempt.endpointKind) {
+              ledCachedRoute = null;
+            }
+            break;
+          }
+
+          const payload = await aiRes.json();
+          const parts = Array.isArray(payload?.candidates?.[0]?.content?.parts)
+            ? payload.candidates[0].content.parts.filter((p) => p?.thought !== true && typeof p?.text === "string")
+            : [];
+          const rawText = parts.map((p) => p.text).join("\n").trim();
+          if (!rawText) {
+            lastError = `תשובה ריקה ממודל ${attempt.model}`;
+            break;
+          }
+          const cleaned = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+          let parsed;
+          try {
+            parsed = JSON.parse(cleaned);
+          } catch {
+            const fIdx = cleaned.indexOf("{");
+            const lIdx = cleaned.lastIndexOf("}");
+            if (fIdx !== -1 && lIdx > fIdx) parsed = JSON.parse(cleaned.slice(fIdx, lIdx + 1));
+            else throw new Error("תשובת ה-AI אינה בפורמט JSON תקין");
+          }
+          const sanitized = sanitizeLedDecoded(parsed);
+          if (!sanitized) {
+            lastError = "לא זוהו גופי מסך תקינים בסקיצה — נסה צילום חד יותר או הזן מידות ידנית";
+            break;
+          }
+
+          ledCachedRoute = { ...attempt, useThinkingCap: capMode === "capped" };
+          console.log(`[led-robot] decoded in ${Date.now() - requestStartMs}ms via ${attempt.endpointKind}/${attempt.model}`);
+          return reply(200, {
+            ok: true,
+            modelUsed: `${attempt.model} (${attempt.endpointKind})`,
+            decoded: sanitized,
+          });
+        } catch (err) {
+          if (err?.name === "AbortError" || err?.name === "TimeoutError") {
+            diagnostics.push(`${attempt.endpointKind}/${attempt.model}: חרג מ-${Math.round(perAttemptTimeoutMs / 1000)} שניות`);
+            if (ledCachedRoute && ledCachedRoute.model === attempt.model) ledCachedRoute = null;
+            break;
+          }
+          lastError = err?.message || "שגיאה בפענוח תשובת ה-AI";
+          break;
         }
-        lastError = err?.message || "שגיאה בפענוח תשובת ה-AI";
       }
     }
 
     return reply(422, {
       ok: false,
       error: "decode_failed",
-      message: diagnostics.length > 0 ? `שגיאת ספק AI — ${diagnostics.join(" | ")}` : lastError,
+      message: diagnostics.length > 0 ? `לא התקבלה תשובה בזמן — ${diagnostics.join(" | ")}` : lastError,
     });
   }
 
