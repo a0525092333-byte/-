@@ -22,6 +22,7 @@ import {
   handleAccountingHubApi,
   syncAccountingRolePermissions,
 } from "./accounting-hub.mjs";
+import { handleLedRobotRoute } from "./led-robot.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
 
@@ -217,6 +218,11 @@ const server = http.createServer(async (req, res) => {
           const officeMailRes = await handleOfficeMailApi(reqCtx);
           if (officeMailRes) {
             result = officeMailRes;
+          } else if (url.pathname.startsWith("/api/led-robot/")) {
+            result = (await handleLedRobotRoute(reqCtx)) || {
+              status: 404,
+              body: { ok: false, error: "not_found", message: "נתיב רובוט הלדים לא נמצא" },
+            };
           } else if (url.pathname.startsWith("/api/direct-data/")) {
             result = directDataMod?.handleDirectDataApi
               ? await directDataMod.handleDirectDataApi(reqCtx)
