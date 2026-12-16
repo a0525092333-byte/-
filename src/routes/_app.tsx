@@ -121,4 +121,199 @@ function AppLayout() {
     placeholderData: keepPreviousData,
     queryFn: async () => {
       const token = await dataApiToken();
-      const res = await fetch
+      const res = await fetch("/api/account/password-status", {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return { mustChangePassword: false };
+      return (await res.json().catch(() => ({ mustChangePassword: false }))) as {
+        mustChangePassword?: boolean;
+      };
+    },
+  });
+
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [fullNameState, setFullNameState] = useState("");
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      navigate({ to: "/login", search: { invite: undefined } });
+    }
+  }, [authLoading, user, navigate]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (profile?.approval_status !== "approved" || profile?.is_active === false) return;
+    if (passwordStatusQ.data?.mustChangePassword !== true) return;
+    if (pathname === "/set-password") return;
+    navigate({ to: "/set-password", replace: true });
+  }, [user, profile, passwordStatusQ.data, pathname, navigate]);
+
+  async function logout() {
+    await signOut();
+    navigate({ to: "/login", search: { invite: undefined } });
+  }
+
+  async function createProfile() {
+    if (!user) return;
+    setCreating(true);
+    setCreateError(null);
+    const userMeta = user as { id: string; email?: string | null; name?: string | null };
+    const emailStr = String(userMeta.email ?? "").trim();
+    const fallbackName = String(userMeta.name ?? "").trim() || emailStr.split("@")[0] || "משתמש חדש";
+    const fullName = (fullNameState.trim() || fallbackName).trim();
+
+    const { error } = await db.from("profiles").insert({
+      id: user.id,
+      email: emailStr,
+      full_name: fullName,
+      role: "sales",
+      is_active: true,
+    });
+    if (error) {
+      setCreating(false);
+      setCreateError("לא הצלחנו ליצור את פרופיל המשתמש — נסה שוב.");
+      return;
+    }
+    await refetchProfile();
+    setCreating(false);
+    toast.success("הפרופיל נוצר ונשלח לאישור מנהל");
+  }
+
+  if (authLoading || (user && (profileLoading || permsLoading || adminLoading || superAdminLoading))) {
+    return <FullScreenLoader />;
+  }
+
+  if (!user) {
+    return <FullScreenLoader />;
+  }
+
+  if (profileError) {
+    return (
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-4">
+        <div className="w-full max-w-md space-y-3">
+          <ErrorState
+            message="לא הצלחנו לטעון את פרופיל המשתמש. בדוק את החיבור ונסה שוב."
+            onRetry={() => void refetchProfile()}
+          />
+          <div className="flex justify-center">
+            <Button type="button" variant="outline" size="sm" onClick={() => void logout()}>
+              <LogOut className="size-4" /> התנתקות
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-4">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-xs">
+          <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+            <UserPlus className="size-6" aria-hidden="true" />
+          </div>
+          <p className="text-xs font-semibold text-muted-foreground">{site.name}</p>
+          <h1 className="mt-1 text-lg font-bold text-foreground">השלמת יצירת פרופיל</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">הזן את שמך המלא כדי לשלוח בקשת גישה למנהל המערכת.</p>
+
+          <input
+            type="text"
+            value={fullNameState}
+            onChange={(e) => setFullNameState(e.target.value)}
+            placeholder="שם מלא"
+            className="mt-4 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+          />
+          {createError ? <p className="mt-2 text-xs font-medium text-red-600">{createError}</p> : null}
+
+          <div className="mt-4 flex flex-col gap-2">
+            <Button type="button" onClick={() => void createProfile()} disabled={creating}>
+              {creating ? "יוצר פרופיל…" : "שליחה לאישור מנהל"}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void logout()} disabled={creating}>
+              <LogOut className="size-4" /> התנתקות
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const disabled = profile.is_active === false;
+  const rejected = profile.approval_status === "rejected";
+  if (!isSuperAdmin && !isAdmin && (disabled || profile.approval_status !== "approved")) {
+    return (
+      <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-4">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-xs">
+          <div
+            className={`mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl ${
+              disabled || rejected ? "bg-red-50 text-red-600" : "bg-amber-50 text-amber-700"
+            }`}
+          >
+            <ShieldAlert className="size-6" aria-hidden="true" />
+          </div>
+          <p className="text-xs font-semibold text-muted-foreground">{site.name}</p>
+          <h1 className="mt-1 text-lg font-bold text-foreground">
+            {disabled ? "החשבון הושבת" : rejected ? "בקשת הגישה נדחתה" : "החשבון ממתין לאישור מנהל"}
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {disabled
+              ? "הגישה לחשבון זה הושבתה על ידי מנהל המערכת."
+              : rejected
+                ? "פנה למנהל המערכת לקבלת הרשאת גישה."
+                : "חשבונך נוצר בהצלחה וממתין לאישור מנהל לפני כניסה למערכת."}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetchProfile()}>
+              בדיקה מחדש
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => void logout()}>
+              <LogOut className="size-4" /> התנתקות
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (pathname === "/set-password") {
+    return <Outlet />;
+  }
+
+  // Dedicated Mobile-First Technician Interface for role === "crew" (or ?crew_ui=1 preview for admin)
+  const forceCrewPreview =
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("crew_ui") === "1";
+  const isCrewTechnician = (profile.role === "crew" && !isAdmin && !isSuperAdmin) || forceCrewPreview;
+
+  if (isCrewTechnician) {
+    return <TechnicianMobileApp initialTab="attendance" />;
+  }
+
+  const fullScope = isFullScope(profile, isAdmin || isSuperAdmin);
+  const blocked = fullScope
+    ? !canAccessPath(pathname, can)
+    : pathname === "/clients" ||
+      pathname.startsWith("/clients/") ||
+      pathname === "/finance" ||
+      pathname.startsWith("/finance/") ||
+      pathname === "/quotes" ||
+      pathname.startsWith("/quotes/") ||
+      pathname === "/backup" ||
+      pathname.startsWith("/backup/") ||
+      pathname === "/users" ||
+      pathname.startsWith("/users/");
+
+  return (
+    <AppShell profile={profile} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} can={can} onLogout={logout}>
+      {blocked ? (
+        <NoAccessScreen />
+      ) : (
+        <>
+          <GlobalSmartBackBar />
+          <Outlet />
+        </>
+      )}
+    </AppShell>
+  );
+}
+// END OF FILE - src/routes/_app.tsx
