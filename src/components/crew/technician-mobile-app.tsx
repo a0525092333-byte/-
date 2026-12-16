@@ -941,4 +941,949 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                         </span>
                       </div>
 
-                      <h3 className="mt-2 text-
+                      <h3 className="mt-2 text-base font-extrabold leading-snug text-slate-900">{ev.title}</h3>
+
+                      {ev.venue || ev.address ? (
+                        <p className="mt-1 flex items-start gap-1.5 text-sm font-medium text-slate-600">
+                          <MapPin className="mt-0.5 size-4 shrink-0 text-slate-400" />
+                          <span>{[ev.venue, ev.address].filter(Boolean).join(" · ")}</span>
+                        </p>
+                      ) : null}
+
+                      <div className="mt-3 grid grid-cols-4 gap-1.5 rounded-xl bg-slate-100/90 p-2 text-center">
+                        <div>
+                          <p className="text-[10px] font-semibold text-slate-500">מחסן</p>
+                          <p className="font-mono text-xs font-extrabold text-slate-900">{whTime}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold text-slate-500">מוכנות</p>
+                          <p className="font-mono text-xs font-extrabold text-slate-900">{rdTime}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold text-slate-500">תחילה</p>
+                          <p className="font-mono text-xs font-extrabold text-slate-900">{stTime}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold text-slate-500">סיום</p>
+                          <p className="font-mono text-xs font-extrabold text-slate-900">{enTime}</p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setReportEventId(ev.id)}
+                          className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 text-sm font-bold text-white"
+                        >
+                          <FileText className="size-4 text-amber-400" />
+                          <span>דוח אירוע מלא, מפרט ציוד וסקיצות</span>
+                        </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          {wazeUrl ? (
+                            <a
+                              href={wazeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 text-sm font-bold text-sky-900"
+                            >
+                              <Navigation className="size-4 text-sky-600" /> ניווט ב-Waze
+                            </a>
+                          ) : (
+                            <span className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-400">
+                              ללא כתובת
+                            </span>
+                          )}
+                          {ev.contact_phone ? (
+                            <a
+                              href={`tel:${ev.contact_phone}`}
+                              className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 text-sm font-bold text-emerald-900"
+                            >
+                              <Phone className="size-4 text-emerald-600" /> {ev.contact_name}
+                            </a>
+                          ) : (
+                            <span className="flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-400">
+                              ללא טלפון
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {!bootstrapQ.isLoading && !bootstrapQ.isError && tab === "venues" ? (
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">מאגר אולמות</h2>
+                <p className="text-xs text-slate-500">מידע טכני, דרכי פריקה, חשמל ואנשי קשר באולמות</p>
+              </div>
+              <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-[11px] font-extrabold text-amber-900">
+                בקרוב · בבנייה
+              </span>
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute start-3 top-3.5 size-4 text-slate-400" />
+              <input
+                type="search"
+                value={venueQuery}
+                onChange={(e) => setVenueQuery(e.target.value)}
+                placeholder="חיפוש אולם או מיקום…"
+                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 ps-9 pe-3 text-base outline-none focus:border-slate-400 focus:bg-white"
+              />
+            </div>
+
+            <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-950">
+              <p className="font-extrabold">מה יופיע כאן בהפעלת המודול?</p>
+              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] font-medium text-indigo-900">
+                <span className="flex items-center gap-1.5">
+                  <Truck className="size-3.5 shrink-0 text-indigo-600" /> גישת פריקה למשאית ושער ספקים
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Zap className="size-3.5 shrink-0 text-amber-600" /> מיקום שקעי תלת-פאזי 32A / 63A
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Building2 className="size-3.5 shrink-0 text-indigo-600" /> מידות במה, גובה תקרה ותלייה
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Phone className="size-3.5 shrink-0 text-emerald-600" /> טלפון מנהל טכני ואיש אחזקה
+                </span>
+              </div>
+            </div>
+
+            {knownVenuesPreview.length > 0 ? (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-500">אולמות מתוך השיבוצים שלך ({knownVenuesPreview.length})</p>
+                {knownVenuesPreview.map((v) => (
+                  <div key={v.name} className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-slate-900">{v.name}</p>
+                      <p className="truncate text-xs text-slate-500">{v.address || "מפרט טכני יתווסף בהמשך"}</p>
+                    </div>
+                    {v.waze ? (
+                      <a
+                        href={v.waze}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 text-xs font-bold text-sky-900"
+                      >
+                        <Navigation className="size-3.5 text-sky-600" /> Waze
+                      </a>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!bootstrapQ.isLoading && !bootstrapQ.isError && tab === "hours" ? (
+          <div className="space-y-4 pt-1">
+            <div className="rounded-2xl border border-slate-200 bg-slate-900 p-4 text-white">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setMonthKey((m) => shiftMonthISO(m, -1))}
+                  className="flex size-9 items-center justify-center rounded-lg bg-white/10 text-white"
+                  aria-label="חודש קודם"
+                >
+                  <ChevronRight className="size-4" />
+                </button>
+                <span className="text-base font-extrabold">{formatMonthLabelHe(monthKey)}</span>
+                <button
+                  type="button"
+                  onClick={() => setMonthKey((m) => shiftMonthISO(m, 1))}
+                  className="flex size-9 items-center justify-center rounded-lg bg-white/10 text-white"
+                  aria-label="חודש הבא"
+                >
+                  <ChevronLeft className="size-4" />
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl bg-white/10 px-3 py-2.5 text-center">
+                  <p className="text-xs text-slate-300">סה״כ שעות החודש</p>
+                  <p className="mt-0.5 font-mono text-2xl font-extrabold text-amber-400">{totalMonthHours}</p>
+                </div>
+                <div className="rounded-xl bg-white/10 px-3 py-2.5 text-center">
+                  <p className="text-xs text-slate-300">משמרות שדווחו</p>
+                  <p className="mt-0.5 font-mono text-2xl font-extrabold text-white">{monthEntries.length}</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setManualModalOpen(true)}
+                className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 text-sm font-bold text-white"
+              >
+                <Plus className="size-4 text-amber-400" /> משמרת ידנית
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpenseModalOpen(true)}
+                className="flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-800"
+              >
+                <Receipt className="size-4 text-amber-600" /> + קבלה / הוצאה
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-sm font-extrabold text-slate-900">המשמרות שלי ({monthEntries.length})</h3>
+              {!monthEntries.length ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 py-8 text-center text-sm text-slate-500">
+                  אין דיווחי שעות בחודש זה
+                </div>
+              ) : (
+                monthEntries.map((entry) => {
+                  const isApproved = entry.status === "approved" || Boolean(entry.approved_at);
+                  const isOpen = !entry.end_time;
+                  const hrs = calcEntryHours(entry);
+                  return (
+                    <div key={entry.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-extrabold text-slate-900">{formatShortDateHe(entry.work_date)}</span>
+                          {isApproved ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                              <CheckCircle2 className="size-3" /> אושר
+                            </span>
+                          ) : isOpen ? (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                              פעילה כעת
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                              ממתין לאישור
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 font-mono text-xs font-bold text-slate-700">
+                          {shortTime(entry.start_time)} – {isOpen ? "פעיל" : shortTime(entry.end_time)}
+                          {!isOpen ? ` · ${hrs} שעות` : ""}
+                        </p>
+                        {entry.event_title ? (
+                          <p className="mt-0.5 truncate text-xs text-slate-500">{entry.event_title}</p>
+                        ) : null}
+                        {entry.note ? <p className="mt-0.5 truncate text-xs text-slate-400">{entry.note}</p> : null}
+                      </div>
+
+                      {!isApproved ? (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(entry)}
+                          className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-red-100 bg-red-50 text-red-600 active:bg-red-100"
+                          aria-label="מחיקת דיווח משמרת"
+                          title="מחיקת משמרת"
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {(data?.expenses?.length ?? 0) > 0 ? (
+              <div className="space-y-2">
+                <h3 className="text-sm font-extrabold text-slate-900">קבלות והוצאות החודש ({data!.expenses.length})</h3>
+                {data!.expenses.map((ex) => (
+                  <div key={ex.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900">
+                        ₪{Number(ex.amount || 0).toFixed(0)} · {formatShortDateHe(ex.work_date)}
+                      </p>
+                      {ex.description ? <p className="truncate text-xs text-slate-500">{ex.description}</p> : null}
+                    </div>
+                    {ex.data_url ? (
+                      <a
+                        href={ex.data_url}
+                        download={ex.file_name || "receipt.jpg"}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                      >
+                        צפייה בקבלה
+                      </a>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {(data?.myDocuments?.length ?? 0) > 0 ? (
+              <div className="space-y-2">
+                <h3 className="text-sm font-extrabold text-slate-900">המסמכים שלי ({data!.myDocuments.length})</h3>
+                {data!.myDocuments.map((doc) => (
+                  <div key={doc.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold text-slate-900">{doc.file_name || doc.doc_type || "מסמך אישי"}</p>
+                      {doc.expiry_date ? (
+                        <p className="text-xs text-slate-500">תוקף: {String(doc.expiry_date).slice(0, 10)}</p>
+                      ) : null}
+                    </div>
+                    {doc.file_url ? (
+                      <a
+                        href={doc.file_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                      >
+                        פתיחה
+                      </a>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="border-t border-slate-200 pt-4 pb-2">
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(true)}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 text-sm font-extrabold text-red-700 active:bg-red-100"
+              >
+                <LogOut className="size-4" />
+                <span>התנתקות מהמערכת</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </main>
+
+      <nav
+        aria-label="ניווט תחתון לטכנאי"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xs print:hidden"
+      >
+        <div className="mx-auto grid max-w-md grid-cols-4">
+          {(
+            [
+              { id: "attendance", label: "נוכחות", Icon: Clock },
+              { id: "assignments", label: "השיבוצים שלי", Icon: CalendarDays },
+              { id: "venues", label: "מאגר אולמות", Icon: Building2 },
+              { id: "hours", label: "השעות שלי", Icon: FileText },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`flex h-16 flex-col items-center justify-center gap-1 text-xs font-extrabold transition ${
+                  active ? "text-slate-900" : "text-slate-400"
+                }`}
+              >
+                <Icon className={`size-5 ${active ? "text-amber-600 stroke-[2.5]" : "stroke-[1.8]"}`} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {clockOutSheetOpen && activeEntry ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 print:hidden">
+          <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">סיום משמרת</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              זמן משמרת שנצבר: <strong className="font-mono text-base text-slate-900">{formatHMS(elapsedSec)}</strong>
+            </p>
+
+            <input
+              type="text"
+              value={clockOutNote}
+              onChange={(e) => setClockOutNote(e.target.value)}
+              placeholder="הערה למשמרת (לא חובה)…"
+              className="mt-3 h-11 w-full rounded-xl border border-slate-200 px-3 text-base"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setClockOutSheetOpen(false);
+                setExpenseModalOpen(true);
+              }}
+              className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 text-sm font-bold text-amber-900"
+            >
+              <Camera className="size-4" /> שכחת לצרף קבלה / הוצאה למשמרת?
+            </button>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setClockOutSheetOpen(false)}
+                disabled={clockBusy}
+                className="h-12 rounded-xl border border-slate-200 text-base font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmClockOut()}
+                disabled={clockBusy}
+                className="h-12 rounded-xl bg-rose-600 text-base font-extrabold text-white"
+              >
+                {clockBusy ? "שומר…" : "אשר וסיים משמרת"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {expenseModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center print:hidden">
+          <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-900">דיווח הוצאה / צילום קבלה</h3>
+              <button type="button" onClick={() => setExpenseModalOpen(false)} className="rounded-lg p-1 text-slate-400">
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">סכום בש״ח</label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  value={expenseAmount}
+                  onChange={(e) => setExpenseAmount(e.target.value)}
+                  placeholder="לדוגמה: 65"
+                  className="h-12 w-full rounded-xl border border-slate-200 px-3 text-base font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">פירוט קצר</label>
+                <input
+                  type="text"
+                  value={expenseDesc}
+                  onChange={(e) => setExpenseDesc(e.target.value)}
+                  placeholder="חניה / דלק / ציוד מתכלה…"
+                  className="h-12 w-full rounded-xl border border-slate-200 px-3 text-base"
+                />
+              </div>
+
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/*,application/pdf"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  void handleReceiptFileChange(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+
+              <button
+                type="button"
+                onClick={() => receiptInputRef.current?.click()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 text-sm font-bold text-slate-700"
+              >
+                <Camera className="size-5 text-amber-600" />
+                <span>{expenseFile ? `נבחר: ${expenseFile.name}` : "צלם קבלה או בחר קובץ"}</span>
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setExpenseModalOpen(false)}
+                disabled={expenseBusy}
+                className="h-12 rounded-xl border border-slate-200 text-base font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitExpense()}
+                disabled={expenseBusy}
+                className="h-12 rounded-xl bg-slate-900 text-base font-extrabold text-white"
+              >
+                {expenseBusy ? "שומר…" : "שמור קבלה"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {manualModalOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center print:hidden">
+          <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-slate-900">הוספת משמרת ידנית</h3>
+              <button type="button" onClick={() => setManualModalOpen(false)} className="rounded-lg p-1 text-slate-400">
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">תאריך משמרת</label>
+                <input
+                  type="date"
+                  value={manualDate}
+                  onChange={(e) => setManualDate(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-200 px-3 text-base"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">שעת כניסה</label>
+                  <input
+                    type="time"
+                    value={manualStart}
+                    onChange={(e) => setManualStart(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-200 px-3 text-base"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">שעת יציאה</label>
+                  <input
+                    type="time"
+                    value={manualEnd}
+                    onChange={(e) => setManualEnd(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-200 px-3 text-base"
+                  />
+                </div>
+              </div>
+              {assignedEvents.length > 0 ? (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">שיוך לאירוע (אופציונלי)</label>
+                  <select
+                    value={manualEventId}
+                    onChange={(e) => setManualEventId(e.target.value)}
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm"
+                  >
+                    <option value="">ללא שיוך לאירוע</option>
+                    {assignedEvents.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {formatShortDateHe(ev.event_date)} · {ev.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">הערה</label>
+                <input
+                  type="text"
+                  value={manualNote}
+                  onChange={(e) => setManualNote(e.target.value)}
+                  placeholder="מחסן / הקמה / פירוק…"
+                  className="h-11 w-full rounded-xl border border-slate-200 px-3 text-base"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setManualModalOpen(false)}
+                disabled={manualBusy}
+                className="h-12 rounded-xl border border-slate-200 text-base font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitManualShift()}
+                disabled={manualBusy}
+                className="h-12 rounded-xl bg-slate-900 text-base font-extrabold text-white"
+              >
+                {manualBusy ? "שומר…" : "שמור משמרת"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleteTarget ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 print:hidden">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">
+              האם למחוק את המשמרת מתאריך {formatShortDateHe(deleteTarget.work_date)}?
+            </h3>
+            <p className="mt-1.5 text-sm text-slate-600">
+              יימחק רק דיווח השעות שלך ({shortTime(deleteTarget.start_time)}–{shortTime(deleteTarget.end_time)}). האירוע והשיבוץ ביומן אינם נפגעים.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteBusy}
+                className="h-11 rounded-xl border border-slate-200 text-sm font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeleteShift()}
+                disabled={deleteBusy}
+                className="h-11 rounded-xl bg-red-600 text-sm font-extrabold text-white"
+              >
+                {deleteBusy ? "מוחק…" : "מחק משמרת"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {logoutConfirmOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 print:hidden">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-slate-900">התנתקות מהמערכת</h3>
+            <p className="mt-1.5 text-sm text-slate-600">האם אתה בטוח שברצונך להתנתק מחשבונך במכשיר זה?</p>
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLogoutConfirmOpen(false)}
+                disabled={logoutBusy}
+                className="h-11 rounded-xl border border-slate-200 text-sm font-bold text-slate-700"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmLogout()}
+                disabled={logoutBusy}
+                className="h-11 rounded-xl bg-red-600 text-sm font-extrabold text-white"
+              >
+                {logoutBusy ? "מתנתק…" : "כן, התנתק"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {reportEventId ? (
+        <FullEventReportOverlay
+          report={reportQ.data ?? null}
+          loading={reportQ.isLoading}
+          errorMessage={reportQ.isError ? (reportQ.error as Error)?.message || "שגיאה בטעינת הדוח" : null}
+          attachments={attachmentsQ.data ?? []}
+          onRetry={() => void reportQ.refetch()}
+          onClose={() => setReportEventId(null)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function FullEventReportOverlay({
+  report,
+  loading,
+  errorMessage,
+  attachments,
+  onRetry,
+  onClose,
+}: {
+  report: EventReport | null;
+  loading: boolean;
+  errorMessage: string | null;
+  attachments: EventAttachmentRow[];
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const ev = report?.event;
+  const wazeUrl = buildWazeUrl(ev?.address || ev?.venue || "");
+
+  return (
+    <div dir="rtl" className="fixed inset-0 z-50 flex flex-col bg-white overflow-y-auto print:static print:overflow-visible">
+      <div className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-950 px-4 py-3 text-white print:hidden">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-sm font-bold text-white"
+        >
+          <ChevronRight className="size-4" /> חזרה
+        </button>
+        <span className="truncate text-sm font-extrabold">דוח אירוע לצוות ומחסן</span>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          disabled={!report}
+          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-sm font-extrabold text-slate-950 shadow-xs disabled:opacity-50"
+        >
+          <Printer className="size-4" /> הדפסה / PDF
+        </button>
+      </div>
+
+      <div className="mx-auto w-full max-w-3xl flex-1 p-4 pb-12 print:max-w-none print:p-6">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-20 text-slate-500 print:hidden">
+            <RefreshCw className="size-7 animate-spin text-slate-800" />
+            <p className="text-base font-semibold">טוען דוח אירוע מלא ומפרט ציוד…</p>
+          </div>
+        ) : errorMessage || !report || !ev ? (
+          <div className="my-8 rounded-2xl border border-red-200 bg-red-50 p-5 text-center print:hidden">
+            <p className="text-base font-extrabold text-red-800">{errorMessage || "דוח האירוע לא נמצא"}</p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-3 inline-flex h-10 items-center gap-2 rounded-xl bg-red-600 px-4 text-sm font-bold text-white"
+            >
+              <RefreshCw className="size-4" /> נסה שוב
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="hidden items-center justify-between border-b-2 border-slate-900 pb-3 print:flex">
+              <div>
+                <h1 className="text-2xl font-black text-slate-900">דוח אירוע ומפרט העמסה לצוות</h1>
+                <p className="text-sm font-semibold text-slate-600">נס מולטימדיה — N&amp;S Multimedia</p>
+              </div>
+              <NsBrandLogo className="h-12 w-auto" darkText />
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 print:rounded-lg print:bg-white">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-xl font-black text-slate-900">{ev.title}</h2>
+                  {ev.client_name ? <p className="text-sm font-semibold text-slate-600">לקוח: {ev.client_name}</p> : null}
+                </div>
+                <span className="rounded-xl bg-slate-900 px-3 py-1 text-xs font-extrabold text-amber-400 print:border print:border-slate-900 print:bg-white print:text-slate-900">
+                  {formatShortDateHe(ev.event_date)}
+                </span>
+              </div>
+
+              <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                <div>
+                  <span className="font-bold text-slate-500">מקום האירוע: </span>
+                  <span className="font-extrabold text-slate-900">{ev.venue || "—"}</span>
+                </div>
+                <div>
+                  <span className="font-bold text-slate-500">כתובת: </span>
+                  <span className="font-bold text-slate-800">{ev.address || "—"}</span>
+                </div>
+                {ev.contact_name || ev.contact_phone ? (
+                  <div>
+                    <span className="font-bold text-slate-500">איש קשר בשטח: </span>
+                    <span className="font-extrabold text-slate-900">
+                      {[ev.contact_name, ev.contact_phone].filter(Boolean).join(" · ")}
+                    </span>
+                  </div>
+                ) : null}
+                {ev.guest_count ? (
+                  <div>
+                    <span className="font-bold text-slate-500">כמות משתתפים: </span>
+                    <span className="font-bold text-slate-800">{ev.guest_count}</span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-2 print:hidden">
+                {wazeUrl ? (
+                  <a
+                    href={wazeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 text-xs font-extrabold text-sky-900"
+                  >
+                    <Navigation className="size-4 text-sky-600" /> ניווט ב-Waze
+                  </a>
+                ) : null}
+                {ev.contact_phone ? (
+                  <a
+                    href={`tel:${ev.contact_phone}`}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-extrabold text-emerald-900"
+                  >
+                    <Phone className="size-4 text-emerald-600" /> חיוג לאיש קשר
+                  </a>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 print:rounded-lg">
+              <h3 className="mb-2.5 text-sm font-black text-slate-900">לו״ז תפעולי ושעות התייצבות</h3>
+              {(report.days?.length ?? 0) > 0 ? (
+                <div className="space-y-2.5">
+                  {report.days.map((d, idx) => (
+                    <div key={idx} className="rounded-xl border border-slate-100 bg-slate-50 p-3 print:bg-white">
+                      <p className="mb-2 text-xs font-extrabold text-slate-700">{formatShortDateHe(d.day_date)}</p>
+                      <div className="grid grid-cols-4 gap-2 text-center">
+                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                          <p className="text-[10px] font-bold text-slate-500">מחסן</p>
+                          <p className="font-mono text-sm font-extrabold">{shortTime(d.warehouse_time ?? ev.warehouse_time)}</p>
+                        </div>
+                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                          <p className="text-[10px] font-bold text-slate-500">מוכנות</p>
+                          <p className="font-mono text-sm font-extrabold">{shortTime(d.ready_time ?? ev.ready_time)}</p>
+                        </div>
+                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                          <p className="text-[10px] font-bold text-slate-500">תחילה</p>
+                          <p className="font-mono text-sm font-extrabold">{shortTime(d.start_time ?? ev.start_time)}</p>
+                        </div>
+                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                          <p className="text-[10px] font-bold text-slate-500">סיום</p>
+                          <p className="font-mono text-sm font-extrabold">{shortTime(d.end_time ?? ev.end_time)}</p>
+                        </div>
+                      </div>
+                      {d.notes ? <p className="mt-2 text-xs font-medium text-slate-600">הערות יום: {d.notes}</p> : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="rounded-xl border border-slate-200 p-2">
+                    <p className="text-[11px] font-bold text-slate-500">מחסן</p>
+                    <p className="font-mono text-sm font-extrabold">{shortTime(ev.warehouse_time)}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-2">
+                    <p className="text-[11px] font-bold text-slate-500">מוכנות</p>
+                    <p className="font-mono text-sm font-extrabold">{shortTime(ev.ready_time)}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-2">
+                    <p className="text-[11px] font-bold text-slate-500">תחילה</p>
+                    <p className="font-mono text-sm font-extrabold">{shortTime(ev.start_time)}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-2">
+                    <p className="text-[11px] font-bold text-slate-500">סיום</p>
+                    <p className="font-mono text-sm font-extrabold">{shortTime(ev.end_time)}</p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {ev.field_notes || ev.notes ? (
+              <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-4 print:rounded-lg print:bg-white">
+                <h3 className="text-sm font-black text-amber-950">דגשים והערות לצוות שטח ומחסן</h3>
+                {ev.field_notes ? (
+                  <p className="mt-1.5 whitespace-pre-line text-sm font-semibold leading-relaxed text-slate-900">
+                    {ev.field_notes}
+                  </p>
+                ) : null}
+                {ev.notes ? (
+                  <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-slate-700">{ev.notes}</p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {(report.crew?.length ?? 0) > 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 print:rounded-lg">
+                <h3 className="mb-2.5 flex items-center gap-1.5 text-sm font-black text-slate-900">
+                  <Users className="size-4 text-slate-600" /> צוות משובץ לאירוע ({report.crew.length})
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {report.crew.map((c, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800"
+                    >
+                      <span>{c.name}</span>
+                      {c.role ? <span className="text-slate-500">· {c.role}</span> : null}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 print:rounded-lg">
+              <h3 className="mb-3 text-sm font-black text-slate-900">מפרט ציוד והעמסה (ללא מחירים)</h3>
+              {!(report.sections?.length ?? 0) ? (
+                <p className="py-4 text-center text-sm text-slate-500">טרם הוזנו פריטי ציוד בהצעה המשויכת לאירוע זה.</p>
+              ) : (
+                <div className="space-y-4">
+                  {report.sections.map((sec, sIdx) => (
+                    <div key={sIdx}>
+                      {sec.name ? (
+                        <h4 className="mb-2 border-b border-slate-200 pb-1 text-xs font-black uppercase text-slate-600">
+                          {sec.name}
+                        </h4>
+                      ) : null}
+                      <table className="w-full border-collapse text-sm">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-bold text-slate-500">
+                            <th className="w-8 px-2 py-1.5 text-center">✓</th>
+                            <th className="px-2 py-1.5 text-start">פריט ומפרט טכני</th>
+                            <th className="w-20 px-2 py-1.5 text-center">כמות</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {sec.items.map((item, iIdx) => (
+                            <tr key={iIdx} className="align-top">
+                              <td className="px-2 py-2 text-center font-mono text-base text-slate-400">☐</td>
+                              <td className="px-2 py-2">
+                                <p className="font-extrabold text-slate-900">
+                                  {item.name}
+                                  {item.is_optional ? (
+                                    <span className="ms-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                      אופציונלי
+                                    </span>
+                                  ) : null}
+                                </p>
+                                {item.description ? (
+                                  <p className="mt-0.5 whitespace-pre-line text-xs leading-relaxed text-slate-600">
+                                    {item.description}
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="px-2 py-2 text-center font-mono text-sm font-black text-slate-900">
+                                {item.quantity} {item.unit || "יח׳"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {attachments.length > 0 ? (
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 print:hidden">
+                <h3 className="mb-2.5 text-sm font-black text-indigo-950">סקיצות ומפרטים מצורפים ({attachments.length})</h3>
+                <div className="space-y-2">
+                  {attachments.map((att) => {
+                    const href = att.file_url || att.data_url || null;
+                    const label = att.title || att.file_name || "קובץ מצורף";
+                    return (
+                      <div key={att.id} className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-white p-3">
+                        <span className="truncate text-xs font-bold text-slate-800">{label}</span>
+                        {href ? (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={att.file_name || undefined}
+                            className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                          >
+                            פתיחה / הורדה
+                          </a>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="hidden border-t-2 border-slate-900 pt-4 text-xs font-bold text-slate-700 print:flex print:justify-between">
+              <span>אישור העמסה במחסן: ______________________</span>
+              <span>אישור החזרה ובדיקת שלמות ציוד: ______________________</span>
+            </div>
+
+            <div className="pt-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-amber-400 text-base font-extrabold text-slate-950 shadow-xs"
+              >
+                <Printer className="size-5" /> הדפסת דוח אירוע / שמירה כ-PDF
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
