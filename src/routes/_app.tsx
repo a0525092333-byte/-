@@ -62,11 +62,12 @@ function AppLayout() {
 
   useEffect(() => {
     return subscribeDataChanged((scopes) => {
-      const hasAll = scopes.includes("all");
-      const touchesClient = hasAll || scopes.includes("clients");
-      const touchesEvent = hasAll || scopes.includes("events");
-      const touchesQuote = hasAll || scopes.includes("quotes");
-      const touchesCrewOrAttendance = hasAll || scopes.includes("crew") || scopes.includes("attendance" as any);
+      const list = Array.isArray(scopes) ? scopes : [];
+      const hasAll = list.includes("all");
+      const touchesClient = hasAll || list.includes("clients");
+      const touchesEvent = hasAll || list.includes("events");
+      const touchesQuote = hasAll || list.includes("quotes");
+      const touchesCrewOrAttendance = hasAll || list.includes("crew") || list.includes("attendance" as any);
 
       if (touchesClient || touchesQuote) {
         void qc.invalidateQueries({ queryKey: ["clients"] });
@@ -82,10 +83,10 @@ function AppLayout() {
         void qc.invalidateQueries({ queryKey: ["quotes"] });
         void qc.invalidateQueries({ queryKey: ["quote"] });
       }
-      if (hasAll || scopes.includes("finance")) {
+      if (hasAll || list.includes("finance")) {
         void qc.invalidateQueries({ queryKey: ["finance_entries"] });
       }
-      if (hasAll || scopes.includes("equipment")) {
+      if (hasAll || list.includes("equipment")) {
         void qc.invalidateQueries({ queryKey: ["equipment_items"] });
         void qc.invalidateQueries({ queryKey: ["equipment_assignments"] });
       }
@@ -113,11 +114,13 @@ function AppLayout() {
   } = useSession();
   useAutoBackup();
   const navigate = useNavigate();
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const pathname = useRouterState({ select: (state) => state.location?.pathname ?? "/" });
+
+  const userId = user?.id ? String(user.id) : "";
 
   const passwordStatusQ = useQuery({
-    queryKey: ["password_status", user?.id],
-    enabled: !!user?.id,
+    queryKey: ["password_status", userId],
+    enabled: Boolean(userId),
     placeholderData: keepPreviousData,
     queryFn: async () => {
       const token = await dataApiToken();
@@ -142,12 +145,12 @@ function AppLayout() {
   }, [authLoading, user, navigate]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId || !profile) return;
     if (profile?.approval_status !== "approved" || profile?.is_active === false) return;
     if (passwordStatusQ.data?.mustChangePassword !== true) return;
     if (pathname === "/set-password") return;
     navigate({ to: "/set-password", replace: true });
-  }, [user, profile, passwordStatusQ.data, pathname, navigate]);
+  }, [userId, profile, passwordStatusQ.data, pathname, navigate]);
 
   async function logout() {
     await signOut();
@@ -155,16 +158,16 @@ function AppLayout() {
   }
 
   async function createProfile() {
-    if (!user) return;
+    if (!userId) return;
     setCreating(true);
     setCreateError(null);
-    const userMeta = user as { id: string; email?: string | null; name?: string | null };
-    const emailStr = String(userMeta.email ?? "").trim();
-    const fallbackName = String(userMeta.name ?? "").trim() || emailStr.split("@")[0] || "משתמש חדש";
+    const userMeta = user as { id?: string; email?: string | null; name?: string | null };
+    const emailStr = String(userMeta?.email ?? "").trim();
+    const fallbackName = String(userMeta?.name ?? "").trim() || emailStr.split("@")[0] || "משתמש חדש";
     const fullName = (fullNameState.trim() || fallbackName).trim();
 
     const { error } = await db.from("profiles").insert({
-      id: user.id,
+      id: userId,
       email: emailStr,
       full_name: fullName,
       role: "sales",
@@ -184,7 +187,7 @@ function AppLayout() {
     return <FullScreenLoader />;
   }
 
-  if (!user) {
+  if (!user || !userId) {
     return <FullScreenLoader />;
   }
 
@@ -280,7 +283,6 @@ function AppLayout() {
     return <Outlet />;
   }
 
-  // Dedicated Mobile-First Technician Interface for role === "crew" (or ?crew_ui=1 preview for admin)
   const forceCrewPreview =
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("crew_ui") === "1";
   const isCrewTechnician = (profile.role === "crew" && !isAdmin && !isSuperAdmin) || forceCrewPreview;
@@ -289,9 +291,10 @@ function AppLayout() {
     return <TechnicianMobileApp initialTab="attendance" />;
   }
 
-  const fullScope = isFullScope(profile, isAdmin || isSuperAdmin);
+  const fullScope = isFullScope(profile, Boolean(isAdmin || isSuperAdmin));
+  const safeCan = typeof can === "function" ? can : () => false;
   const blocked = fullScope
-    ? !canAccessPath(pathname, can)
+    ? !canAccessPath(pathname, safeCan)
     : pathname === "/clients" ||
       pathname.startsWith("/clients/") ||
       pathname === "/finance" ||
@@ -304,7 +307,7 @@ function AppLayout() {
       pathname.startsWith("/users/");
 
   return (
-    <AppShell profile={profile} isAdmin={isAdmin} isSuperAdmin={isSuperAdmin} can={can} onLogout={logout}>
+    <AppShell profile={profile} isAdmin={Boolean(isAdmin)} isSuperAdmin={Boolean(isSuperAdmin)} can={safeCan} onLogout={logout}>
       {blocked ? (
         <NoAccessScreen />
       ) : (
@@ -316,4 +319,3 @@ function AppLayout() {
     </AppShell>
   );
 }
-// END OF FILE - src/routes/_app.tsx
