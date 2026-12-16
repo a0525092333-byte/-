@@ -342,8 +342,8 @@ async function loadAssignedEventsForCrewUser(db, userId) {
     [crewIds],
   );
 
-  const dayCrewRows = await db.query(
-    `SELECT ed.event_id, ed.day_date, edc.role_text, edc.notes
+ const dayCrewRows = await db.query(
+    `SELECT ed.event_id, ed.day_date, edc.role_title, edc.notes
      FROM public.event_day_crew edc
      JOIN public.event_days ed ON ed.id = edc.event_day_id
      WHERE edc.crew_member_id::text = ANY($1::text[])`,
@@ -357,8 +357,8 @@ async function loadAssignedEventsForCrewUser(db, userId) {
     }
   }
   for (const dc of dayCrewRows || []) {
-    if (dc.event_id && dc.role_text && !roleByEvent.has(String(dc.event_id))) {
-      roleByEvent.set(String(dc.event_id), String(dc.role_text));
+    if (dc.event_id && dc.role_title && !roleByEvent.has(String(dc.event_id))) {
+      roleByEvent.set(String(dc.event_id), String(dc.role_title));
     }
   }
 
