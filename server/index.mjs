@@ -24,12 +24,15 @@ import {
 } from "./accounting-hub.mjs";
 
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
+const pwaShiftsMod = await import("./pwa-and-shifts.mjs")
+  .catch(() => import("../pwa-and-shifts.mjs"))
+  .catch(() => null);
 
 // --- Built-in Owner-Only LED Sketch Robot Handler (Fast Bounded-Thinking + Auto-Discovery) ---
 const LED_OWNER_EMAIL = "a0525092333@gmail.com";
 const LED_MAX_RAW_BYTES = 10 * 1024 * 1024;
 const LED_ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
-let ledCachedRoute = null; // { cacheKey, endpointKind, authMode, model, useThinkingCap }
+let ledCachedRoute = null;
 
 const LED_SYSTEM_PROMPT = `אתה מהנדס מסכי LED מומחה של חברת "נס מולטימדיה".
 פענח את תמונת הסקיצה או שרטוט ה-PDF של מסכי הלדים והחזר אך ורק אובייקט JSON תקני (ללא טקסט חופשי וללא Markdown).
@@ -160,7 +163,7 @@ function sanitizeLedDecoded(raw) {
   const clampInt = (v, max = 3000) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
   const clampDim = (v, max = 80) => {
     let n = Number(v) || 0;
-    if (n >= 50) n = n / 100; // Safety auto-convert if model left cm instead of m
+    if (n >= 50) n = n / 100;
     return Math.max(0.5, Math.min(max, Math.round(n * 2) / 2));
   };
 
@@ -217,7 +220,6 @@ function cleanModelId(m) {
 function scoreDiscoveredModel(id, preferred) {
   const low = id.toLowerCase();
   if (!low.startsWith("gemini-")) return -1;
-  // Strictly exclude image-generation, audio, TTS, robotics, computer-use, and deep-research models!
   for (const skip of [
     "embedding",
     "imagen",
@@ -240,7 +242,6 @@ function scoreDiscoveredModel(id, preferred) {
   ]) {
     if (low.includes(skip)) return -1;
   }
-  // Prefer proven fast GA / Flash models first so complex sketches decode in ~6-10 seconds
   if (low === "gemini-2.5-flash") return 9800;
   if (preferred && low === preferred.toLowerCase()) return 9600;
   if (low === "gemini-3-flash-preview" || low === "gemini-3.0-flash") return 9400;
@@ -402,7 +403,7 @@ async function builtinHandleLedRobotRoute({ method, path: routePath, headers, ra
     }
 
     const requestStartMs = Date.now();
-    const TOTAL_BUDGET_MS = 92000; // Stay safely under Render's 100s HTTP proxy timeout
+    const TOTAL_BUDGET_MS = 92000;
     const preferredModel = cleanModelId(env.GEMINI_LED_MODEL || env.GEMINI_MODEL || "");
     const cacheKey = `${apiKey.slice(0, 12)}:${apiKey.length}:${preferredModel}`;
 
@@ -638,6 +639,9 @@ void syncAccountingRolePermissions(db);
 void ensureQuoteConfidentialTables(db).catch((err) =>
   console.error("[quote-confidential] table init warning:", err?.message || err),
 );
+if (pwaShiftsMod?.ensureCrewExpensesTable) {
+  void pwaShiftsMod.ensureCrewExpensesTable(db);
+}
 
 const sseClients = new Set();
 let liveSyncSeq = 1;
@@ -680,6 +684,7 @@ const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -693,6 +698,10 @@ const server = http.createServer(async (req, res) => {
   const proto = req.headers["x-forwarded-proto"] || "http";
   const host = req.headers.host || "localhost:3000";
   const url = new URL(req.url || "/", `${proto}://${host}`);
+
+  if (req.method === "GET" && pwaShiftsMod?.handlePwaStaticAsset?.(url.pathname, res)) {
+    return;
+  }
 
   if (req.method === "GET" && url.pathname === "/api/live-sync/stream") {
     res.writeHead(200, {
@@ -772,6 +781,14 @@ const server = http.createServer(async (req, res) => {
               status: 404,
               body: { ok: false, error: "not_found", message: "נתיב רובוט הלדים לא נמצא" },
             };
+          } else if (
+            pwaShiftsMod?.handlePwaAndShiftsApi &&
+            (url.pathname.startsWith("/api/crew-mobile/") ||
+              url.pathname.startsWith("/api/shifts/") ||
+              url.pathname.startsWith("/api/time-entries/"))
+          ) {
+            const pwaRes = await pwaShiftsMod.handlePwaAndShiftsApi(reqCtx);
+            result = pwaRes || (await handler(reqCtx));
           } else if (url.pathname.startsWith("/api/direct-data/")) {
             result = directDataMod?.handleDirectDataApi
               ? await directDataMod.handleDirectDataApi(reqCtx)
@@ -826,6 +843,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && (result.status || 200) < 400 && /^\/api\/quotes\/[^/]+\/confidential$/.test(url.pathname)) {
       broadcastLiveSync(["quotes", "events", "finance"], "server-confidential");
+    }
+    if (
+      (result.status || 200) < 400 &&
+      ((req.method === "DELETE" && /^\/api\/(?:shifts|time-entries)\/[^/]+$/.test(url.pathname)) ||
+        (req.method === "POST" &&
+          (url.pathname.startsWith("/api/crew-mobile/") ||
+            /^\/api\/(?:shifts|time-entries)\/[^/]+\/delete$/.test(url.pathname))))
+    ) {
+      broadcastLiveSync(["attendance", "crew"], "server-shifts");
     }
 
     const outHeaders = { ...(result.headers || {}) };
