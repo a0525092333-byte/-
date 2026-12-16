@@ -335,20 +335,53 @@ async function loadAssignedEventsForCrewUser(db, userId) {
     return { crewMember: null, events: [], documents: [] };
   }
 
-  const shiftRows = await db.query(
-    `SELECT event_id, role_title, starts_at, ends_at, notes
-     FROM public.shifts
-     WHERE crew_member_id::text = ANY($1::text[])`,
-    [crewIds],
-  );
-
- const dayCrewRows = await db.query(
-    `SELECT ed.event_id, ed.day_date, edc.role_title, edc.notes
-     FROM public.event_day_crew edc
-     JOIN public.event_days ed ON ed.id = edc.event_day_id
-     WHERE edc.crew_member_id::text = ANY($1::text[])`,
-    [crewIds],
-  );
+  const [shiftRows, dayCrewRows, dispatchCrewRows, docRows] = await Promise.all([
+    db
+      .query(
+        `SELECT event_id, role_title, starts_at, ends_at, notes
+         FROM public.shifts
+         WHERE crew_member_id::text = ANY($1::text[])`,
+        [crewIds],
+      )
+      .catch(() => []),
+    db
+      .query(
+        `SELECT ed.event_id, ed.day_date, edc.role_title, edc.notes
+         FROM public.event_day_crew edc
+         JOIN public.event_days ed ON ed.id = edc.event_day_id
+         WHERE edc.crew_member_id::text = ANY($1::text[])`,
+        [crewIds],
+      )
+      .catch(() => []),
+    db
+      .query(
+        `SELECT
+           dt.event_id,
+           dt.task_date::text AS task_date,
+           dt.warehouse_time::text AS warehouse_time,
+           dt.start_time::text AS start_time,
+           dt.end_time::text AS end_time,
+           dt.task_type,
+           dt.ops_notes,
+           dtc.task_roles,
+           dtc.personal_note
+         FROM public.dispatch_task_crew dtc
+         JOIN public.dispatch_tasks dt ON dt.id = dtc.task_id
+         WHERE dtc.crew_member_id::text = ANY($1::text[])
+           AND dt.event_id IS NOT NULL`,
+        [crewIds],
+      )
+      .catch(() => []),
+    db
+      .query(
+        `SELECT id, crew_member_id, doc_type, file_url, file_name, mime, expiry_date, uploaded_at
+         FROM public.crew_documents
+         WHERE crew_member_id::text = ANY($1::text[])
+         ORDER BY uploaded_at DESC`,
+        [crewIds],
+      )
+      .catch(() => []),
+  ]);
 
   const roleByEvent = new Map();
   for (const s of shiftRows || []) {
@@ -361,23 +394,25 @@ async function loadAssignedEventsForCrewUser(db, userId) {
       roleByEvent.set(String(dc.event_id), String(dc.role_title));
     }
   }
+  for (const dtc of dispatchCrewRows || []) {
+    if (!dtc.event_id || roleByEvent.has(String(dtc.event_id))) continue;
+    const rawRoles = Array.isArray(dtc.task_roles)
+      ? dtc.task_roles
+      : typeof dtc.task_roles === "string"
+        ? dtc.task_roles.replace(/^\{|\}$/g, "").split(",").map((x) => x.replace(/^"|"$/g, "").trim()).filter(Boolean)
+        : [];
+    if (rawRoles.length) {
+      roleByEvent.set(String(dtc.event_id), rawRoles.join(", "));
+    }
+  }
 
   const eventIds = Array.from(
     new Set([
       ...(shiftRows || []).map((r) => String(r.event_id || "")).filter(Boolean),
       ...(dayCrewRows || []).map((r) => String(r.event_id || "")).filter(Boolean),
+      ...(dispatchCrewRows || []).map((r) => String(r.event_id || "")).filter(Boolean),
     ]),
   );
-
-  const docRows = await db
-    .query(
-      `SELECT id, crew_member_id, doc_type, file_url, file_name, mime, expiry_date, uploaded_at
-       FROM public.crew_documents
-       WHERE crew_member_id::text = ANY($1::text[])
-       ORDER BY uploaded_at DESC`,
-      [crewIds],
-    )
-    .catch(() => []);
 
   if (!eventIds.length) {
     return { crewMember: crewRows[0], events: [], documents: docRows || [] };
@@ -458,11 +493,18 @@ async function loadAssignedEventsForCrewUser(db, userId) {
     daysByEvent.get(k).push(d);
   }
 
+  const taskByEvent = new Map();
+  for (const dtc of dispatchCrewRows || []) {
+    const k = String(dtc.event_id || "");
+    if (k && !taskByEvent.has(k)) taskByEvent.set(k, dtc);
+  }
+
   const compRows = await db.query(`SELECT phone, company_name FROM public.company_settings LIMIT 1`).catch(() => []);
   const companyPhone = compRows?.[0]?.phone || null;
 
   const events = (evRows || []).map((ev) => {
     const evId = String(ev.id);
+    const taskInfo = taskByEvent.get(evId) || null;
     const cleanEventAddr = String(ev.address || "").trim();
     const cleanQuoteAddr = String(ev.quote_event_address || "").trim();
     const cleanVenue = String(ev.venue || "").trim();
@@ -494,13 +536,13 @@ async function loadAssignedEventsForCrewUser(db, userId) {
       quote_id: ev.quote_id ? String(ev.quote_id) : null,
       title: String(ev.title || "אירוע"),
       event_type: String(ev.event_type || ""),
-      event_date: ev.event_date ? String(ev.event_date).slice(0, 10) : "",
+      event_date: ev.event_date ? String(ev.event_date).slice(0, 10) : taskInfo?.task_date?.slice(0, 10) || "",
       start_date: ev.start_date ? String(ev.start_date).slice(0, 10) : null,
       end_date: ev.end_date ? String(ev.end_date).slice(0, 10) : null,
-      warehouse_time: ev.warehouse_time || null,
+      warehouse_time: ev.warehouse_time || taskInfo?.warehouse_time || null,
       ready_time: ev.ready_time || null,
-      start_time: ev.start_time || null,
-      end_time: ev.end_time || null,
+      start_time: ev.start_time || taskInfo?.start_time || null,
+      end_time: ev.end_time || taskInfo?.end_time || null,
       venue: cleanVenue || null,
       address: cleanEventAddr || cleanQuoteAddr || null,
       waze_query: wazeQuery || null,
@@ -519,7 +561,6 @@ async function loadAssignedEventsForCrewUser(db, userId) {
     documents: docRows || [],
   };
 }
-
 export async function handlePwaAndShiftsApi({ method, path, url, headers, json, env, db }) {
   const reply = (status, body) => ({
     status,
