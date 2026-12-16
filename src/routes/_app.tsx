@@ -9,6 +9,7 @@ import { signOut } from "@/integrations/neon/auth";
 import { dataApiToken, db } from "@/integrations/neon/client";
 import { subscribeDataChanged } from "@/lib/data-events";
 import { AppShell } from "@/components/app-shell";
+import { TechnicianMobileApp } from "@/components/crew/technician-mobile-app";
 import { ErrorState } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { site } from "@/content/site";
@@ -65,6 +66,7 @@ function AppLayout() {
       const touchesClient = hasAll || scopes.includes("clients");
       const touchesEvent = hasAll || scopes.includes("events");
       const touchesQuote = hasAll || scopes.includes("quotes");
+      const touchesCrewOrAttendance = hasAll || scopes.includes("crew") || scopes.includes("attendance" as any);
 
       if (touchesClient || touchesQuote) {
         void qc.invalidateQueries({ queryKey: ["clients"] });
@@ -74,6 +76,7 @@ function AppLayout() {
         void qc.invalidateQueries({ queryKey: ["events"] });
         void qc.invalidateQueries({ queryKey: ["event_days"] });
         void qc.invalidateQueries({ queryKey: ["event_report"] });
+        void qc.invalidateQueries({ queryKey: ["crew_event_report"] });
       }
       if (touchesQuote || touchesClient || touchesEvent) {
         void qc.invalidateQueries({ queryKey: ["quotes"] });
@@ -86,9 +89,10 @@ function AppLayout() {
         void qc.invalidateQueries({ queryKey: ["equipment_items"] });
         void qc.invalidateQueries({ queryKey: ["equipment_assignments"] });
       }
-      if (hasAll || scopes.includes("crew")) {
+      if (touchesCrewOrAttendance || touchesEvent || touchesQuote) {
         void qc.invalidateQueries({ queryKey: ["crew_members"] });
         void qc.invalidateQueries({ queryKey: ["shifts"] });
+        void qc.invalidateQueries({ queryKey: ["crew_mobile_bootstrap"] });
       }
     });
   }, [qc]);
@@ -278,6 +282,10 @@ function AppLayout() {
         </div>
       </div>
     );
+  }
+
+  if (!isAdmin && !isSuperAdmin && profile.role === "crew" && pathname !== "/set-password") {
+    return <TechnicianMobileApp profile={profile} initialPathname={pathname} onLogout={logout} />;
   }
 
   const fullScope = isFullScope(profile, isAdmin || isSuperAdmin);
