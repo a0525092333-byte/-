@@ -139,8 +139,8 @@ function useVisibleNav(
     }
 
     return unifiedBase.filter((item) => {
-      if (item.to === "/finance") return isAccountingManager;
       if (item.module === "dashboard" || item.module === "settings") return true;
+      if (item.to === "/finance") return isAccountingManager || can("finance", "view");
       if (item.module === "users") return can("users", "view");
       return can(item.module as Module, "view");
     });
