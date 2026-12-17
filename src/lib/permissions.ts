@@ -18,6 +18,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   admin: "מנהל",
   sales: "איש מכירות",
   accounting: "הנהלת חשבונות",
+  department_manager: "מנהל מחלקה",
   crew: "צוות בשטח",
   warehouse: "מחסנאי",
 };
@@ -26,6 +27,7 @@ export const ROLE_OPTIONS: { value: Role; label: string }[] = [
   { value: "admin", label: "מנהל" },
   { value: "sales", label: "איש מכירות" },
   { value: "accounting", label: "הנהלת חשבונות" },
+  { value: "department_manager", label: "מנהל מחלקה" },
   { value: "crew", label: "צוות בשטח" },
   { value: "warehouse", label: "מחסנאי" },
 ];
@@ -71,6 +73,19 @@ export const ROLE_PRESETS: Record<Role, Preset> = {
     office: { view: false, edit: false },
     backup: { view: false, edit: false },
     search: { view: false, edit: false },
+  },
+  department_manager: {
+    calendar: { view: true, edit: true },
+    clients: { view: true, edit: true },
+    finance: { view: false, edit: false },
+    crew: { view: true, edit: true },
+    equipment: { view: true, edit: true },
+    users: { view: false, edit: false },
+    attendance: { view: true, edit: false },
+    quotes: { view: true, edit: true },
+    office: { view: true, edit: true },
+    backup: { view: false, edit: false },
+    search: { view: true, edit: false },
   },
   crew: {
     calendar: { view: true, edit: false },
