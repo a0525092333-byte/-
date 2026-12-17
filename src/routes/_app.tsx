@@ -17,6 +17,7 @@ import { isFullScope } from "@/lib/scope";
 import { canAccessPath } from "@/lib/permissions";
 import { NoAccessScreen } from "@/components/require-full-scope";
 import { useNavigationMemory, useStepBack } from "@/lib/nav-memory";
+import { BrandLoader } from "@/components/brand-loader";
 
 export const Route = createFileRoute("/_app")({ component: AppLayout });
 
