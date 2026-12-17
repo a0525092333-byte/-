@@ -36,7 +36,6 @@ const LABELS = {
     entered: "כניסה",
     left: "יציאה",
     notEnded: "טרם הסתיים",
-    rate: "תעריף",
     commute: "הוצאות נסיעה",
     bonus: "בונוס",
     notes: "הערות",
@@ -46,8 +45,6 @@ const LABELS = {
     reset: "Reset",
     selectStartTime: "בחירת שעת כניסה",
     selectEndTime: "בחירת שעת יציאה",
-    hourCol: "שעה",
-    minuteCol: "דקות",
   },
   en: {
     title: "Edit Entry",
@@ -59,7 +56,6 @@ const LABELS = {
     entered: "Entered",
     left: "Left",
     notEnded: "Active",
-    rate: "Rate",
     commute: "Commute Expense",
     bonus: "Bonus",
     notes: "Notes",
@@ -69,8 +65,6 @@ const LABELS = {
     reset: "Reset",
     selectStartTime: "Select Start Time",
     selectEndTime: "Select End Time",
-    hourCol: "Hour",
-    minuteCol: "Minute",
   },
 } as const;
 
@@ -285,7 +279,6 @@ export function ShiftEditModal({
   const [startTime, setStartTime] = useState(initialStart);
   const [endTime, setEndTime] = useState(initialEnd);
   const [breakMinutes, setBreakMinutes] = useState(Number(entry?.break_minutes) || 0);
-  const [ratePercent, setRatePercent] = useState<number>(100);
   const [commuteExpense, setCommuteExpense] = useState<number>(Number(entry?.travel_amount) || 0);
   const [bonusAmount, setBonusAmount] = useState<number>(0);
   const [notes, setNotes] = useState(String(entry?.note || ""));
@@ -323,9 +316,9 @@ export function ShiftEditModal({
 
   const earningsValue = useMemo(() => {
     const hours = workedMinutes / 60;
-    const basePay = hours * (Number(hourlyRate) || 0) * (ratePercent / 100);
+    const basePay = hours * (Number(hourlyRate) || 0);
     return basePay + (Number(commuteExpense) || 0) + (Number(bonusAmount) || 0);
-  }, [workedMinutes, hourlyRate, ratePercent, commuteExpense, bonusAmount]);
+  }, [workedMinutes, hourlyRate, commuteExpense, bonusAmount]);
 
   async function handleSaveClick() {
     if (saving) return;
@@ -338,7 +331,7 @@ export function ShiftEditModal({
         start_time: startTime,
         end_time: endTime || null,
         break_minutes: breakMinutes,
-        rate_percent: ratePercent,
+        rate_percent: 100,
         commute_expense: Number(commuteExpense) || 0,
         bonus_amount: Number(bonusAmount) || 0,
         note: notes,
@@ -350,27 +343,27 @@ export function ShiftEditModal({
 
   return (
     <div dir={dir} className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[#F2F4F8] pb-28 text-[#111827]">
-      <div className="sticky top-0 z-10 flex items-center justify-between bg-[#F2F4F8]/95 px-4 py-3 backdrop-blur">
+      <div className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-[#F2F4F8]/95 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur">
         <button
           type="button"
           onClick={onClose}
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-lg font-bold shadow-sm"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-lg font-bold text-slate-900 shadow-sm active:scale-95"
           aria-label="Back"
         >
           {normalizedLang === "en" ? "‹" : "›"}
         </button>
-        <h2 className="text-lg font-bold">{t.title}</h2>
+        <h2 className="text-lg font-extrabold text-slate-900">{t.title}</h2>
         <button
           type="button"
           onClick={handleSaveClick}
           disabled={saving}
-          className="rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-sm disabled:opacity-50"
+          className="rounded-full bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-sm active:scale-95 disabled:opacity-50"
         >
           {saving ? "..." : t.save}
         </button>
       </div>
 
-      <div className="mx-auto w-full max-w-xl space-y-5 px-4">
+      <div className="mx-auto w-full max-w-xl space-y-5 px-4 pt-4">
         <div className="grid grid-cols-3 divide-x divide-x-reverse divide-gray-100 rounded-3xl bg-white px-2 py-4 text-center shadow-sm">
           <div>
             <div className="text-base font-extrabold text-[#16A34A]">₪{earningsValue.toFixed(2)}</div>
@@ -453,27 +446,6 @@ export function ShiftEditModal({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-
-        <div>
-          <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.rate}</div>
-          <div className="grid grid-cols-4 gap-1 rounded-2xl bg-gray-200/80 p-1">
-            {[100, 125, 150, 200].map((pct) => {
-              const active = ratePercent === pct;
-              return (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => setRatePercent(pct)}
-                  className={`rounded-xl py-2 text-sm font-semibold transition ${
-                    active ? "bg-white text-[#111827] shadow-sm" : "text-gray-600"
-                  }`}
-                >
-                  {pct}%
-                </button>
-              );
-            })}
           </div>
         </div>
 
