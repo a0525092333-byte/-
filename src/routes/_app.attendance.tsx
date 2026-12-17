@@ -11,6 +11,7 @@ import { useCrewMembers, useEvents, useProfiles, useTimeEntries, useTimeEntryAdd
 import { db } from "@/integrations/neon/client";
 import { ClockCard } from "@/components/attendance/clock-card";
 import { EntryDialog } from "@/components/attendance/entry-dialog";
+import { ShiftEditModal } from "@/components/attendance/ShiftEditModal";
 import { AttendanceTable } from "@/components/attendance/attendance-table";
 import { ManualFlags } from "@/components/attendance/manual-flags";
 import { EmptyState, ErrorState, PageSkeleton, SectionCard, StatCard, StatusPill } from "@/components/shared";
@@ -54,6 +55,19 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   { key: "other", label: "הוצאה אחרת בשטח", addType: "other", prefix: "הוצאה בשטח" },
 ];
 
+type ShiftModalPayload = {
+  entry_id: string;
+  work_date: string;
+  end_date?: string;
+  start_time: string;
+  end_time: string | null;
+  break_minutes: number;
+  rate_percent: number;
+  commute_expense: number;
+  bonus_amount: number;
+  note: string;
+};
+
 function AttendancePage() {
   const { user, profile, can, isAdmin } = useSession();
   const canManage = can("attendance", "edit");
@@ -78,6 +92,7 @@ function AttendancePage() {
   const [busy, setBusy] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<TimeEntry | null>(null);
+  const [shiftEditEntry, setShiftEditEntry] = useState<TimeEntry | null>(null);
   const [month, setMonth] = useState(() => monthKeyOf(new Date()));
 
   // חלונית סיום משמרת (הוצאות נוספות + קבלה + רכב אישי אם אושר בשיבוץ)
@@ -331,7 +346,6 @@ function AttendancePage() {
 
     setBusy(true);
 
-    // שמירה עם תמיכה בשדה travel_route אם קיים בטבלה ונפילה בטוחה אם לא
     let updateRes = await db
       .from("time_entries")
       .update(cleanKm > 0 ? { ...basePatch, travel_route: cleanRoute || null } : basePatch)
@@ -391,6 +405,87 @@ function AttendancePage() {
     additionsQ.refetch();
   }
 
+  async function handleSaveShiftModal(payload: ShiftModalPayload) {
+    if (!shiftEditEntry) return;
+    if (shiftEditEntry.status === "approved" && !canEditOthers) {
+      toast.error("יום מאושר אינו ניתן לעריכה. פנה למנהל.");
+      return;
+    }
+
+    setBusy(true);
+    const tags: string[] = [];
+    if (payload.rate_percent && payload.rate_percent !== 100) {
+      tags.push(`[תעריף ${payload.rate_percent}%]`);
+    }
+    if (Number(payload.commute_expense) > 0) {
+      tags.push(`[נסיעות ₪${Number(payload.commute_expense).toFixed(2)}]`);
+    }
+    if (Number(payload.bonus_amount) > 0) {
+      tags.push(`[בונוס ₪${Number(payload.bonus_amount).toFixed(2)}]`);
+    }
+    const cleanNoteBase = cleanEntryNote(payload.note || "").trim();
+    const combinedNote = [cleanNoteBase, ...tags].filter(Boolean).join(" · ") || null;
+    const finalNote = payload.end_date
+      ? encodeEntryEndDateInNote(combinedNote || "", payload.work_date, payload.end_date)
+      : combinedNote;
+
+    const { error } = await db
+      .from("time_entries")
+      .update({
+        work_date: payload.work_date,
+        start_time: payload.start_time || null,
+        end_time: payload.end_time || null,
+        break_minutes: Math.max(0, Math.round(Number(payload.break_minutes) || 0)),
+        travel_amount: Math.max(0, Number(payload.commute_expense) || 0),
+        note: finalNote,
+      })
+      .eq("id", shiftEditEntry.id);
+
+    if (error) {
+      setBusy(false);
+      toast.error("לא הצלחנו לשמור את השינויים. בדוק הרשאות ונסה שוב.");
+      return;
+    }
+
+    if (Number(payload.bonus_amount) > 0) {
+      await db.from("time_entry_additions").insert({
+        id: crypto.randomUUID(),
+        entry_id: shiftEditEntry.id,
+        add_type: "bonus",
+        hours: 0,
+        rate: Number(payload.rate_percent || 100) / 100,
+        amount: Number(payload.bonus_amount),
+        note: "בונוס משמרת",
+      });
+    }
+
+    setBusy(false);
+    setShiftEditEntry(null);
+    toast.success("הדיווח עודכן");
+    entriesQ.refetch();
+    additionsQ.refetch();
+  }
+
+  async function handleDeleteShiftModal(entryId: string) {
+    if (!entryId) return;
+    if (shiftEditEntry?.status === "approved" && !canEditOthers) {
+      toast.error("לא ניתן למחוק משמרת שכבר אושרה");
+      return;
+    }
+    setBusy(true);
+    await db.from("time_entry_additions").delete().eq("entry_id", entryId);
+    const { error } = await db.from("time_entries").delete().eq("id", entryId);
+    setBusy(false);
+    if (error) {
+      toast.error("לא הצלחנו למחוק את המשמרת");
+      return;
+    }
+    setShiftEditEntry(null);
+    toast.success("המשמרת נמחקה");
+    entriesQ.refetch();
+    additionsQ.refetch();
+  }
+
   async function setApproval(entry: TimeEntry, approved: boolean) {
     if (!can("attendance", "edit")) {
       toast.error("אין לך הרשאה לאשר דיווחי שעות");
@@ -420,6 +515,10 @@ function AttendancePage() {
   }
 
   function openEdit(entry: TimeEntry) {
+    if (entry.status !== "approved" || canEditOthers) {
+      setShiftEditEntry(entry);
+      return;
+    }
     setEditing(entry);
     setDialogOpen(true);
   }
@@ -442,10 +541,10 @@ function AttendancePage() {
     ? minutesBetween(openEntry.start_time, nowTime(), openEntry.work_date, todayISO()) ?? 0
     : 0;
   const approvedPersonalCar = Boolean(personalCarDispatchQ.data?.usesPersonalCar);
+  const currentLang = document?.documentElement?.lang === "en" ? "en" : "he";
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-10">
-      {/* מסך השעון הנקי — רק הכפתור העגול במרכז והשעון שסופר שעות */}
       <ClockCard
         openEntry={openEntry}
         employeeName={profile?.full_name}
@@ -454,7 +553,6 @@ function AttendancePage() {
         onRequestClockOut={openClockOutModal}
       />
 
-      {/* לחצן יחיד בתחתית השעון שמעביר לשאר הפרטים והכפתורים */}
       <div className="flex justify-center border-t border-border/60 pt-4">
         <Button
           type="button"
@@ -474,7 +572,6 @@ function AttendancePage() {
         </Button>
       </div>
 
-      {/* אזור הפירוט ושאר הכפתורים בתחתית הדף */}
       {detailsOpen ? (
         <div ref={detailsRef} className="space-y-5 pt-2">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card p-3 shadow-2xs">
@@ -537,6 +634,7 @@ function AttendancePage() {
                       const endDate = extractEntryEndDate(entry);
                       const cleanedNote = cleanEntryNote(entry.note);
                       const travelRoute = (entry as TimeEntry & { travel_route?: string | null }).travel_route;
+                      const isEditableEntry = entry.status !== "approved" || canEditOthers;
 
                       return (
                         <div
@@ -580,9 +678,11 @@ function AttendancePage() {
                                 קבלה{entryReceipts.length > 1 ? ` ${idx + 1}` : ""}
                               </Button>
                             ))}
-                            <Button type="button" size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => openEdit(entry)}>
-                              פתיחה
-                            </Button>
+                            {isEditableEntry ? (
+                              <Button type="button" size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => openEdit(entry)}>
+                                עריכה / פתיחה
+                              </Button>
+                            ) : null}
                           </div>
                         </div>
                       );
@@ -599,7 +699,10 @@ function AttendancePage() {
               month={month}
               onMonthChange={setMonth}
               onApprove={setApproval}
-              onEdit={openEdit}
+              onEdit={(entry) => {
+                setEditing(entry);
+                setDialogOpen(true);
+              }}
               busy={busy}
               canEdit={canEditOthers}
               receiptsByEntry={receiptsByEntry}
@@ -609,7 +712,7 @@ function AttendancePage() {
         </div>
       ) : null}
 
-      {/* חלונית סיום משמרת — נפתחת בלחיצה על כפתור היציאה העגול */}
+      {/* חלונית סיום משמרת */}
       <Dialog
         open={clockOutOpen}
         onOpenChange={(v) => { if (!busy && !receiptCompressing) setClockOutOpen(v); }}
@@ -642,7 +745,6 @@ function AttendancePage() {
         }
       >
         <div className="max-h-[70vh] space-y-4 overflow-y-auto pe-1">
-          {/* רכב אישי — נפתח אוטומטית אך ורק אם אושר לעובד שימוש ברכב אישי בטבלת השיבוצים */}
           {approvedPersonalCar ? (
             <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
               <div className="flex items-center gap-2 text-sm font-bold text-indigo-950">
@@ -676,7 +778,6 @@ function AttendancePage() {
             </div>
           ) : null}
 
-          {/* הוצאות נוספות + צירוף תמונה של קבלה */}
           <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-3.5">
             <div>
               <p className="text-sm font-bold text-foreground">הוצאות נוספות במשמרת (אופציונלי)</p>
@@ -764,7 +865,6 @@ function AttendancePage() {
             </div>
           </div>
 
-          {/* הפסקה (אופציונלי, ברירת מחדל 0) */}
           <Field label="הפסקה בדקות (אופציונלי)" htmlFor="clockout-break">
             <Input
               id="clockout-break"
@@ -822,6 +922,17 @@ function AttendancePage() {
           )}
         </div>
       </Dialog>
+
+      {shiftEditEntry ? (
+        <ShiftEditModal
+          entry={shiftEditEntry}
+          lang={currentLang}
+          hourlyRate={Number((profile as { hourly_rate?: number | null } | null)?.hourly_rate) || 0}
+          onClose={() => setShiftEditEntry(null)}
+          onSave={handleSaveShiftModal}
+          onDelete={shiftEditEntry.status === "approved" && !canEditOthers ? undefined : handleDeleteShiftModal}
+        />
+      ) : null}
 
       <EntryDialog
         open={dialogOpen}
