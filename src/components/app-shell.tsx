@@ -2,6 +2,7 @@ import * as React from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Bell,
   Boxes,
   CalendarDays,
@@ -32,9 +33,10 @@ import { db } from "@/integrations/neon/client";
 import { ROLE_LABELS } from "@/lib/permissions";
 import { homeRouteFor } from "@/lib/roles";
 import { isFullScope } from "@/lib/scope";
-import { dateShort, num } from "@/lib/format";
+import { dateShort, num, todayISO } from "@/lib/format";
 import { CHANGE_TYPE_META } from "@/lib/event-report";
 import type { EquipmentChangeStatus, EventEquipmentChange, Module, Profile } from "@/lib/types";
+import { BrandLogo } from "@/components/brand-logo";
 import { Avatar } from "@/components/shared";
 import { Dialog, Sheet } from "@/components/ui/overlay";
 import { Button } from "@/components/ui/button";
@@ -67,6 +69,20 @@ const RESTRICTED_LABELS: Record<string, string> = {
   "/crew": "הכרטיס שלי",
 };
 
+const DEPARTMENT_MANAGER_ALLOWED_ROUTES = new Set([
+  "/",
+  "/calendar",
+  "/events",
+  "/crew",
+  "/equipment",
+  "/quotes",
+  "/office",
+  "/attendance",
+  "/attendance-report",
+  "/my-documents",
+  "/settings",
+]);
+
 function useVisibleNav(
   can: (m: Module, a?: "view" | "edit") => boolean,
   isAdmin: boolean,
@@ -75,11 +91,11 @@ function useVisibleNav(
   role: Profile["role"],
 ) {
   const isAccountingManager = isSuperAdmin || isAdmin || role === "accounting";
+  const isDepartmentManager = (role as string) === "department_manager";
 
   return React.useMemo(() => {
-    // איחוד הלשוניות "אירועים" ו"כספים" ללשונית אחת: "הנהלת חשבונות" (למנהל והנה״ח בלבד)
     const unifiedBase = site.nav
-      .filter((item) => item.to !== "/events")
+      .filter((item) => item.to !== "/events" || isDepartmentManager)
       .map((item) =>
         item.to === "/finance"
           ? ({ ...item, label: "הנהלת חשבונות" } as unknown as NavEntry)
@@ -87,6 +103,15 @@ function useVisibleNav(
       );
 
     if (isSuperAdmin) return unifiedBase;
+
+    if (isDepartmentManager && !isAdmin) {
+      return unifiedBase
+        .filter((item) => DEPARTMENT_MANAGER_ALLOWED_ROUTES.has(item.to))
+        .map((item) => ({
+          ...item,
+          label: item.to === "/office" ? "לוח תפעול ושיבוץ" : item.label,
+        })) as unknown as NavEntry[];
+    }
 
     if (!fullScope) {
       const allowed = new Set([
@@ -119,7 +144,7 @@ function useVisibleNav(
       if (item.module === "users") return can("users", "view");
       return can(item.module as Module, "view");
     });
-  }, [can, isAdmin, isSuperAdmin, fullScope, role, isAccountingManager]);
+  }, [can, isAdmin, isSuperAdmin, fullScope, role, isAccountingManager, isDepartmentManager]);
 }
 
 function NavLink({ item, onNavigate, badge }: { item: NavEntry; onNavigate?: () => void; badge?: number }) {
@@ -129,13 +154,16 @@ function NavLink({ item, onNavigate, badge }: { item: NavEntry; onNavigate?: () 
       to={item.to}
       onClick={onNavigate}
       activeOptions={{ exact: item.to === "/" }}
-      className="group flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      activeProps={{ className: "bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground" }}
+      className="group flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-semibold text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-slate-800"
+      activeProps={{
+        className:
+          "bg-slate-900 text-white shadow-xs hover:bg-slate-800 hover:text-white dark:bg-slate-100 dark:text-slate-900",
+      }}
     >
       <Icon className="size-[18px] shrink-0" aria-hidden="true" />
       <span className="truncate">{item.label}</span>
       {badge ? (
-        <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white">
+        <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
           {badge}
         </span>
       ) : null}
@@ -160,6 +188,7 @@ export function AppShell({
 }) {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [alertsOpen, setAlertsOpen] = React.useState(false);
+  const [missingPriceOpen, setMissingPriceOpen] = React.useState(false);
   const [resolvingId, setResolvingId] = React.useState<string | null>(null);
   const [boardFullscreen, setBoardFullscreen] = React.useState(false);
   const location = useLocation();
@@ -168,6 +197,7 @@ export function AppShell({
   const isDispatchRoute = location.pathname === "/office" || location.pathname.startsWith("/office/");
   const isAccountingRoute = location.pathname === "/finance";
   const isAccountingManager = isSuperAdmin || isAdmin || profile.role === "accounting";
+  const isManagerForPriceAlert = isSuperAdmin || isAdmin;
 
   React.useEffect(() => {
     const onToggle = (e: Event) => {
@@ -206,8 +236,22 @@ export function AppShell({
       return data ?? [];
     },
   });
-  const alertEventsQ = useEvents(canHandleAlerts);
-  const alertQuotesQ = useQuotes(canHandleAlerts && (can("quotes", "view") || isAccountingManager));
+  const alertEventsQ = useEvents(canHandleAlerts || isManagerForPriceAlert);
+  const alertQuotesQ = useQuotes(canHandleAlerts && (can("quotes", "view") || isAccountingManager || isManagerForPriceAlert));
+
+  // בדיקה יומית למנהל: אירועים עם ציוד משויך אבל ללא הצעת מחיר / מחיר > 0
+  const eqAssignQ = useQuery({
+    queryKey: ["missing_price_eq_assignments"],
+    enabled: isManagerForPriceAlert,
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const { data, error } = await db
+        .from<Array<{ event_id?: string | null }>>("equipment_assignments")
+        .select("event_id");
+      if (error) return [];
+      return data ?? [];
+    },
+  });
 
   const pendingChanges = pendingChangesQ.data ?? [];
   const alertEventsMap = React.useMemo(
@@ -221,6 +265,50 @@ export function AppShell({
     }
     return m;
   }, [alertQuotesQ.data]);
+
+  const eventsWithEquipmentNoPrice = React.useMemo(() => {
+    if (!isManagerForPriceAlert) return [];
+    const eqEventIds = new Set<string>();
+    for (const a of eqAssignQ.data ?? []) {
+      if (a.event_id) eqEventIds.add(String(a.event_id));
+    }
+    for (const ch of pendingChanges) {
+      if (ch.event_id) eqEventIds.add(String(ch.event_id));
+    }
+    const quoteAmountByEvent = new Map<string, number>();
+    for (const q of alertQuotesQ.data ?? []) {
+      if (!q.event_id) continue;
+      const total = Number(
+        (q as { total?: number | null; subtotal?: number | null }).total ??
+          (q as { subtotal?: number | null }).subtotal ??
+          0,
+      );
+      quoteAmountByEvent.set(q.event_id, (quoteAmountByEvent.get(q.event_id) ?? 0) + total);
+    }
+    return (alertEventsQ.data ?? []).filter((ev) => {
+      if (!eqEventIds.has(ev.id)) return false;
+      const qTotal = quoteAmountByEvent.get(ev.id) ?? 0;
+      const evBudget = Number(
+        (ev as { total_amount?: number | null; budget?: number | null }).total_amount ??
+          (ev as { budget?: number | null }).budget ??
+          0,
+      );
+      return qTotal <= 0 && evBudget <= 0;
+    });
+  }, [isManagerForPriceAlert, eqAssignQ.data, pendingChanges, alertQuotesQ.data, alertEventsQ.data]);
+
+  React.useEffect(() => {
+    if (!isManagerForPriceAlert || !profile?.id) return;
+    if (eventsWithEquipmentNoPrice.length === 0) return;
+    const key = `nsmm_missing_price_alert_${profile.id}_${todayISO()}`;
+    try {
+      if (localStorage.getItem(key) === "shown") return;
+      localStorage.setItem(key, "shown");
+      setMissingPriceOpen(true);
+    } catch {
+      setMissingPriceOpen(true);
+    }
+  }, [isManagerForPriceAlert, profile?.id, eventsWithEquipmentNoPrice.length]);
 
   async function resolveAlert(change: EventEquipmentChange, status: EquipmentChangeStatus) {
     setResolvingId(change.id);
@@ -291,14 +379,14 @@ export function AppShell({
     const priority = [
       safeHome,
       "/office",
-      "/attendance",
+      "/equipment",
       "/calendar",
+      "/attendance",
       "/finance",
       "/my-documents",
       `/${primaryModule === "clients" ? "clients" : primaryModule}`,
       "/clients",
       "/crew",
-      "/equipment",
       "/users",
     ];
     const picked: NavEntry[] = [];
@@ -316,35 +404,40 @@ export function AppShell({
   };
 
   const hideSidebar = isDispatchRoute && boardFullscreen;
+  const roleLabel =
+    isAdmin
+      ? ROLE_LABELS.admin
+      : (profile.role as string) === "department_manager"
+        ? "מנהל מחלקה"
+        : (ROLE_LABELS[profile.role] ?? profile.role);
 
   return (
     <div className="min-h-dvh bg-background">
       {!hideSidebar ? (
         <aside className="fixed inset-y-0 right-0 z-30 hidden w-64 flex-col border-l border-border bg-card lg:flex">
-          <div className="flex items-center gap-2.5 px-5 py-5">
-            <img src="/brand/logo.jpeg" alt="" className="h-8 w-auto shrink-0 rounded object-contain" />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-foreground">{site.name}</p>
-              <p className="truncate text-[11px] text-muted-foreground">{site.tagline}</p>
-            </div>
+          <div className="flex flex-col items-start gap-1.5 border-b border-border/70 px-5 py-4">
+            <BrandLogo className="h-9 w-auto" darkText />
+            <p className="truncate text-[11px] font-medium text-muted-foreground">{site.tagline}</p>
           </div>
+
           {canSearch ? (
-            <div className="px-3 pb-2">
+            <div className="px-3 pt-3 pb-1.5">
               <Link
                 to="/search"
-                className="flex min-h-11 items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="flex min-h-11 items-center gap-2 rounded-xl border border-border bg-slate-50 px-3 text-sm font-medium text-muted-foreground transition-colors hover:border-slate-400 hover:bg-slate-100 hover:text-foreground dark:bg-slate-900/50 dark:hover:bg-slate-800"
               >
                 <Search className="size-4" />
                 <span className="truncate">חיפוש בכל המערכת…</span>
               </Link>
             </div>
           ) : null}
+
           {canHandleAlerts && pendingChanges.length > 0 ? (
-            <div className="px-3 pb-2">
+            <div className="px-3 pb-1.5">
               <button
                 type="button"
                 onClick={() => setAlertsOpen(true)}
-                className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-start text-xs font-bold text-red-900 transition-colors hover:bg-red-100"
+                className="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-start text-xs font-extrabold text-red-900 transition-colors hover:bg-red-100"
               >
                 <span className="flex items-center gap-2 truncate">
                   <Bell className="size-4 shrink-0 text-red-600" />
@@ -356,6 +449,7 @@ export function AppShell({
               </button>
             </div>
           ) : null}
+
           <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-2" aria-label="ניווט ראשי">
             {nav.map((item) => (
               <NavLink
@@ -371,25 +465,26 @@ export function AppShell({
               />
             ))}
           </nav>
+
           <div className="border-t border-border p-3">
-            <div className="flex items-center gap-2.5 rounded-xl bg-muted/60 p-2.5">
+            <div className="flex items-center gap-2.5 rounded-xl border border-border/70 bg-slate-50 p-2.5 dark:bg-slate-900/50">
               <Avatar name={profile.full_name} />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-foreground">{profile.full_name}</p>
-                <p className="truncate text-xs text-muted-foreground">{ROLE_LABELS[isAdmin ? "admin" : profile.role] ?? profile.role}</p>
+                <p className="truncate text-sm font-bold text-foreground">{profile.full_name}</p>
+                <p className="truncate text-xs font-medium text-muted-foreground">{roleLabel}</p>
               </div>
               <button
                 type="button"
                 onClick={logout}
                 aria-label="התנתקות"
-                className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-card hover:text-destructive focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                className="flex size-10 cursor-pointer items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-red-50 hover:text-destructive focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/45"
               >
                 <LogOut className="size-4" />
               </button>
             </div>
             <Link
               to="/set-password"
-              className="mt-2 flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+              className="mt-2 flex min-h-10 items-center gap-2 rounded-xl px-2.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-slate-800"
             >
               <KeyRound className="size-4" />
               שינוי סיסמה
@@ -403,7 +498,7 @@ export function AppShell({
             setBoardFullscreen(false);
             window.dispatchEvent(new CustomEvent("nsmm:dispatch-fullscreen-state", { detail: { fullscreen: false } }));
           }}
-          className="fixed right-2 top-2 z-40 hidden items-center gap-1.5 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-xs font-medium text-foreground shadow-sm hover:bg-muted lg:inline-flex"
+          className="fixed right-2 top-2 z-40 hidden cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-card/95 px-3 py-1.5 text-xs font-bold text-foreground shadow-sm hover:bg-slate-100 lg:inline-flex"
           title="הצג תפריט צד"
         >
           <PanelRightOpen className="size-4" />
@@ -411,13 +506,10 @@ export function AppShell({
         </button>
       )}
 
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-background/90 px-4 py-2.5 backdrop-blur lg:hidden">
-        <div className="flex items-center gap-2">
-          <img src="/brand/logo.jpeg" alt="" className="h-8 w-auto shrink-0 rounded object-contain" />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-bold leading-tight text-foreground">{site.name}</p>
-            <p className="truncate text-[10px] leading-tight text-muted-foreground">{profile.full_name}</p>
-          </div>
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-card/95 px-4 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 backdrop-blur lg:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <BrandLogo className="h-8 w-auto shrink-0" darkText />
+          <p className="truncate text-xs font-bold text-muted-foreground">{profile.full_name}</p>
         </div>
         <div className="flex items-center gap-1">
           {canHandleAlerts && pendingChanges.length > 0 ? (
@@ -425,10 +517,10 @@ export function AppShell({
               type="button"
               onClick={() => setAlertsOpen(true)}
               aria-label="התראות שינויי ציוד"
-              className="relative flex size-11 items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+              className="relative flex size-10 items-center justify-center rounded-xl text-red-600 hover:bg-red-50"
             >
               <Bell className="size-5" />
-              <span className="absolute end-1 top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+              <span className="absolute end-0.5 top-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-extrabold text-white">
                 {pendingChanges.length}
               </span>
             </button>
@@ -437,7 +529,7 @@ export function AppShell({
             <Link
               to="/search"
               aria-label="חיפוש בכל המערכת"
-              className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+              className="flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/45"
             >
               <Search className="size-5" />
             </Link>
@@ -446,7 +538,7 @@ export function AppShell({
             type="button"
             onClick={logout}
             aria-label="התנתקות"
-            className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-destructive focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="flex size-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-red-50 hover:text-destructive focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/45"
           >
             <LogOut className="size-5" />
           </button>
@@ -479,8 +571,8 @@ export function AppShell({
                 key={item.to}
                 to={item.to}
                 activeOptions={{ exact: item.to === "/" }}
-                className="flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium leading-tight text-muted-foreground"
-                activeProps={{ className: "text-primary" }}
+                className="flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-bold leading-tight text-muted-foreground"
+                activeProps={{ className: "text-foreground [&_svg]:text-amber-600" }}
               >
                 <Icon className="size-5 shrink-0" aria-hidden="true" />
                 <span className="w-full truncate text-center leading-tight">{item.label}</span>
@@ -490,7 +582,7 @@ export function AppShell({
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
-            className="flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium leading-tight text-muted-foreground"
+            className="flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-bold leading-tight text-muted-foreground"
           >
             <MoreHorizontal className="size-5 shrink-0" aria-hidden="true" />
             <span className="w-full truncate text-center leading-tight">עוד</span>
@@ -519,7 +611,7 @@ export function AppShell({
           <Link
             to="/set-password"
             onClick={() => setMoreOpen(false)}
-            className="mb-2 flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="mb-2 flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-semibold text-muted-foreground transition-colors hover:bg-slate-100 hover:text-foreground dark:hover:bg-slate-800"
           >
             <KeyRound className="size-4" />
             שינוי סיסמה
@@ -544,7 +636,7 @@ export function AppShell({
         }
       >
         {!pendingChanges.length ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">אין התראות פתוחות כרגע.</p>
+          <p className="py-6 text-center text-sm font-medium text-muted-foreground">אין התראות פתוחות כרגע.</p>
         ) : (
           <div className="max-h-[65vh] space-y-2.5 overflow-y-auto pe-1">
             {pendingChanges.map((ch) => {
@@ -552,7 +644,7 @@ export function AppShell({
               const meta = CHANGE_TYPE_META[ch.change_type];
               const qId = ch.quote_id || quotesByEvent.get(ch.event_id) || null;
               return (
-                <div key={ch.id} className="rounded-xl border border-border bg-muted/20 p-3">
+                <div key={ch.id} className="rounded-2xl border border-border bg-slate-50/70 p-3.5 dark:bg-slate-900/50">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -562,14 +654,14 @@ export function AppShell({
                         <span className="text-xs font-bold text-foreground">
                           {ev ? `${ev.title} (${dateShort(ev.event_date)})` : "אירוע"}
                         </span>
-                        <span className="text-[11px] text-muted-foreground">
+                        <span className="text-[11px] font-medium text-muted-foreground">
                           · דווח מ{ch.source === "warehouse" ? "לוח השיבוץ/מחסן" : "השטח"} ע״י {ch.reported_by_name || "צוות"}
                         </span>
                       </div>
                       <p className="mt-1.5 text-sm font-bold text-foreground">
                         {meta.sign} {ch.item_name} × {num(ch.quantity)} {ch.unit || ""}
                       </p>
-                      {ch.reason ? <p className="mt-0.5 text-xs text-muted-foreground">הערה: {ch.reason}</p> : null}
+                      {ch.reason ? <p className="mt-0.5 text-xs font-medium text-muted-foreground">הערה: {ch.reason}</p> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {qId && (can("quotes", "edit") || isAccountingManager) ? (
@@ -609,6 +701,38 @@ export function AppShell({
             })}
           </div>
         )}
+      </Dialog>
+
+      <Dialog
+        open={missingPriceOpen}
+        onOpenChange={setMissingPriceOpen}
+        title={`תזכורת יומית: אירועים עם ציוד וללא מחיר (${eventsWithEquipmentNoPrice.length})`}
+        description="האירועים הבאים משובצים עם ציוד אך טרם הוגדרה להם הצעת מחיר / מחיר"
+        size="md"
+        footer={
+          <div className="flex justify-end">
+            <Button type="button" onClick={() => setMissingPriceOpen(false)}>הבנתי, סגירה להיום</Button>
+          </div>
+        }
+      >
+        <div className="max-h-[60vh] space-y-2 overflow-y-auto pe-1">
+          {eventsWithEquipmentNoPrice.map((ev) => (
+            <div key={ev.id} className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AlertTriangle className="size-4 shrink-0 text-amber-700" />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-slate-900">{ev.title}</p>
+                  <p className="text-xs font-medium text-slate-600">{dateShort(ev.event_date)}</p>
+                </div>
+              </div>
+              <Button asChild size="sm" variant="outline" onClick={() => setMissingPriceOpen(false)}>
+                <Link to="/events/$id" params={{ id: ev.id }}>
+                  <ExternalLink className="size-3.5" /> פתיחת אירוע
+                </Link>
+              </Button>
+            </div>
+          ))}
+        </div>
       </Dialog>
     </div>
   );
