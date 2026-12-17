@@ -22,14 +22,7 @@ import { BrandLoader } from "@/components/brand-loader";
 export const Route = createFileRoute("/_app")({ component: AppLayout });
 
 function FullScreenLoader() {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-background">
-      <div className="flex flex-col items-center gap-3 text-muted-foreground">
-        <Loader2 className="size-6 animate-spin text-foreground" />
-        <p className="text-sm font-semibold">טוען את המערכת…</p>
-      </div>
-    </div>
-  );
+  return <BrandLoader fullScreen label="טוען את המערכת…" />;
 }
 
 function GlobalSmartBackBar() {
