@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export type ShiftEditPayload = {
   entry_id: string;
@@ -43,6 +43,11 @@ const LABELS = {
     notesPlaceholder: "הוסף הערה למשמרת...",
     addBreak: "הוסף הפסקה",
     deleteEntry: "מחק דיווח",
+    reset: "Reset",
+    selectStartTime: "בחירת שעת כניסה",
+    selectEndTime: "בחירת שעת יציאה",
+    hourCol: "שעה",
+    minuteCol: "דקות",
   },
   en: {
     title: "Edit Entry",
@@ -61,6 +66,11 @@ const LABELS = {
     notesPlaceholder: "Add shift notes...",
     addBreak: "Add Break",
     deleteEntry: "Delete Entry",
+    reset: "Reset",
+    selectStartTime: "Select Start Time",
+    selectEndTime: "Select End Time",
+    hourCol: "Hour",
+    minuteCol: "Minute",
   },
 } as const;
 
@@ -90,6 +100,164 @@ function parseMinutesBetween(
   return Math.max(0, endTotal - startTotal - (Number(breakMinutes) || 0));
 }
 
+function splitHHMM(hhmm: string | null | undefined, fallback: string): { h: number; m: number } {
+  const src = String(hhmm || fallback).slice(0, 5);
+  const [hRaw, mRaw] = src.split(":").map(Number);
+  return {
+    h: Number.isNaN(hRaw) ? 8 : Math.min(23, Math.max(0, hRaw)),
+    m: Number.isNaN(mRaw) ? 0 : Math.min(59, Math.max(0, mRaw)),
+  };
+}
+
+function formatHHMM(h: number, m: number): string {
+  return `${String(Math.min(23, Math.max(0, h))).padStart(2, "0")}:${String(Math.min(59, Math.max(0, m))).padStart(2, "0")}`;
+}
+
+function WheelColumn({
+  values,
+  selected,
+  onSelect,
+  formatItem,
+}: {
+  values: number[];
+  selected: number;
+  onSelect: (val: number) => void;
+  formatItem: (val: number) => string;
+}) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const itemHeight = 40;
+
+  useEffect(() => {
+    const idx = values.indexOf(selected);
+    if (idx >= 0 && listRef.current) {
+      listRef.current.scrollTop = idx * itemHeight;
+    }
+  }, [selected, values]);
+
+  function handleScroll() {
+    if (!listRef.current) return;
+    const idx = Math.round(listRef.current.scrollTop / itemHeight);
+    const clamped = Math.min(values.length - 1, Math.max(0, idx));
+    if (values[clamped] !== undefined && values[clamped] !== selected) {
+      onSelect(values[clamped]);
+    }
+  }
+
+  return (
+    <div className="relative h-[160px] w-24 overflow-hidden">
+      <div className="pointer-events-none absolute inset-x-0 top-[60px] z-10 h-[40px] rounded-xl bg-gray-200/75" />
+      <div
+        ref={listRef}
+        onScroll={handleScroll}
+        className="relative z-20 h-full snap-y snap-mandatory overflow-y-auto py-[60px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {values.map((val) => {
+          const dist = Math.abs(val - selected);
+          const isSelected = val === selected;
+          return (
+            <button
+              key={val}
+              type="button"
+              onClick={() => {
+                onSelect(val);
+                const idx = values.indexOf(val);
+                if (idx >= 0 && listRef.current) {
+                  listRef.current.scrollTo({ top: idx * itemHeight, behavior: "smooth" });
+                }
+              }}
+              style={{
+                opacity: isSelected ? 1 : dist === 1 ? 0.55 : dist === 2 ? 0.3 : 0.16,
+              }}
+              className={`flex h-[40px] w-full snap-center items-center justify-center transition ${
+                isSelected ? "text-xl font-extrabold text-[#111827]" : "text-base font-medium text-gray-500"
+              }`}
+            >
+              {formatItem(val)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function TimeWheelModal({
+  title,
+  initialHHMM,
+  resetHHMM,
+  resetLabel,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  initialHHMM: string;
+  resetHHMM: string;
+  resetLabel: string;
+  onConfirm: (nextHHMM: string) => void;
+  onClose: () => void;
+}) {
+  const initial = splitHHMM(initialHHMM, "08:00");
+  const [hour, setHour] = useState(initial.h);
+  const [minute, setMinute] = useState(initial.m);
+
+  const hours = useMemo(() => Array.from({ length: 24 }, (_, i) => i), []);
+  const minutes = useMemo(() => Array.from({ length: 60 }, (_, i) => i), []);
+
+  function handleReset() {
+    const r = splitHHMM(resetHHMM, "08:00");
+    setHour(r.h);
+    setMinute(r.m);
+  }
+
+  return (
+    <div
+      dir="ltr"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-[300px] rounded-[28px] bg-[#F4F5F7] p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <p className="mb-2 text-center text-xs font-bold text-gray-500">{title}</p>
+
+        <div className="flex items-center justify-center gap-4 py-1">
+          <WheelColumn
+            values={hours}
+            selected={hour}
+            onSelect={setHour}
+            formatItem={(v) => String(v)}
+          />
+          <WheelColumn
+            values={minutes}
+            selected={minute}
+            onSelect={setMinute}
+            formatItem={(v) => String(v).padStart(2, "0")}
+          />
+        </div>
+
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleReset}
+            className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#111827] shadow-sm active:scale-95"
+          >
+            {resetLabel}
+          </button>
+          <button
+            type="button"
+            onClick={() => onConfirm(formatHHMM(hour, minute))}
+            aria-label="Confirm time"
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-[#2563EB] text-xl font-bold text-white shadow-md active:scale-95"
+          >
+            ✓
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ShiftEditModal({
   entry,
   lang = "he",
@@ -109,16 +277,38 @@ export function ShiftEditModal({
   const t = LABELS[normalizedLang];
   const dir = normalizedLang === "en" ? "ltr" : "rtl";
 
+  const initialStart = entry?.start_time ? String(entry.start_time).slice(0, 5) : "08:00";
+  const initialEnd = entry?.end_time ? String(entry.end_time).slice(0, 5) : "";
+
   const [workDate, setWorkDate] = useState(String(entry?.work_date || "").slice(0, 10));
   const [endDate, setEndDate] = useState(String(entry?.end_date || entry?.work_date || "").slice(0, 10));
-  const [startTime, setStartTime] = useState(String(entry?.start_time || "08:00").slice(0, 5));
-  const [endTime, setEndTime] = useState(entry?.end_time ? String(entry.end_time).slice(0, 5) : "");
+  const [startTime, setStartTime] = useState(initialStart);
+  const [endTime, setEndTime] = useState(initialEnd);
   const [breakMinutes, setBreakMinutes] = useState(Number(entry?.break_minutes) || 0);
   const [ratePercent, setRatePercent] = useState<number>(100);
   const [commuteExpense, setCommuteExpense] = useState<number>(Number(entry?.travel_amount) || 0);
   const [bonusAmount, setBonusAmount] = useState<number>(0);
   const [notes, setNotes] = useState(String(entry?.note || ""));
   const [saving, setSaving] = useState(false);
+
+  const [pickerTarget, setPickerTarget] = useState<"start" | "end" | null>(null);
+  const startDateInputRef = useRef<HTMLInputElement | null>(null);
+  const endDateInputRef = useRef<HTMLInputElement | null>(null);
+
+  function openDatePicker(ref: React.RefObject<HTMLInputElement | null>) {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof (el as HTMLInputElement & { showPicker?: () => void }).showPicker === "function") {
+      try {
+        (el as HTMLInputElement & { showPicker: () => void }).showPicker();
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    el.focus();
+    el.click();
+  }
 
   const workedMinutes = useMemo(
     () => parseMinutesBetween(startTime, endTime, breakMinutes),
@@ -199,45 +389,68 @@ export function ShiftEditModal({
         <div>
           <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.clockTimes}</div>
           <div className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-semibold">{t.entered}</span>
               <div className="flex items-center gap-2">
-                <label className="cursor-pointer rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium">
-                  <span>{formatDateBadge(workDate, normalizedLang)}</span>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => openDatePicker(startDateInputRef)}
+                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
+                  >
+                    {formatDateBadge(workDate, normalizedLang)}
+                  </button>
                   <input
+                    ref={startDateInputRef}
                     type="date"
                     value={workDate}
-                    onChange={(e) => setWorkDate(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setWorkDate(next);
+                      if (!endDate || endDate < next) setEndDate(next);
+                    }}
                     className="sr-only"
+                    tabIndex={-1}
                   />
-                </label>
-                <input
-                  type="time"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold"
-                />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget("start")}
+                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
+                >
+                  {startTime || "08:00"}
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-gray-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
               <span className="text-sm font-semibold">{t.left}</span>
               <div className="flex items-center gap-2">
-                <label className="cursor-pointer rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium">
-                  <span>{endTime ? formatDateBadge(endDate || workDate, normalizedLang) : t.notEnded}</span>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => openDatePicker(endDateInputRef)}
+                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
+                  >
+                    {endTime ? formatDateBadge(endDate || workDate, normalizedLang) : t.notEnded}
+                  </button>
                   <input
+                    ref={endDateInputRef}
                     type="date"
                     value={endDate || workDate}
+                    min={workDate || undefined}
                     onChange={(e) => setEndDate(e.target.value)}
                     className="sr-only"
+                    tabIndex={-1}
                   />
-                </label>
-                <input
-                  type="time"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold"
-                />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget("end")}
+                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
+                >
+                  {endTime || "17:00"}
+                </button>
               </div>
             </div>
           </div>
@@ -305,6 +518,34 @@ export function ShiftEditModal({
           />
         </div>
       </div>
+
+      {pickerTarget === "start" ? (
+        <TimeWheelModal
+          title={t.selectStartTime}
+          initialHHMM={startTime || "08:00"}
+          resetHHMM={initialStart}
+          resetLabel={t.reset}
+          onConfirm={(nextHHMM) => {
+            setStartTime(nextHHMM);
+            setPickerTarget(null);
+          }}
+          onClose={() => setPickerTarget(null)}
+        />
+      ) : null}
+
+      {pickerTarget === "end" ? (
+        <TimeWheelModal
+          title={t.selectEndTime}
+          initialHHMM={endTime || "17:00"}
+          resetHHMM={initialEnd || "17:00"}
+          resetLabel={t.reset}
+          onConfirm={(nextHHMM) => {
+            setEndTime(nextHHMM);
+            setPickerTarget(null);
+          }}
+          onClose={() => setPickerTarget(null)}
+        />
+      ) : null}
 
       <div className="pointer-events-none fixed inset-x-0 bottom-5 flex items-center justify-center gap-3 px-4">
         <div className="pointer-events-auto flex items-center gap-3">
