@@ -2,54 +2,62 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* ── נס מולטימדיה — warm paper workspace, deep indigo accent ─────────────── */
+/* ── N&S Multimedia — unified mobile-inspired palette & high-contrast accessibility ── */
 :root {
   --radius: 0.875rem;
   --font-body: "Heebo", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-heading: "Heebo", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
-  --background: #f5f4ef;
-  --foreground: #1f1f1d;
+  --background: #f2f4f8;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #1f1f1d;
+  --card-foreground: #0f172a;
   --popover: #ffffff;
-  --popover-foreground: #1f1f1d;
-  --primary: #3b3f8f;
+  --popover-foreground: #0f172a;
+  --primary: #0f172a;
   --primary-foreground: #ffffff;
-  --secondary: #ecebe4;
-  --secondary-foreground: #2b2b28;
-  --muted: #efeee8;
-  --muted-foreground: #6f6f6e;
-  --accent: #e9e8f6;
-  --accent-foreground: #2f3273;
-  --destructive: #c0392b;
-  --border: #e2e1d8;
-  --input: #d9d8cf;
-  --ring: #3b3f8f;
+  --secondary: #e2e8f0;
+  --secondary-foreground: #0f172a;
+  --muted: #f8fafc;
+  --muted-foreground: #475569;
+  --accent: #fef3c7;
+  --accent-foreground: #78350f;
+  --destructive: #dc2626;
+  --border: #cbd5e1;
+  --input: #cbd5e1;
+  --ring: #2563eb;
+
+  --surface-dark: #0f172a;
+  --surface-dark-foreground: #f8fafc;
+  --brand-gold: #d4a024;
+  --status-success: #16a34a;
+  --status-warning: #d97706;
+  --status-info: #2563eb;
+
   /* Single source of truth for the fixed mobile bottom nav height. */
   --bottom-nav-height: calc(3.5rem + max(0.5rem, env(safe-area-inset-bottom)));
   --mobile-header-height: 4.0625rem;
 }
 
 .dark {
-  --background: #17171a;
-  --foreground: #f4f3ee;
-  --card: #202024;
-  --card-foreground: #f4f3ee;
-  --popover: #202024;
-  --popover-foreground: #f4f3ee;
-  --primary: #8b8fe8;
-  --primary-foreground: #17171a;
-  --secondary: #2a2a30;
-  --secondary-foreground: #f4f3ee;
-  --muted: #2a2a30;
-  --muted-foreground: #a3a3a0;
-  --accent: #2f3273;
-  --accent-foreground: #e9e8f6;
-  --destructive: #e06a5c;
-  --border: #33333a;
-  --input: #3a3a42;
-  --ring: #8b8fe8;
+  --background: #0b1120;
+  --foreground: #f8fafc;
+  --card: #111827;
+  --card-foreground: #f8fafc;
+  --popover: #111827;
+  --popover-foreground: #f8fafc;
+  --primary: #f8fafc;
+  --primary-foreground: #0f172a;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #1e293b;
+  --muted-foreground: #cbd5e1;
+  --accent: #292524;
+  --accent-foreground: #fde68a;
+  --destructive: #ef4444;
+  --border: #334155;
+  --input: #334155;
+  --ring: #60a5fa;
 }
 
 @theme inline {
@@ -80,8 +88,10 @@
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+  *,
+  *::before,
+  *::after {
+    @apply border-border;
   }
   html {
     -webkit-text-size-adjust: 100%;
@@ -90,6 +100,7 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-feature-settings: "kern" 1;
+    line-height: 1.5;
     min-height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
@@ -98,14 +109,19 @@
   #root {
     min-height: 100%;
   }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
   ::selection {
-    background: color-mix(in srgb, var(--primary) 22%, transparent);
+    background: color-mix(in srgb, #2563eb 20%, transparent);
   }
   input,
   select,
   textarea,
   button {
     font-family: inherit;
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -125,7 +141,7 @@
     scrollbar-width: none;
   }
   .card-soft {
-    box-shadow: 0 1px 2px rgba(31, 31, 29, 0.04), 0 8px 24px -18px rgba(31, 31, 29, 0.18);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 20px -14px rgba(15, 23, 42, 0.16);
   }
 }
 
