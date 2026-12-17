@@ -686,17 +686,17 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
   return (
     <div dir="rtl" className="min-h-[100dvh] bg-white text-slate-900 flex flex-col select-none print:bg-white">
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-100 bg-white/95 px-4 py-3 backdrop-blur-xs print:hidden">
-        <div className="min-w-0">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur-xs print:hidden">
+        <div className="min-w-0 flex-1">
           <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900">שלום, {firstName}</h1>
-          <p className="text-xs font-medium text-slate-500">{formatHebrewTodayHeader(todayISO)}</p>
+          <p className="truncate text-xs font-semibold text-slate-500">{formatHebrewTodayHeader(todayISO)}</p>
         </div>
-        <div className="shrink-0 ps-3">
-          <NsBrandLogo className="h-10 w-auto" darkText />
+        <div className="shrink-0">
+          <NsBrandLogo className="h-9 w-auto" darkText />
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-md flex-1 flex-col px-4 pb-24 pt-3 print:hidden">
+      <main className="mx-auto flex w-full max-w-md flex-1 flex-col px-4 pb-28 pt-4 print:hidden">
         {bootstrapQ.isLoading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-slate-400">
             <RefreshCw className="size-7 animate-spin text-emerald-600" />
