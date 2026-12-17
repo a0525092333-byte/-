@@ -69,7 +69,7 @@ export function Dialog({
   return createPortal(
     <div className="fixed inset-x-0 top-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-4">
       <div
-        className="absolute inset-0 bg-black/35 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]"
         onClick={() => onOpenChange(false)}
         aria-hidden="true"
       />
@@ -78,27 +78,27 @@ export function Dialog({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          "relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:rounded-2xl",
+          "relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-border bg-card shadow-2xl sm:rounded-3xl",
           sizes[size],
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-border px-4 py-4 sm:px-5">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-4 py-4 sm:px-6">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-            {description ? <p className="mt-0.5 text-sm text-muted-foreground">{description}</p> : null}
+            <h2 className="text-lg font-extrabold text-foreground">{title}</h2>
+            {description ? <p className="mt-0.5 text-sm font-medium text-muted-foreground">{description}</p> : null}
           </div>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
             aria-label="סגירה"
-            className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-700 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/45 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <X className="size-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:px-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:px-6">{children}</div>
         {footer ? (
-          <div className="border-t border-border bg-muted/40 px-4 pt-3 pb-[calc(3.5rem_+_env(safe-area-inset-bottom))] sm:px-5 sm:pb-3">{footer}</div>
+          <div className="border-t border-border bg-slate-50/90 px-4 pt-3 pb-[calc(3.5rem_+_env(safe-area-inset-bottom))] sm:px-6 sm:pb-3 dark:bg-slate-900/60">{footer}</div>
         ) : null}
       </div>
     </div>,
@@ -126,7 +126,7 @@ export function Sheet({
   return createPortal(
     <div className="fixed inset-x-0 top-0 z-50 flex h-[100dvh] items-end justify-start sm:items-stretch sm:justify-start">
       <div
-        className="absolute inset-0 bg-black/35 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-[2px]"
         onClick={() => onOpenChange(false)}
         aria-hidden="true"
       />
@@ -134,24 +134,26 @@ export function Sheet({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-h-none sm:h-full sm:max-w-md sm:rounded-none sm:border-y-0 sm:border-s-0"
+        className="relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-border bg-card shadow-2xl sm:h-full sm:max-h-none sm:max-w-md sm:rounded-none sm:border-y-0 sm:border-s-0"
       >
-        <div className="flex items-start justify-between gap-4 border-b border-border px-4 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-4 py-4 sm:px-5">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-            {description ? <p className="mt-0.5 text-sm text-muted-foreground">{description}</p> : null}
+            <h2 className="text-lg font-extrabold text-foreground">{title}</h2>
+            {description ? <p className="mt-0.5 text-sm font-medium text-muted-foreground">{description}</p> : null}
           </div>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
             aria-label="סגירה"
-            className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-slate-100 text-slate-700 transition-colors hover:bg-slate-200 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/45 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <X className="size-4" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-[calc(1rem_+_env(safe-area-inset-bottom))]">{children}</div>
-        {footer ? <div className="border-t border-border bg-muted/40 px-4 pt-3 pb-[calc(3.5rem_+_env(safe-area-inset-bottom))] sm:pb-3">{footer}</div> : null}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:px-5">{children}</div>
+        {footer ? (
+          <div className="border-t border-border bg-slate-50/90 px-4 pt-3 pb-[calc(3.5rem_+_env(safe-area-inset-bottom))] sm:px-5 sm:pb-3 dark:bg-slate-900/60">{footer}</div>
+        ) : null}
       </div>
     </div>,
     document.body,
@@ -192,7 +194,7 @@ export function ConfirmDialog({
         </div>
       }
     >
-      <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
+      <p className="text-sm font-medium leading-relaxed text-muted-foreground">{description}</p>
     </Dialog>
   );
 }
