@@ -24,8 +24,8 @@ function FullScreenLoader() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">
       <div className="flex flex-col items-center gap-3 text-muted-foreground">
-        <Loader2 className="size-6 animate-spin text-primary" />
-        <p className="text-sm">טוען את המערכת…</p>
+        <Loader2 className="size-6 animate-spin text-foreground" />
+        <p className="text-sm font-semibold">טוען את המערכת…</p>
       </div>
     </div>
   );
@@ -43,12 +43,12 @@ function GlobalSmartBackBar() {
         size="sm"
         disabled={saving}
         onClick={() => void goStepBack()}
-        className="h-9 gap-1.5 rounded-lg border-border bg-card px-3.5 text-xs font-semibold text-foreground shadow-xs hover:border-primary/40 hover:bg-accent sm:text-sm"
+        className="h-10 gap-1.5 rounded-xl border-border bg-card px-3.5 text-xs font-bold text-foreground shadow-2xs hover:bg-slate-100 sm:text-sm dark:hover:bg-slate-800"
       >
         {saving ? (
-          <Loader2 className="size-4 animate-spin text-primary" />
+          <Loader2 className="size-4 animate-spin text-foreground" />
         ) : (
-          <ArrowRight className="size-4 text-primary" />
+          <ArrowRight className="size-4 text-foreground" />
         )}
         <span>{saving ? "שומר שינויים…" : target.label}</span>
       </Button>
@@ -212,22 +212,22 @@ function AppLayout() {
   if (!profile) {
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-4">
-        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-xs">
-          <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
+          <div className="mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-900">
             <UserPlus className="size-6" aria-hidden="true" />
           </div>
-          <p className="text-xs font-semibold text-muted-foreground">{site.name}</p>
-          <h1 className="mt-1 text-lg font-bold text-foreground">השלמת יצירת פרופיל</h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">הזן את שמך המלא כדי לשלוח בקשת גישה למנהל המערכת.</p>
+          <p className="text-xs font-bold text-muted-foreground">{site.name}</p>
+          <h1 className="mt-1 text-lg font-extrabold text-foreground">השלמת יצירת פרופיל</h1>
+          <p className="mt-1.5 text-sm font-medium text-muted-foreground">הזן את שמך המלא כדי לשלוח בקשת גישה למנהל המערכת.</p>
 
           <input
             type="text"
             value={fullNameState}
             onChange={(e) => setFullNameState(e.target.value)}
             placeholder="שם מלא"
-            className="mt-4 h-11 w-full rounded-xl border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+            className="mt-4 h-11 w-full rounded-xl border border-input bg-background px-3.5 text-sm font-medium text-foreground outline-none transition focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
           />
-          {createError ? <p className="mt-2 text-xs font-medium text-red-600">{createError}</p> : null}
+          {createError ? <p className="mt-2 text-xs font-bold text-destructive">{createError}</p> : null}
 
           <div className="mt-4 flex flex-col gap-2">
             <Button type="button" onClick={() => void createProfile()} disabled={creating}>
@@ -247,19 +247,19 @@ function AppLayout() {
   if (!isSuperAdmin && !isAdmin && (disabled || profile.approval_status !== "approved")) {
     return (
       <div dir="rtl" className="flex min-h-screen items-center justify-center bg-background p-4">
-        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-xs">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center shadow-sm">
           <div
             className={`mx-auto mb-4 flex size-14 items-center justify-center rounded-2xl ${
-              disabled || rejected ? "bg-red-50 text-red-600" : "bg-amber-50 text-amber-700"
+              disabled || rejected ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-900"
             }`}
           >
             <ShieldAlert className="size-6" aria-hidden="true" />
           </div>
-          <p className="text-xs font-semibold text-muted-foreground">{site.name}</p>
-          <h1 className="mt-1 text-lg font-bold text-foreground">
+          <p className="text-xs font-bold text-muted-foreground">{site.name}</p>
+          <h1 className="mt-1 text-lg font-extrabold text-foreground">
             {disabled ? "החשבון הושבת" : rejected ? "בקשת הגישה נדחתה" : "החשבון ממתין לאישור מנהל"}
           </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
+          <p className="mt-2 text-sm font-medium text-muted-foreground">
             {disabled
               ? "הגישה לחשבון זה הושבתה על ידי מנהל המערכת."
               : rejected
