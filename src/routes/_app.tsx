@@ -299,35 +299,32 @@ function AppLayout() {
   const safeCan = typeof can === "function" ? can : () => false;
   const isDepartmentManager = (profile.role as string) === "department_manager";
 
+  // בודק אם למשתמש יש הרשאות ספציפיות מעבר לברירת המחדל של טכנאי שטח רגיל
+  const hasCustomModuleAccess = (
+    ["clients", "finance", "quotes", "users", "backup", "search"] as const
+  ).some((m) => safeCan(m, "view")) ||
+    safeCan("equipment", "edit") ||
+    safeCan("office", "edit") ||
+    safeCan("calendar", "edit") ||
+    safeCan("crew", "edit");
+
   const forceCrewPreview =
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("crew_ui") === "1";
 
   const isPlainCrewTechnician =
-    (profile.role === "crew" && !isAdmin && !isSuperAdmin) || forceCrewPreview;
+    (profile.role === "crew" && !isAdmin && !isSuperAdmin && !hasCustomModuleAccess) || forceCrewPreview;
 
   if (isPlainCrewTechnician) {
     return <TechnicianMobileApp initialTab="attendance" />;
   }
 
-  const fullScope = isFullScope(profile, Boolean(isAdmin || isSuperAdmin)) || isDepartmentManager;
-  const isDeptAllowedPath =
-    pathname === "/" ||
-    DEPARTMENT_MANAGER_ALLOWED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  // מי שיש לו הרשאות מותאמות אישית או תפקיד ניהולי — נכנס למערכת המלאה לפי ההרשאות שלו בפועל
+  const fullScope =
+    isFullScope(profile, Boolean(isAdmin || isSuperAdmin)) ||
+    isDepartmentManager ||
+    hasCustomModuleAccess;
 
-  const blocked = fullScope
-    ? isDepartmentManager && !isAdmin && !isSuperAdmin
-      ? !isDeptAllowedPath || !canAccessPath(pathname, safeCan)
-      : !canAccessPath(pathname, safeCan)
-    : pathname === "/clients" ||
-      pathname.startsWith("/clients/") ||
-      pathname === "/finance" ||
-      pathname.startsWith("/finance/") ||
-      pathname === "/quotes" ||
-      pathname.startsWith("/quotes/") ||
-      pathname === "/backup" ||
-      pathname.startsWith("/backup/") ||
-      pathname === "/users" ||
-      pathname.startsWith("/users/");
+  const blocked = !canAccessPath(pathname, safeCan);
 
   return (
     <AppShell profile={profile} isAdmin={Boolean(isAdmin)} isSuperAdmin={Boolean(isSuperAdmin)} can={safeCan} onLogout={logout}>
