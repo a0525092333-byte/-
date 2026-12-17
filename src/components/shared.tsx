@@ -9,24 +9,24 @@ import { initials } from "@/lib/format";
 import { EVENT_STATUS_SOLID, formatStatusLabel } from "@/lib/status-labels";
 
 const STATUS_STYLES: Record<string, string> = {
-  ממתין: "bg-amber-50 text-amber-800 border-amber-200",
-  באיחור: "bg-red-50 text-red-700 border-red-200",
-  חלקי: "bg-amber-50 text-amber-800 border-amber-200",
-  "לא שולם": "bg-red-50 text-red-700 border-red-200",
-  משובץ: "bg-slate-100 text-slate-700 border-slate-200",
-  אושר: "bg-blue-50 text-blue-800 border-blue-200",
-  הגיע: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  "לא הגיע": "bg-red-50 text-red-700 border-red-200",
-  במחסן: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  בשטח: "bg-blue-50 text-blue-800 border-blue-200",
-  בתיקון: "bg-amber-50 text-amber-800 border-amber-200",
-  הוגש: "bg-blue-50 text-blue-800 border-blue-200",
-  מאושר: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  טיוטה: "bg-slate-100 text-slate-700 border-slate-200",
-  נשלחה: "bg-blue-50 text-blue-800 border-blue-200",
-  מאושרת: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  נדחתה: "bg-red-50 text-red-800 border-red-200",
-  בוטלה: "bg-slate-100 text-slate-600 border-slate-200",
+  ממתין: "bg-amber-100/90 text-amber-950 border-amber-300",
+  באיחור: "bg-red-100/90 text-red-950 border-red-300",
+  חלקי: "bg-amber-100/90 text-amber-950 border-amber-300",
+  "לא שולם": "bg-red-100/90 text-red-950 border-red-300",
+  משובץ: "bg-slate-100 text-slate-900 border-slate-300",
+  אושר: "bg-blue-100/90 text-blue-950 border-blue-300",
+  הגיע: "bg-emerald-100/90 text-emerald-950 border-emerald-300",
+  "לא הגיע": "bg-red-100/90 text-red-950 border-red-300",
+  במחסן: "bg-emerald-100/90 text-emerald-950 border-emerald-300",
+  בשטח: "bg-blue-100/90 text-blue-950 border-blue-300",
+  בתיקון: "bg-amber-100/90 text-amber-950 border-amber-300",
+  הוגש: "bg-blue-100/90 text-blue-950 border-blue-300",
+  מאושר: "bg-emerald-100/90 text-emerald-950 border-emerald-300",
+  טיוטה: "bg-slate-100 text-slate-800 border-slate-300",
+  נשלחה: "bg-blue-100/90 text-blue-950 border-blue-300",
+  מאושרת: "bg-emerald-100/90 text-emerald-950 border-emerald-300",
+  נדחתה: "bg-red-100/90 text-red-950 border-red-300",
+  בוטלה: "bg-slate-100 text-slate-700 border-slate-300",
   ...EVENT_STATUS_SOLID,
 };
 
@@ -35,12 +35,12 @@ export function StatusPill({ status, className }: { status: string | null | unde
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold whitespace-nowrap",
         STATUS_STYLES[key] ?? "bg-muted text-muted-foreground border-border",
         className,
       )}
     >
-      <span className="size-1.5 rounded-full bg-current opacity-70" aria-hidden="true" />
+      <span className="size-1.5 rounded-full bg-current opacity-80" aria-hidden="true" />
       {formatStatusLabel(key)}
     </span>
   );
@@ -61,11 +61,11 @@ export function EmptyState({
 }) {
   return (
     <div className={cn("flex flex-col items-center justify-center px-6 py-14 text-center", className)}>
-      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-900">
         <Icon className="size-6" aria-hidden="true" />
       </div>
-      <h3 className="text-base font-semibold text-foreground">{title}</h3>
-      {description ? <p className="mt-1 max-w-sm text-sm text-muted-foreground">{description}</p> : null}
+      <h3 className="text-base font-bold text-foreground">{title}</h3>
+      {description ? <p className="mt-1 max-w-sm text-sm font-medium text-muted-foreground">{description}</p> : null}
       {action ? <div className="mt-5">{action}</div> : null}
     </div>
   );
@@ -82,11 +82,11 @@ export function ErrorState({
 }) {
   return (
     <div className={cn("flex flex-col items-center justify-center px-6 py-14 text-center", className)}>
-      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-red-50 text-red-600">
+      <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-red-100 text-red-700">
         <AlertTriangle className="size-6" aria-hidden="true" />
       </div>
-      <h3 className="text-base font-semibold text-foreground">לא הצלחנו לטעון את הנתונים</h3>
-      <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+      <h3 className="text-base font-bold text-foreground">לא הצלחנו לטעון את הנתונים</h3>
+      <p className="mt-1 max-w-sm text-sm font-medium text-muted-foreground">
         {message || "אירעה תקלה זמנית. בדוק את החיבור ונסה שוב."}
       </p>
       {onRetry ? (
@@ -103,17 +103,17 @@ export function PageSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="טוען נתונים">
       <div className="space-y-2">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-4 w-72" />
+        <Skeleton className="h-8 w-48 rounded-xl" />
+        <Skeleton className="h-4 w-72 rounded-lg" />
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-28 rounded-xl" />
+          <Skeleton key={i} className="h-28 rounded-2xl" />
         ))}
       </div>
       <div className="space-y-3">
         {Array.from({ length: rows }).map((_, i) => (
-          <Skeleton key={i} className="h-16 rounded-xl" />
+          <Skeleton key={i} className="h-16 rounded-2xl" />
         ))}
       </div>
     </div>
@@ -132,8 +132,8 @@ export function PageHeader({
   return (
     <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">{title}</h1>
-        {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+        <h1 className="text-2xl font-extrabold tracking-tight text-foreground sm:text-3xl">{title}</h1>
+        {description ? <p className="mt-1 text-sm font-medium text-muted-foreground">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
@@ -154,22 +154,22 @@ export function StatCard({
   tone?: "default" | "green" | "amber" | "red" | "blue";
 }) {
   const tones: Record<string, string> = {
-    default: "bg-accent text-accent-foreground",
-    green: "bg-emerald-50 text-emerald-700",
-    amber: "bg-amber-50 text-amber-700",
-    red: "bg-red-50 text-red-700",
-    blue: "bg-blue-50 text-blue-700",
+    default: "bg-slate-900 text-amber-400",
+    green: "bg-emerald-100 text-emerald-800",
+    amber: "bg-amber-100 text-amber-900",
+    red: "bg-red-100 text-red-800",
+    blue: "bg-blue-100 text-blue-800",
   };
   return (
-    <Card className="card-soft border-border/80 py-0">
+    <Card className="card-soft rounded-2xl border-border py-0">
       <CardContent className="flex items-start justify-between gap-3 p-4 sm:p-5">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">{label}</p>
-          <p className="num mt-1.5 text-2xl font-bold tracking-tight text-foreground">{value}</p>
-          {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
+          <p className="text-xs font-bold text-muted-foreground">{label}</p>
+          <p className="num mt-1.5 text-2xl font-extrabold tracking-tight text-foreground">{value}</p>
+          {hint ? <p className="mt-1 text-xs font-medium text-muted-foreground">{hint}</p> : null}
         </div>
         {Icon ? (
-          <div className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl", tones[tone])}>
+          <div className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl", tones[tone])}>
             <Icon className="size-5" aria-hidden="true" />
           </div>
         ) : null}
@@ -194,11 +194,11 @@ export function SectionCard({
   bodyClassName?: string;
 }) {
   return (
-    <Card className={cn("card-soft gap-0 border-border/80 py-0", className)}>
-      <div className="flex items-center justify-between gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
+    <Card className={cn("card-soft gap-0 rounded-2xl border-border py-0", className)}>
+      <div className="flex items-center justify-between gap-3 border-b border-border/80 px-4 py-3.5 sm:px-5">
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-          {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
+          <h2 className="text-sm font-extrabold text-foreground">{title}</h2>
+          {description ? <p className="mt-0.5 text-xs font-medium text-muted-foreground">{description}</p> : null}
         </div>
         {action}
       </div>
@@ -211,7 +211,7 @@ export function Avatar({ name, className }: { name: string | null | undefined; c
   return (
     <span
       className={cn(
-        "flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-semibold text-accent-foreground",
+        "flex size-9 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-extrabold text-amber-400",
         className,
       )}
       aria-hidden="true"
@@ -224,11 +224,11 @@ export function Avatar({ name, className }: { name: string | null | undefined; c
 export function NoAccess({ moduleLabel }: { moduleLabel?: string }) {
   return (
     <div className="mx-auto flex max-w-md flex-col items-center px-6 py-20 text-center">
-      <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-red-50 text-red-600">
+      <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-red-100 text-red-700">
         <AlertTriangle className="size-7" aria-hidden="true" />
       </div>
-      <h1 className="text-xl font-bold text-foreground">אין הרשאה</h1>
-      <p className="mt-2 text-sm text-muted-foreground">
+      <h1 className="text-xl font-extrabold text-foreground">אין הרשאה</h1>
+      <p className="mt-2 text-sm font-medium text-muted-foreground">
         {moduleLabel ? `אין לך הרשאה לצפות ב${moduleLabel}.` : "אין לך הרשאה לצפות בעמוד הזה."} פנה למנהל המערכת
         כדי לקבל גישה.
       </p>
