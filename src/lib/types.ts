@@ -1,4 +1,4 @@
-export type Role = "admin" | "sales" | "accounting" | "crew" | "warehouse";
+export type Role = "admin" | "sales" | "accounting" | "department_manager" | "crew" | "warehouse";
 export type Module = "calendar" | "clients" | "finance" | "crew" | "equipment" | "users" | "attendance" | "quotes" | "office" | "backup" | "search";
 
 export type Profile = {
