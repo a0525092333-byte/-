@@ -3,7 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   CalendarDays, Camera, Car, ChevronDown, ChevronUp, ClipboardList, Clock,
-  ExternalLink, FileText, Loader2, Plus, Receipt, X,
+  ExternalLink, FileText, Loader2, Pencil, Plus, Receipt, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
@@ -95,7 +95,6 @@ function AttendancePage() {
   const [shiftEditEntry, setShiftEditEntry] = useState<TimeEntry | null>(null);
   const [month, setMonth] = useState(() => monthKeyOf(new Date()));
 
-  // חלונית סיום משמרת (הוצאות נוספות + קבלה + רכב אישי אם אושר בשיבוץ)
   const [clockOutOpen, setClockOutOpen] = useState(false);
   const [breakInput, setBreakInput] = useState("0");
   const [kmInput, setKmInput] = useState("");
@@ -106,7 +105,6 @@ function AttendancePage() {
   const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
   const [receiptCompressing, setReceiptCompressing] = useState(false);
 
-  // תצוגת תמונת קבלה
   const [viewingReceiptId, setViewingReceiptId] = useState<string | null>(null);
   const receiptImageQ = useQuery({
     queryKey: ["attendance_receipt_img", viewingReceiptId],
@@ -141,7 +139,6 @@ function AttendancePage() {
     [entries, user?.id],
   );
 
-  // מזהה כל משמרת פתוחה של העובד (גם אם נפתחה אתמול או לפני יומיים ועברה את חצות / 24 שעות)
   const openEntry = useMemo(
     () =>
       myEntries
@@ -150,7 +147,6 @@ function AttendancePage() {
     [myEntries],
   );
 
-  // בדיקה בטבלת השיבוצים האם לעובד אושר שימוש ברכב אישי במשמרת הנוכחית
   const personalCarDispatchQ = useQuery({
     queryKey: ["my_personal_car_dispatch", myCrewMember?.id, openEntry?.work_date, todayISO()],
     enabled: Boolean(myCrewMember?.id && openEntry?.work_date),
@@ -414,9 +410,6 @@ function AttendancePage() {
 
     setBusy(true);
     const tags: string[] = [];
-    if (payload.rate_percent && payload.rate_percent !== 100) {
-      tags.push(`[תעריף ${payload.rate_percent}%]`);
-    }
     if (Number(payload.commute_expense) > 0) {
       tags.push(`[נסיעות ₪${Number(payload.commute_expense).toFixed(2)}]`);
     }
@@ -453,7 +446,7 @@ function AttendancePage() {
         entry_id: shiftEditEntry.id,
         add_type: "bonus",
         hours: 0,
-        rate: Number(payload.rate_percent || 100) / 100,
+        rate: 1,
         amount: Number(payload.bonus_amount),
         note: "בונוס משמרת",
       });
@@ -627,7 +620,7 @@ function AttendancePage() {
                     description="לחץ על כפתור הכניסה למעלה כדי להתחיל משמרת."
                   />
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {recent.map((entry) => {
                       const adds = additionsFor(entry.id);
                       const entryReceipts = receiptsByEntry[entry.id] ?? [];
@@ -639,12 +632,25 @@ function AttendancePage() {
                       return (
                         <div
                           key={entry.id}
-                          className="flex w-full flex-col gap-2 rounded-xl border border-border/70 p-3 text-start transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
+                          role={isEditableEntry ? "button" : undefined}
+                          tabIndex={isEditableEntry ? 0 : undefined}
+                          onClick={() => {
+                            if (isEditableEntry) openEdit(entry);
+                          }}
+                          onKeyDown={(e) => {
+                            if (isEditableEntry && (e.key === "Enter" || e.key === " ")) {
+                              e.preventDefault();
+                              openEdit(entry);
+                            }
+                          }}
+                          className={`flex w-full flex-col gap-2 rounded-2xl border border-border/80 bg-card p-3.5 text-start transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                            isEditableEntry ? "cursor-pointer hover:border-slate-300 hover:bg-muted/40 active:scale-[0.995]" : ""
+                          }`}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <p className="text-sm font-semibold text-foreground">{dateShort(entry.work_date)}</p>
-                              <span className="text-xs text-muted-foreground">{weekdayShort(entry.work_date)}</span>
+                              <p className="text-sm font-extrabold text-foreground">{dateShort(entry.work_date)}</p>
+                              <span className="text-xs font-semibold text-muted-foreground">{weekdayShort(entry.work_date)}</span>
                               {endDate ? (
                                 <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
                                   עד {dateShort(endDate)}
@@ -664,14 +670,17 @@ function AttendancePage() {
                             <ManualFlags entry={entry} profiles={isAdmin ? profiles : profile ? [profile] : []} />
                           </div>
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <div
+                            className="flex shrink-0 flex-wrap items-center gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {entryReceipts.map((rcp, idx) => (
                               <Button
                                 key={rcp.id}
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                className="h-8 border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                                className="h-9 border-emerald-200 bg-emerald-50 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                                 onClick={() => setViewingReceiptId(rcp.id)}
                               >
                                 <Receipt className="size-3.5" />
@@ -679,9 +688,12 @@ function AttendancePage() {
                               </Button>
                             ))}
                             {isEditableEntry ? (
-                              <Button type="button" size="sm" variant="ghost" className="h-8 text-xs text-primary" onClick={() => openEdit(entry)}>
-                                עריכה / פתיחה
-                              </Button>
+                              <span
+                                aria-hidden="true"
+                                className="flex size-9 items-center justify-center rounded-xl border border-border bg-slate-50 text-slate-700"
+                              >
+                                <Pencil className="size-4" />
+                              </span>
                             ) : null}
                           </div>
                         </div>
@@ -712,7 +724,6 @@ function AttendancePage() {
         </div>
       ) : null}
 
-      {/* חלונית סיום משמרת */}
       <Dialog
         open={clockOutOpen}
         onOpenChange={(v) => { if (!busy && !receiptCompressing) setClockOutOpen(v); }}
@@ -880,7 +891,6 @@ function AttendancePage() {
         </div>
       </Dialog>
 
-      {/* חלונית צפייה בתמונת קבלה שמורה */}
       <Dialog
         open={Boolean(viewingReceiptId)}
         onOpenChange={(v) => { if (!v) setViewingReceiptId(null); }}
