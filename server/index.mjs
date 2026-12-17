@@ -23,6 +23,13 @@ import {
   syncAccountingRolePermissions,
 } from "./accounting-hub.mjs";
 
+let pwaShiftsMod = null;
+try {
+  pwaShiftsMod = await import("./pwa-and-shifts.mjs");
+} catch (err) {
+  console.error("[server] failed to load ./pwa-and-shifts.mjs:", err);
+}
+
 const directDataMod = await import("./direct-data.mjs").catch(() => null);
 const pwaShiftsMod = await import("./pwa-and-shifts.mjs")
   .catch(() => import("../pwa-and-shifts.mjs"))
