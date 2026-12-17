@@ -33,6 +33,7 @@ import { getAccessToken, signOut } from "@/integrations/neon/auth";
 import { db } from "@/integrations/neon/client";
 import { fetchEventReport, type EventReport } from "@/lib/event-report";
 import { notifyDataChanged } from "@/lib/data-events";
+import { ShiftEditModal, type ShiftEditPayload } from "@/components/attendance/ShiftEditModal";
 
 export type TechnicianTab = "attendance" | "assignments" | "venues" | "hours";
 
@@ -127,6 +128,7 @@ type BootstrapResponse = {
     email: string;
     phone: string | null;
     role: string;
+    hourly_rate?: number | null;
   };
   activeEntry: CrewTimeEntry | null;
   monthEntries: CrewTimeEntry[];
@@ -360,6 +362,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   const [manualNote, setManualNote] = useState("");
   const [manualBusy, setManualBusy] = useState(false);
 
+  const [editingEntry, setEditingEntry] = useState<CrewTimeEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CrewTimeEntry | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -570,6 +573,34 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
     }
   }
 
+  async function handleSaveEditedShift(payload: ShiftEditPayload) {
+    try {
+      await authedApiFetch("/api/crew-mobile/update-entry", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setEditingEntry(null);
+      await refreshAll();
+      toast.success("הדיווח עודכן בהצלחה");
+    } catch (err: any) {
+      toast.error(err?.message || "לא הצלחנו לשמור את השינויים");
+    }
+  }
+
+  async function handleDeleteFromModal(entryId: string) {
+    if (!entryId) return;
+    try {
+      await authedApiFetch(`/api/shifts/${encodeURIComponent(entryId)}`, {
+        method: "DELETE",
+      });
+      setEditingEntry(null);
+      await refreshAll();
+      toast.success("דיווח המשמרת נמחק");
+    } catch (err: any) {
+      toast.error(err?.message || "מחיקת המשמרת נכשלה");
+    }
+  }
+
   async function confirmDeleteShift() {
     if (!deleteTarget || deleteBusy) return;
     setDeleteBusy(true);
@@ -647,6 +678,11 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
     }
     return cells;
   }, [monthKey, assignedEvents]);
+
+  const effectiveHourlyRate =
+    Number(data?.profile?.hourly_rate) ||
+    Number((profile as { hourly_rate?: number | null } | null)?.hourly_rate) ||
+    0;
 
   return (
     <div dir="rtl" className="min-h-[100dvh] bg-white text-slate-900 flex flex-col select-none print:bg-white">
@@ -1144,8 +1180,26 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   const isApproved = entry.status === "approved" || Boolean(entry.approved_at);
                   const isOpen = !entry.end_time;
                   const hrs = calcEntryHours(entry);
+                  const canEditShift = !isApproved;
+
                   return (
-                    <div key={entry.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5">
+                    <div
+                      key={entry.id}
+                      role={canEditShift ? "button" : undefined}
+                      tabIndex={canEditShift ? 0 : undefined}
+                      onClick={() => {
+                        if (canEditShift) setEditingEntry(entry);
+                      }}
+                      onKeyDown={(e) => {
+                        if (canEditShift && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          setEditingEntry(entry);
+                        }
+                      }}
+                      className={`flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 transition ${
+                        canEditShift ? "cursor-pointer hover:border-slate-300 hover:bg-slate-50/70 active:scale-[0.99]" : ""
+                      }`}
+                    >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-extrabold text-slate-900">{formatShortDateHe(entry.work_date)}</span>
@@ -1176,7 +1230,10 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                       {!isApproved ? (
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(entry)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteTarget(entry);
+                          }}
                           className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-red-100 bg-red-50 text-red-600 active:bg-red-100"
                           aria-label="מחיקת דיווח משמרת"
                           title="מחיקת משמרת"
@@ -1285,6 +1342,21 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
           })}
         </div>
       </nav>
+
+      {editingEntry ? (
+        <ShiftEditModal
+          entry={editingEntry}
+          lang="he"
+          hourlyRate={effectiveHourlyRate}
+          onClose={() => setEditingEntry(null)}
+          onSave={handleSaveEditedShift}
+          onDelete={
+            editingEntry.status === "approved" || Boolean(editingEntry.approved_at)
+              ? undefined
+              : handleDeleteFromModal
+          }
+        />
+      ) : null}
 
       {clockOutSheetOpen && activeEntry ? (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 print:hidden">
