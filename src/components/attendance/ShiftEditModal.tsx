@@ -342,8 +342,8 @@ export function ShiftEditModal({
   }
 
   return (
-    <div dir={dir} className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[#F2F4F8] pb-28 text-[#111827]">
-      <div className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-[#F2F4F8]/95 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur">
+    <div dir={dir} className="fixed inset-0 z-50 flex flex-col bg-[#F2F4F8] text-[#111827]">
+      <div className="fixed inset-x-0 top-0 z-30 flex items-center justify-between border-b border-slate-200/80 bg-[#F2F4F8]/95 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur">
         <button
           type="button"
           onClick={onClose}
@@ -363,131 +363,133 @@ export function ShiftEditModal({
         </button>
       </div>
 
-      <div className="mx-auto w-full max-w-xl space-y-5 px-4 pt-4">
-        <div className="grid grid-cols-3 divide-x divide-x-reverse divide-gray-100 rounded-3xl bg-white px-2 py-4 text-center shadow-sm">
-          <div>
-            <div className="text-base font-extrabold text-[#16A34A]">₪{earningsValue.toFixed(2)}</div>
-            <div className="mt-0.5 text-xs text-gray-400">{t.earnings}</div>
-          </div>
-          <div>
-            <div className="text-base font-extrabold text-[#111827]">{workedText}</div>
-            <div className="mt-0.5 text-xs text-gray-400">{t.worked}</div>
-          </div>
-          <div>
-            <div className="text-base font-extrabold text-[#EA580C]">{breakMinutes}m</div>
-            <div className="mt-0.5 text-xs text-gray-400">{t.breakLabel}</div>
-          </div>
-        </div>
-
-        <div>
-          <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.clockTimes}</div>
-          <div className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold">{t.entered}</span>
-              <div className="flex items-center gap-2">
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => openDatePicker(startDateInputRef)}
-                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
-                  >
-                    {formatDateBadge(workDate, normalizedLang)}
-                  </button>
-                  <input
-                    ref={startDateInputRef}
-                    type="date"
-                    value={workDate}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setWorkDate(next);
-                      if (!endDate || endDate < next) setEndDate(next);
-                    }}
-                    className="sr-only"
-                    tabIndex={-1}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPickerTarget("start")}
-                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
-                >
-                  {startTime || "08:00"}
-                </button>
-              </div>
+      <div className="flex-1 overflow-y-auto px-4 pt-[calc(4.75rem+env(safe-area-inset-top))] pb-28">
+        <div className="mx-auto w-full max-w-xl space-y-5">
+          <div className="grid grid-cols-3 divide-x divide-x-reverse divide-gray-100 rounded-3xl bg-white px-2 py-4 text-center shadow-sm">
+            <div>
+              <div className="text-base font-extrabold text-[#16A34A]">₪{earningsValue.toFixed(2)}</div>
+              <div className="mt-0.5 text-xs text-gray-400">{t.earnings}</div>
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
-              <span className="text-sm font-semibold">{t.left}</span>
-              <div className="flex items-center gap-2">
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => openDatePicker(endDateInputRef)}
-                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
-                  >
-                    {endTime ? formatDateBadge(endDate || workDate, normalizedLang) : t.notEnded}
-                  </button>
-                  <input
-                    ref={endDateInputRef}
-                    type="date"
-                    value={endDate || workDate}
-                    min={workDate || undefined}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="sr-only"
-                    tabIndex={-1}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPickerTarget("end")}
-                  className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
-                >
-                  {endTime || "17:00"}
-                </button>
-              </div>
+            <div>
+              <div className="text-base font-extrabold text-[#111827]">{workedText}</div>
+              <div className="mt-0.5 text-xs text-gray-400">{t.worked}</div>
+            </div>
+            <div>
+              <div className="text-base font-extrabold text-[#EA580C]">{breakMinutes}m</div>
+              <div className="mt-0.5 text-xs text-gray-400">{t.breakLabel}</div>
             </div>
           </div>
-        </div>
 
-        <div>
-          <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.commute}</div>
-          <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 shadow-sm">
-            <span className="font-bold text-gray-400">₪</span>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={commuteExpense}
-              onChange={(e) => setCommuteExpense(Number(e.target.value) || 0)}
-              className="w-full bg-transparent text-sm font-semibold outline-none"
+          <div>
+            <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.clockTimes}</div>
+            <div className="space-y-3 rounded-3xl bg-white p-4 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold">{t.entered}</span>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => openDatePicker(startDateInputRef)}
+                      className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
+                    >
+                      {formatDateBadge(workDate, normalizedLang)}
+                    </button>
+                    <input
+                      ref={startDateInputRef}
+                      type="date"
+                      value={workDate}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setWorkDate(next);
+                        if (!endDate || endDate < next) setEndDate(next);
+                      }}
+                      className="sr-only"
+                      tabIndex={-1}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget("start")}
+                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
+                  >
+                    {startTime || "08:00"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
+                <span className="text-sm font-semibold">{t.left}</span>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => openDatePicker(endDateInputRef)}
+                      className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
+                    >
+                      {endTime ? formatDateBadge(endDate || workDate, normalizedLang) : t.notEnded}
+                    </button>
+                    <input
+                      ref={endDateInputRef}
+                      type="date"
+                      value={endDate || workDate}
+                      min={workDate || undefined}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      className="sr-only"
+                      tabIndex={-1}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget("end")}
+                    className="rounded-xl bg-gray-100 px-3 py-1.5 text-center text-sm font-semibold hover:bg-gray-200/70"
+                  >
+                    {endTime || "17:00"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.commute}</div>
+            <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 shadow-sm">
+              <span className="font-bold text-gray-400">₪</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={commuteExpense}
+                onChange={(e) => setCommuteExpense(Number(e.target.value) || 0)}
+                className="w-full bg-transparent text-sm font-semibold outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.bonus}</div>
+            <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 shadow-sm">
+              <span className="font-bold text-gray-400">₪</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={bonusAmount}
+                onChange={(e) => setBonusAmount(Number(e.target.value) || 0)}
+                className="w-full bg-transparent text-sm font-semibold outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.notes}</div>
+            <textarea
+              rows={4}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder={t.notesPlaceholder}
+              className="w-full resize-none rounded-3xl bg-white p-4 text-sm shadow-sm outline-none"
             />
           </div>
-        </div>
-
-        <div>
-          <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.bonus}</div>
-          <div className="flex items-center gap-2 rounded-2xl bg-white px-4 py-3 shadow-sm">
-            <span className="font-bold text-gray-400">₪</span>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={bonusAmount}
-              onChange={(e) => setBonusAmount(Number(e.target.value) || 0)}
-              className="w-full bg-transparent text-sm font-semibold outline-none"
-            />
-          </div>
-        </div>
-
-        <div>
-          <div className="mb-2 px-1 text-sm font-medium text-gray-500">{t.notes}</div>
-          <textarea
-            rows={4}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder={t.notesPlaceholder}
-            className="w-full resize-none rounded-3xl bg-white p-4 text-sm shadow-sm outline-none"
-          />
         </div>
       </div>
 
@@ -519,7 +521,7 @@ export function ShiftEditModal({
         />
       ) : null}
 
-      <div className="pointer-events-none fixed inset-x-0 bottom-5 flex items-center justify-center gap-3 px-4">
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-20 flex items-center justify-center gap-3 px-4">
         <div className="pointer-events-auto flex items-center gap-3">
           <button
             type="button"
