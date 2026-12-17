@@ -34,6 +34,7 @@ import { db } from "@/integrations/neon/client";
 import { fetchEventReport, type EventReport } from "@/lib/event-report";
 import { notifyDataChanged } from "@/lib/data-events";
 import { ShiftEditModal, type ShiftEditPayload } from "@/components/attendance/ShiftEditModal";
+import { BrandLoader } from "@/components/brand-loader";
 
 export type TechnicianTab = "attendance" | "assignments" | "venues" | "hours";
 
@@ -698,10 +699,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col px-4 pb-28 pt-4 print:hidden">
         {bootstrapQ.isLoading ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-slate-400">
-            <RefreshCw className="size-7 animate-spin text-emerald-600" />
-            <p className="text-base font-medium">טוען נתוני שטח…</p>
-          </div>
+          <BrandLoader label="טוען נתוני שטח…" className="flex-1" />
         ) : bootstrapQ.isError ? (
           <div className="my-auto rounded-2xl border border-red-200 bg-red-50 p-5 text-center">
             <p className="text-base font-bold text-red-800">לא הצלחנו לטעון את הנתונים</p>
@@ -1670,7 +1668,7 @@ function FullEventReportOverlay({
 
   return (
     <div dir="rtl" className="fixed inset-0 z-50 flex flex-col bg-white overflow-y-auto print:static print:overflow-visible">
-      <div className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-950 px-4 py-3 text-white print:hidden">
+      <div className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-950 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 text-white print:hidden">
         <button
           type="button"
           onClick={onClose}
@@ -1691,10 +1689,7 @@ function FullEventReportOverlay({
 
       <div className="mx-auto w-full max-w-3xl flex-1 p-4 pb-12 print:max-w-none print:p-6">
         {loading ? (
-          <div className="flex flex-col items-center justify-center gap-3 py-20 text-slate-500 print:hidden">
-            <RefreshCw className="size-7 animate-spin text-slate-800" />
-            <p className="text-base font-semibold">טוען דוח אירוע מלא ומפרט ציוד…</p>
-          </div>
+          <BrandLoader label="טוען דוח אירוע מלא ומפרט ציוד…" className="py-16" />
         ) : errorMessage || !report || !ev ? (
           <div className="my-8 rounded-2xl border border-red-200 bg-red-50 p-5 text-center print:hidden">
             <p className="text-base font-extrabold text-red-800">{errorMessage || "דוח האירוע לא נמצא"}</p>
