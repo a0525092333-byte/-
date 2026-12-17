@@ -56,6 +56,19 @@ function GlobalSmartBackBar() {
   );
 }
 
+const DEPARTMENT_MANAGER_ALLOWED_PREFIXES = [
+  "/calendar",
+  "/events",
+  "/crew",
+  "/equipment",
+  "/quotes",
+  "/office",
+  "/attendance",
+  "/attendance-report",
+  "/my-documents",
+  "/settings",
+];
+
 function AppLayout() {
   useNavigationMemory();
   const qc = useQueryClient();
@@ -283,18 +296,28 @@ function AppLayout() {
     return <Outlet />;
   }
 
+  const safeCan = typeof can === "function" ? can : () => false;
+  const isDepartmentManager = (profile.role as string) === "department_manager";
+
   const forceCrewPreview =
     typeof window !== "undefined" && new URLSearchParams(window.location.search).get("crew_ui") === "1";
-  const isCrewTechnician = (profile.role === "crew" && !isAdmin && !isSuperAdmin) || forceCrewPreview;
 
-  if (isCrewTechnician) {
+  const isPlainCrewTechnician =
+    (profile.role === "crew" && !isAdmin && !isSuperAdmin) || forceCrewPreview;
+
+  if (isPlainCrewTechnician) {
     return <TechnicianMobileApp initialTab="attendance" />;
   }
 
-  const fullScope = isFullScope(profile, Boolean(isAdmin || isSuperAdmin));
-  const safeCan = typeof can === "function" ? can : () => false;
+  const fullScope = isFullScope(profile, Boolean(isAdmin || isSuperAdmin)) || isDepartmentManager;
+  const isDeptAllowedPath =
+    pathname === "/" ||
+    DEPARTMENT_MANAGER_ALLOWED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+
   const blocked = fullScope
-    ? !canAccessPath(pathname, safeCan)
+    ? isDepartmentManager && !isAdmin && !isSuperAdmin
+      ? !isDeptAllowedPath || !canAccessPath(pathname, safeCan)
+      : !canAccessPath(pathname, safeCan)
     : pathname === "/clients" ||
       pathname.startsWith("/clients/") ||
       pathname === "/finance" ||
