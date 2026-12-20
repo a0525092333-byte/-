@@ -1,7 +1,7 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileUp, Loader2, Upload } from "lucide-react";
+import { Check, ChevronDown, FileUp, Loader2, Upload, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { FloatingWindow } from "@/components/floating-window";
 import { Button } from "@/components/ui/button";
@@ -9,9 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Field, Select } from "@/components/ui/controls";
 import { LtrText } from "@/components/shared";
 import { useSession } from "@/hooks/use-session";
-import { useCompanySettings } from "@/hooks/use-data";
+import { useClients, useCompanySettings } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
-import { createClient, findClientByName } from "@/lib/clients";
+import { createClient, findClientByName, normalizeClientName } from "@/lib/clients";
 import { saveQuote } from "@/lib/quote-save";
 import { computeQuoteTotals, money2, nextQuoteNumber } from "@/lib/quotes";
 import { todayISO } from "@/lib/format";
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import type { Client } from "@/lib/types";
 
 type FormState = {
+  clientId: string;
   clientName: string;
   venue: string;
   eventDate: string;
@@ -33,6 +34,7 @@ type FormState = {
 
 function emptyForm(): FormState {
   return {
+    clientId: "",
     clientName: "",
     eventDate: "",
     venue: "",
@@ -62,12 +64,20 @@ export function QuoteImportButton() {
 export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { profile, can } = useSession();
   const settingsQ = useCompanySettings(open);
+  const clientsQ = useClients(open);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
+  const clientPickerRef = useRef<HTMLDivElement>(null);
+  const clientInputRef = useRef<HTMLInputElement>(null);
   const fileInputId = useId();
+  const clientListId = useId();
+
   const [parsed, setParsed] = useState<ParsedQuote | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
+  const [clientMenuOpen, setClientMenuOpen] = useState(false);
+  const [isFilteringClients, setIsFilteringClients] = useState(false);
+  const [activeClientIdx, setActiveClientIdx] = useState(-1);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -75,6 +85,66 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
   const [duplicatePrompt, setDuplicatePrompt] = useState(false);
   const [success, setSuccess] = useState<{ eventId: string; quoteNumber: string } | null>(null);
   const canFinance = can("finance", "view");
+
+  const sortedClients = useMemo(
+    () =>
+      [...(clientsQ.data ?? [])].sort((a, b) =>
+        (a.name ?? "").localeCompare(b.name ?? "", "he"),
+      ),
+    [clientsQ.data],
+  );
+
+  const searchTerm = normalizeClientName(form.clientName);
+
+  const visibleClients = useMemo(() => {
+    if (!searchTerm) return sortedClients;
+    const matchesClient = (client: Client) =>
+      normalizeClientName(
+        [client.name, client.contact_name, client.company, client.phone, client.email, client.tax_id]
+          .filter(Boolean)
+          .join(" "),
+      ).includes(searchTerm);
+
+    if (isFilteringClients) {
+      return sortedClients.filter(matchesClient);
+    }
+    const matching: Client[] = [];
+    const rest: Client[] = [];
+    for (const client of sortedClients) {
+      if (matchesClient(client)) matching.push(client);
+      else rest.push(client);
+    }
+    return [...matching, ...rest];
+  }, [sortedClients, searchTerm, isFilteringClients]);
+
+  const exactMatchedClient = useMemo(
+    () =>
+      (form.clientId
+        ? sortedClients.find(
+            (c) => c.id === form.clientId && normalizeClientName(c.name) === searchTerm,
+          )
+        : undefined) ?? (searchTerm ? findClientByName(sortedClients, form.clientName) : undefined),
+    [sortedClients, form.clientId, form.clientName, searchTerm],
+  );
+
+  useEffect(() => {
+    if (!clientMenuOpen) return;
+    function handleOutside(event: PointerEvent) {
+      if (!clientPickerRef.current?.contains(event.target as Node)) {
+        setClientMenuOpen(false);
+        setIsFilteringClients(false);
+        setActiveClientIdx(-1);
+      }
+    }
+    document.addEventListener("pointerdown", handleOutside);
+    return () => document.removeEventListener("pointerdown", handleOutside);
+  }, [clientMenuOpen]);
+
+  useEffect(() => {
+    if (clientMenuOpen && activeClientIdx >= 0) {
+      document.getElementById(`${clientListId}-${activeClientIdx}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeClientIdx, clientListId, clientMenuOpen]);
 
   const totals = useMemo(() => {
     if (!parsed) return null;
@@ -90,9 +160,23 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
     setForm((current) => ({ ...current, [key]: value }));
   }
 
+  function chooseClient(client: Client) {
+    setForm((current) => ({
+      ...current,
+      clientId: client.id,
+      clientName: client.name,
+    }));
+    setClientMenuOpen(false);
+    setIsFilteringClients(false);
+    setActiveClientIdx(-1);
+  }
+
   function reset() {
     setParsed(null);
     setForm(emptyForm());
+    setClientMenuOpen(false);
+    setIsFilteringClients(false);
+    setActiveClientIdx(-1);
     setError(null);
     setBusy(false);
     setDragOver(false);
@@ -126,9 +210,11 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
         return;
       }
       const result = parseQuoteDocument(lines);
+      const matched = result.clientName ? findClientByName(sortedClients, result.clientName) : undefined;
       setParsed(result);
       setForm({
-        clientName: result.clientName ?? "",
+        clientId: matched?.id ?? "",
+        clientName: matched?.name ?? result.clientName ?? "",
         venue: result.venue ?? "",
         eventDate: result.eventDate ?? "",
         quoteDate: result.quoteDate ?? todayISO(),
@@ -146,7 +232,8 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
 
   async function confirmImport(force = false) {
     if (!parsed) return;
-    if (!form.clientName.trim()) {
+    const trimmedClientName = form.clientName.trim();
+    if (!trimmedClientName) {
       setError("נא להזין שם לקוח");
       return;
     }
@@ -158,8 +245,16 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
     setError(null);
     try {
       const eventDate = form.eventDate || form.quoteDate;
-      const { data: clientRows } = await db.from<Client[]>("clients").select("id,name").limit(5000);
-      const existingClient = findClientByName(clientRows ?? [], form.clientName.trim());
+      const clientRows = sortedClients.length
+        ? sortedClients
+        : ((await db.from<Client[]>("clients").select("id,name,phone,address").limit(5000)).data ?? []);
+      const selectedById = form.clientId
+        ? clientRows.find(
+            (c) => c.id === form.clientId && normalizeClientName(c.name) === normalizeClientName(trimmedClientName),
+          )
+        : undefined;
+      const existingClient = selectedById ?? findClientByName(clientRows, trimmedClientName);
+
       if (!force && existingClient) {
         const { data: sameEvents } = await db
           .from<{ id: string }[]>("events")
@@ -180,14 +275,30 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
         }
       }
 
-      const client = await createClient({ name: form.clientName.trim(), phone: parsed.clientPhone, address: parsed.clientAddress });
-      if (client.error || !client.id) throw new Error(client.error?.message || "client");
+      let resolvedClientId: string | null = existingClient?.id ?? null;
+      if (existingClient) {
+        const patch: Record<string, string> = {};
+        if (!existingClient.phone && parsed.clientPhone?.trim()) patch.phone = parsed.clientPhone.trim();
+        if (!existingClient.address && parsed.clientAddress?.trim()) patch.address = parsed.clientAddress.trim();
+        if (Object.keys(patch).length > 0) {
+          await db.from("clients").update(patch).eq("id", existingClient.id);
+        }
+      } else {
+        const created = await createClient({
+          name: trimmedClientName,
+          phone: parsed.clientPhone,
+          address: parsed.clientAddress,
+        });
+        if (created.error || !created.id) throw new Error(created.error?.message || "client");
+        resolvedClientId = created.id;
+      }
+      if (!resolvedClientId) throw new Error("client");
 
       const eventId = crypto.randomUUID();
       const { error: eventError } = await db.from("events").insert({
         id: eventId,
-        title: form.clientName.trim(),
-        client_id: client.id,
+        title: trimmedClientName,
+        client_id: resolvedClientId,
         event_type: "אחר",
         event_date: eventDate,
         start_date: eventDate,
@@ -241,9 +352,9 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
         quote: {
           id: crypto.randomUUID(),
           quote_number: quoteNumber,
-          client_id: client.id,
-          client_name: form.clientName.trim(),
-          client_address: parsed.clientAddress ?? null,
+          client_id: resolvedClientId,
+          client_name: trimmedClientName,
+          client_address: parsed.clientAddress ?? existingClient?.address ?? null,
           venue: form.venue.trim() || null,
           subject: null,
           event_id: eventId,
@@ -286,6 +397,7 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
   }
 
   const warned = (field: string) => Boolean(parsed?.warnings.some((warning) => warning.includes(field)));
+  const clientWarned = warned("שם לקוח") && !form.clientName.trim();
 
   return (
     <FloatingWindow open={open} onClose={close} title="סוכן ייבוא הצעות" storageKey="vincen:quote-import">
@@ -364,8 +476,222 @@ export function QuoteImportWindow({ open, onClose }: { open: boolean; onClose: (
           ) : (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="שם לקוח" htmlFor="qi-client" error={warned("שם לקוח") ? "לא זוהה — נא להשלים" : null}>
-                  <Input id="qi-client" value={form.clientName} onChange={(event) => set("clientName", event.target.value)} className={cn("h-11", warned("שם לקוח") && "border-red-400")} />
+                <Field label="שם לקוח" htmlFor="qi-client" error={clientWarned ? "לא זוהה — נא להשלים" : null}>
+                  <div
+                    ref={clientPickerRef}
+                    data-no-drag
+                    className="relative"
+                    onBlur={(event) => {
+                      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) {
+                        setClientMenuOpen(false);
+                        setIsFilteringClients(false);
+                        setActiveClientIdx(-1);
+                      }
+                    }}
+                  >
+                    <Input
+                      id="qi-client"
+                      ref={clientInputRef}
+                      type="text"
+                      autoComplete="off"
+                      role="combobox"
+                      aria-expanded={clientMenuOpen}
+                      aria-autocomplete="list"
+                      aria-controls={clientMenuOpen ? clientListId : undefined}
+                      aria-activedescendant={
+                        clientMenuOpen && activeClientIdx >= 0 ? `${clientListId}-${activeClientIdx}` : undefined
+                      }
+                      placeholder="הקלד לחיפוש במאגר או הזן לקוח חדש…"
+                      value={form.clientName}
+                      onFocus={() => {
+                        if (!clientMenuOpen) {
+                          setIsFilteringClients(false);
+                          setActiveClientIdx(-1);
+                          setClientMenuOpen(true);
+                        }
+                      }}
+                      onClick={() => {
+                        if (!clientMenuOpen) {
+                          setIsFilteringClients(false);
+                          setActiveClientIdx(-1);
+                          setClientMenuOpen(true);
+                        }
+                      }}
+                      onChange={(event) => {
+                        const val = event.target.value;
+                        const matched = val.trim() ? findClientByName(sortedClients, val) : undefined;
+                        setForm((current) => ({
+                          ...current,
+                          clientName: val,
+                          clientId: matched?.id ?? "",
+                        }));
+                        setIsFilteringClients(true);
+                        setActiveClientIdx(-1);
+                        setClientMenuOpen(true);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape" && clientMenuOpen) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setClientMenuOpen(false);
+                          setIsFilteringClients(false);
+                          setActiveClientIdx(-1);
+                        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                          event.preventDefault();
+                          if (!clientMenuOpen) {
+                            setIsFilteringClients(false);
+                            setClientMenuOpen(true);
+                          }
+                          if (visibleClients.length > 0) {
+                            setActiveClientIdx((idx) =>
+                              event.key === "ArrowDown"
+                                ? Math.min(idx + 1, visibleClients.length - 1)
+                                : Math.max(idx - 1, 0),
+                            );
+                          }
+                        } else if (event.key === "Enter" && clientMenuOpen && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          if (activeClientIdx >= 0 && visibleClients[activeClientIdx]) {
+                            chooseClient(visibleClients[activeClientIdx]);
+                          } else {
+                            setClientMenuOpen(false);
+                            setIsFilteringClients(false);
+                          }
+                        }
+                      }}
+                      className={cn(
+                        "h-11",
+                        form.clientName ? "pe-14" : "pe-9",
+                        clientWarned && "border-red-400",
+                      )}
+                    />
+
+                    <div className="absolute inset-y-0 end-1.5 flex items-center gap-0.5">
+                      {form.clientName ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          title="נקה שם לקוח"
+                          aria-label="נקה שם לקוח"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setForm((current) => ({ ...current, clientId: "", clientName: "" }));
+                            setIsFilteringClients(false);
+                            setActiveClientIdx(-1);
+                            setClientMenuOpen(true);
+                            clientInputRef.current?.focus();
+                          }}
+                          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        title="פתיחת מאגר לקוחות"
+                        aria-label="פתיחת מאגר לקוחות"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          if (clientMenuOpen) {
+                            setClientMenuOpen(false);
+                            setIsFilteringClients(false);
+                            setActiveClientIdx(-1);
+                          } else {
+                            setIsFilteringClients(false);
+                            setActiveClientIdx(-1);
+                            setClientMenuOpen(true);
+                            clientInputRef.current?.focus();
+                          }
+                        }}
+                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <ChevronDown className={cn("size-4 transition-transform", clientMenuOpen && "rotate-180")} />
+                      </button>
+                    </div>
+
+                    {clientMenuOpen ? (
+                      <div
+                        onMouseDown={(event) => event.preventDefault()}
+                        className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-input bg-card shadow-lg"
+                      >
+                        <div
+                          id={clientListId}
+                          role="listbox"
+                          aria-label="מאגר לקוחות"
+                          className="max-h-56 overflow-y-auto overscroll-contain py-1"
+                        >
+                          {clientsQ.isLoading && !sortedClients.length ? (
+                            <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+                              <Loader2 className="size-3.5 animate-spin" />
+                              <span>טוען מאגר לקוחות…</span>
+                            </div>
+                          ) : visibleClients.length > 0 ? (
+                            visibleClients.map((client, index) => {
+                              const isSelected = exactMatchedClient?.id === client.id;
+                              const isActive = activeClientIdx === index;
+                              const meta = [client.contact_name, client.phone, client.company]
+                                .map((v) => v?.trim())
+                                .filter(Boolean)
+                                .filter((v) => normalizeClientName(v) !== normalizeClientName(client.name))
+                                .join(" · ");
+
+                              return (
+                                <button
+                                  key={client.id}
+                                  id={`${clientListId}-${index}`}
+                                  type="button"
+                                  tabIndex={-1}
+                                  role="option"
+                                  aria-selected={isSelected}
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    chooseClient(client);
+                                  }}
+                                  className={cn(
+                                    "flex min-h-10 w-full items-center justify-between gap-2 px-3 py-2 text-start text-sm transition-colors hover:bg-muted",
+                                    (isActive || isSelected) && "bg-muted/80 font-semibold",
+                                  )}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="break-words text-sm text-foreground">{client.name}</p>
+                                    {meta ? (
+                                      <p className="truncate text-xs font-normal text-muted-foreground">{meta}</p>
+                                    ) : null}
+                                  </div>
+                                  {isSelected ? <Check className="size-4 shrink-0 text-primary" /> : null}
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <p role="status" className="px-3 py-2.5 text-xs text-muted-foreground">
+                              לא נמצאו לקוחות תואמים במאגר.
+                            </p>
+                          )}
+                        </div>
+
+                        {form.clientName.trim() && !exactMatchedClient ? (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setClientMenuOpen(false);
+                              setIsFilteringClients(false);
+                            }}
+                            className="flex w-full items-center gap-2 border-t border-border bg-muted/35 px-3 py-2 text-start text-xs font-semibold text-primary transition-colors hover:bg-muted"
+                          >
+                            <UserPlus className="size-3.5 shrink-0" />
+                            <span className="truncate">
+                              לקוח חדש: &quot;{form.clientName.trim()}&quot; (ייווצר אוטומטית)
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </Field>
                 <Field label="מקום האירוע" htmlFor="qi-venue" error={warned("מקום האירוע") ? "לא זוהה — נא להשלים" : null}>
                   <Input id="qi-venue" value={form.venue} onChange={(event) => set("venue", event.target.value)} className={cn("h-11", warned("מקום האירוע") && "border-red-400")} />
