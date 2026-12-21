@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
-  AlertTriangle, ArrowUpDown, CalendarDays, CheckCircle2, ChevronDown,
-  ChevronUp, Download, ExternalLink, FileCheck2, Mail, MapPin,
-  Pencil, Plus, Printer, Receipt, RotateCcw, Search,
-  ShieldAlert, UserCheck, Wallet,
+  AlertTriangle, ArrowUpDown, Briefcase, CalendarDays, CheckCircle2, ChevronDown,
+  ChevronUp, Download, ExternalLink, FileCheck2, Lock, Mail, MapPin,
+  Pencil, Phone, Plus, Printer, Receipt, RotateCcw, Search,
+  ShieldAlert, Trash2, TrendingDown, UserCheck, Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
@@ -17,8 +17,8 @@ import { EVENT_STATUSES, formatStatusLabel } from "@/lib/status-labels";
 import { EmptyState, ErrorState, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Field, Select, Textarea } from "@/components/ui/controls";
-import { Dialog } from "@/components/ui/overlay";
+import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
+import { ConfirmDialog, Dialog } from "@/components/ui/overlay";
 import { EventForm } from "@/components/event-form";
 import { ClientForm } from "@/components/clients/client-form";
 import { QuoteImportButton } from "@/components/quotes/quote-import-window";
@@ -34,6 +34,61 @@ import type { EventRow, Quote } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/finance")({ component: AccountingHubPage });
 
+type AccountingMainTab = "income" | "expenses" | "subcontractors";
+type SubcontractorSubView = "assignments" | "directory";
+type SubcontractorVatMode = "plus_vat" | "included" | "exempt";
+
+type SubcontractorDirectoryRow = {
+  id: string;
+  name: string;
+  contact_name: string;
+  phone: string;
+  email: string;
+  tax_id: string;
+  specialty: string;
+  payment_terms: string;
+  notes: string;
+  is_active: boolean;
+  assignments_count: number;
+  unpaid_gross: number;
+  paid_gross: number;
+  ready_to_pay_gross: number;
+};
+
+type SubcontractorAssignmentRow = {
+  id: string;
+  quote_id: string;
+  quote_number: string | null;
+  quote_status: string | null;
+  quote_grand_total: number;
+  quote_vat_rate: number;
+  event_id: string | null;
+  event_title: string | null;
+  event_date: string | null;
+  event_venue: string | null;
+  event_status: string | null;
+  client_id: string | null;
+  client_name: string;
+  client_paid: boolean;
+  can_pay_subcontractor: boolean;
+  subcontractor_id: string;
+  subcontractor_name: string;
+  subcontractor_contact_name: string;
+  subcontractor_phone: string;
+  subcontractor_tax_id: string;
+  subcontractor_specialty: string;
+  service_description: string;
+  amount_input: number;
+  vat_mode: SubcontractorVatMode;
+  amount_net: number;
+  amount_gross: number;
+  payment_status: "pending" | "approved_to_pay" | "paid";
+  subcontractor_invoice_number: string;
+  paid_at: string;
+  finance_entry_id: string | null;
+  notes: string;
+};
+
 const GREGORIAN_MONTHS = [
   { num: "01", label: "ינואר" },
   { num: "02", label: "פברואר" },
@@ -48,6 +103,26 @@ const GREGORIAN_MONTHS = [
   { num: "11", label: "נובמבר" },
   { num: "12", label: "דצמבר" },
 ] as const;
+
+async function authedApiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const token = await dataApiToken();
+  const headers = new Headers(init?.headers ?? {});
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  if (init?.body && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  return fetch(url, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+}
+
+function vatModeLabel(mode: SubcontractorVatMode): string {
+  if (mode === "included") return "כולל מע״מ";
+  if (mode === "exempt") return "פטור / ללא מע״מ";
+  return "+ מע״מ";
+}
 
 function WhatsappLogoIcon({ className = "size-4" }: { className?: string }) {
   return (
@@ -89,33 +164,84 @@ function statusSelectTone(status: string): string {
 }
 
 function AccountingHubPage() {
-  const { user, profile, isAdmin, isSuperAdmin } = useSession();
+  const { user, profile, isAdmin, isSuperAdmin, can } = useSession();
   const qc = useQueryClient();
 
-  // גישה אך ורק למנהל ולהנהלת חשבונות
-  const canAccessAccounting = isSuperAdmin || isAdmin || profile?.role === "accounting";
+  // חסימה מוחלטת לצוות שטח ומחסן
+  const isFieldOrWarehouse =
+    !isSuperAdmin && !isAdmin && (profile?.role === "crew" || profile?.role === "warehouse");
+  // גישה מלאה להכנסות והוצאות: מנהל והנהלת חשבונות בלבד
+  const canAccessFullAccounting =
+    !isFieldOrWarehouse && (isSuperAdmin || isAdmin || profile?.role === "accounting");
+  // גישה ללשונית קבלני משנה: מנהל, הנהלת חשבונות וצוות המשרד
+  const canAccessSubcontractorsTab =
+    !isFieldOrWarehouse &&
+    (canAccessFullAccounting || profile?.role === "sales" || can("quotes", "edit") || can("finance", "view"));
 
-  const eventsQ = useEvents(canAccessAccounting);
-  const clientsQ = useClients(canAccessAccounting);
-  const quotesQ = useQuotes(canAccessAccounting);
-  const financeQ = useFinance(canAccessAccounting);
-  const profilesQ = useProfiles(canAccessAccounting);
+  const [activeTab, setActiveTab] = useState<AccountingMainTab>(() => {
+    try {
+      const saved = sessionStorage.getItem("accounting.activeTab");
+      if (saved === "income" || saved === "expenses" || saved === "subcontractors") return saved;
+    } catch { /* ignore */ }
+    return "income";
+  });
+
+  const effectiveTab: AccountingMainTab = canAccessFullAccounting ? activeTab : "subcontractors";
+
+  function switchMainTab(next: AccountingMainTab) {
+    if (!canAccessFullAccounting && next !== "subcontractors") return;
+    setActiveTab(next);
+    try { sessionStorage.setItem("accounting.activeTab", next); } catch { /* ignore */ }
+  }
+
+  const eventsQ = useEvents(canAccessSubcontractorsTab);
+  const clientsQ = useClients(canAccessSubcontractorsTab);
+  const quotesQ = useQuotes(canAccessSubcontractorsTab);
+  const financeQ = useFinance(canAccessFullAccounting);
+  const profilesQ = useProfiles(canAccessFullAccounting);
 
   const hubMetaQ = useQuery({
     queryKey: ["accounting_hub_meta"],
-    enabled: canAccessAccounting,
+    enabled: canAccessFullAccounting,
     staleTime: 10_000,
     queryFn: async () => {
-      const token = await dataApiToken();
-      const res = await fetch("/api/accounting/hub-meta", {
-        headers: { authorization: `Bearer ${token}` },
-      });
+      const res = await authedApiFetch("/api/accounting/hub-meta");
       if (!res.ok) return { paperlessDocuments: [] as PaperlessIssuedDocRow[], extraFilesByEvent: {} as Record<string, number> };
       const data = await res.json().catch(() => null);
       return {
         paperlessDocuments: (data?.paperlessDocuments ?? []) as PaperlessIssuedDocRow[],
         extraFilesByEvent: (data?.extraFilesByEvent ?? {}) as Record<string, number>,
       };
+    },
+  });
+
+  const subcontractorsQ = useQuery({
+    queryKey: ["subcontractors"],
+    enabled: canAccessSubcontractorsTab,
+    staleTime: 10_000,
+    queryFn: async () => {
+      const res = await authedApiFetch("/api/subcontractors");
+      if (!res.ok) throw new Error("לא הצלחנו לטעון את מאגר קבלני המשנה");
+      const data = await res.json();
+      return {
+        subcontractors: (data?.subcontractors ?? []) as SubcontractorDirectoryRow[],
+        permissions: (data?.permissions ?? { canEditAgreement: false, canEditPayment: false }) as {
+          canEditAgreement: boolean;
+          canEditPayment: boolean;
+        },
+      };
+    },
+  });
+
+  const subAssignmentsQ = useQuery({
+    queryKey: ["subcontractor_assignments"],
+    enabled: canAccessSubcontractorsTab,
+    staleTime: 10_000,
+    queryFn: async () => {
+      const res = await authedApiFetch("/api/subcontractors/assignments");
+      if (!res.ok) throw new Error("לא הצלחנו לטעון את חיובי קבלני המשנה");
+      const data = await res.json();
+      return (data?.assignments ?? []) as SubcontractorAssignmentRow[];
     },
   });
 
@@ -132,6 +258,30 @@ function AccountingHubPage() {
   const [editingClient, setEditingClient] = useState<ClientWithTax | null>(null);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [entryOpen, setEntryOpen] = useState(false);
+  const [entryDefaultKind, setEntryDefaultKind] = useState<string>("תשלום");
+
+  // מצבי סינון ועריכה ללשונית הוצאות
+  const [expenseYear, setExpenseYear] = useState<string>(currentYear);
+  const [expenseMonth, setExpenseMonth] = useState<string>("all");
+  const [expenseSearch, setExpenseSearch] = useState("");
+  const [expenseSourceFilter, setExpenseSourceFilter] = useState<"all" | "subcontractor" | "manual">("all");
+
+  // מצבי סינון ועריכה ללשונית קבלני משנה
+  const [subView, setSubView] = useState<SubcontractorSubView>("assignments");
+  const [subYear, setSubYear] = useState<string>("all");
+  const [subSearch, setSubSearch] = useState("");
+  const [subFilterContractorId, setSubFilterContractorId] = useState<string>("all");
+  const [subFilterEventId, setSubFilterEventId] = useState<string>("all");
+  const [subPayFilter, setSubPayFilter] = useState<"all" | "ready_to_pay" | "waiting_client" | "paid">("all");
+
+  const [contractorModalOpen, setContractorModalOpen] = useState(false);
+  const [editingContractor, setEditingContractor] = useState<SubcontractorDirectoryRow | null>(null);
+  const [deletingContractor, setDeletingContractor] = useState<SubcontractorDirectoryRow | null>(null);
+
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [editingAssignment, setEditingAssignment] = useState<SubcontractorAssignmentRow | null>(null);
+  const [deletingAssignment, setDeletingAssignment] = useState<SubcontractorAssignmentRow | null>(null);
+  const [payModalTarget, setPayModalTarget] = useState<SubcontractorAssignmentRow | null>(null);
 
   const [issueTarget, setIssueTarget] = useState<{
     mode: "proforma" | "tax_invoice";
@@ -142,15 +292,24 @@ function AccountingHubPage() {
   const [emailTarget, setEmailTarget] = useState<AccountingRow | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const tabsBarRef = useRef<HTMLDivElement>(null);
   const headerCardRef = useRef<HTMLDivElement>(null);
   const tableZoneRef = useRef<HTMLDivElement>(null);
   const desktopScrollRef = useRef<HTMLDivElement>(null);
   const mobileScrollRef = useRef<HTMLDivElement>(null);
   const [tableHeight, setTableHeight] = useState<number | null>(null);
 
-  // נעילת החלק העליון במקומו וחישוב מדויק של גובה אזור הגלילה של טבלת האירועים בלבד
+  // נעילת החלק העליון במקומו וחישוב מדויק של גובה אזור הגלילה של טבלת ההכנסות בלבד
   useLayoutEffect(() => {
-    if (!canAccessAccounting || eventsQ.isLoading || clientsQ.isLoading || quotesQ.isLoading) return;
+    if (
+      !canAccessFullAccounting ||
+      effectiveTab !== "income" ||
+      eventsQ.isLoading ||
+      clientsQ.isLoading ||
+      quotesQ.isLoading
+    ) {
+      return;
+    }
 
     function updateHeight() {
       const zone = tableZoneRef.current;
@@ -170,6 +329,7 @@ function AccountingHubPage() {
     const raf = requestAnimationFrame(updateHeight);
 
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateHeight) : null;
+    if (ro && tabsBarRef.current) ro.observe(tabsBarRef.current);
     if (ro && headerCardRef.current) ro.observe(headerCardRef.current);
     if (ro && rootRef.current?.parentElement) ro.observe(rootRef.current.parentElement);
 
@@ -191,9 +351,8 @@ function AccountingHubPage() {
       document.documentElement.style.overflowY = prevHtmlOverflow;
       document.body.style.overflowY = prevBodyOverflow;
     };
-  }, [canAccessAccounting, eventsQ.isLoading, clientsQ.isLoading, quotesQ.isLoading]);
+  }, [canAccessFullAccounting, effectiveTab, eventsQ.isLoading, clientsQ.isLoading, quotesQ.isLoading]);
 
-  // איפוס גלילת הטבלה לראש הרשימה בעת מעבר בין חודשים / שנים / סינון
   useEffect(() => {
     desktopScrollRef.current?.scrollTo({ top: 0 });
     mobileScrollRef.current?.scrollTo({ top: 0 });
@@ -206,6 +365,49 @@ function AccountingHubPage() {
   const profiles = profilesQ.data ?? [];
   const paperlessDocs = hubMetaQ.data?.paperlessDocuments ?? [];
   const extraFilesByEvent = hubMetaQ.data?.extraFilesByEvent ?? {};
+  const subcontractors = subcontractorsQ.data?.subcontractors ?? [];
+  const subAssignmentsRaw = subAssignmentsQ.data ?? [];
+
+  const canEditSubAgreement =
+    canAccessFullAccounting || Boolean(subcontractorsQ.data?.permissions?.canEditAgreement);
+  const canEditSubPayment =
+    canAccessFullAccounting || Boolean(subcontractorsQ.data?.permissions?.canEditPayment);
+
+  const eventById = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
+
+  // סנכרון חי בין סטטוס האירוע בלשונית ההכנסות לבין מצב החוב לקבלן המשנה
+  const subAssignments = useMemo(() => {
+    return subAssignmentsRaw.map((a) => {
+      const liveEv = a.event_id ? eventById.get(a.event_id) : undefined;
+      const liveStatus = liveEv ? liveEv.status : a.event_status;
+      const livePaid = liveStatus === "שולם";
+      return {
+        ...a,
+        event_status: liveStatus,
+        client_paid: livePaid,
+        can_pay_subcontractor: livePaid,
+      };
+    });
+  }, [subAssignmentsRaw, eventById]);
+
+  const subAssignmentsByEventId = useMemo(() => {
+    const map = new Map<string, SubcontractorAssignmentRow[]>();
+    for (const a of subAssignments) {
+      if (!a.event_id) continue;
+      const list = map.get(a.event_id) ?? [];
+      list.push(a);
+      map.set(a.event_id, list);
+    }
+    return map;
+  }, [subAssignments]);
+
+  const subAssignmentByFinanceId = useMemo(() => {
+    const map = new Map<string, SubcontractorAssignmentRow>();
+    for (const a of subAssignments) {
+      if (a.finance_entry_id) map.set(a.finance_entry_id, a);
+    }
+    return map;
+  }, [subAssignments]);
 
   const availableYears = useMemo(() => {
     const baseNum = Number(currentYear) || 2026;
@@ -219,8 +421,12 @@ function AccountingHubPage() {
       const y = String(ev.event_date ?? "").slice(0, 4);
       if (/^\d{4}$/.test(y)) yearSet.add(y);
     }
+    for (const f of finance) {
+      const y = String(f.paid_at ?? f.issued_at ?? f.created_at ?? "").slice(0, 4);
+      if (/^\d{4}$/.test(y)) yearSet.add(y);
+    }
     return Array.from(yearSet).sort((a, b) => b.localeCompare(a));
-  }, [events, currentYear]);
+  }, [events, finance, currentYear]);
 
   const rows = useMemo<AccountingRow[]>(() => {
     const clientById = new Map(clients.map((c) => [c.id, c]));
@@ -354,7 +560,137 @@ function AccountingHubPage() {
     );
   }, [periodRows, statusFilter, sortDir]);
 
-  if (!canAccessAccounting) return <NoAccess moduleLabel="הנהלת חשבונות" />;
+  // נתוני לשונית הוצאות (כולל הוצאות שנוצרו אוטומטית מתשלום לקבלני משנה)
+  const expenseEntries = useMemo(() => {
+    const clientById = new Map(clients.map((c) => [c.id, c]));
+    return finance
+      .filter((f) => f.kind === "הוצאה")
+      .map((f) => {
+        const linkedSub = subAssignmentByFinanceId.get(f.id) ?? null;
+        const ev = f.event_id ? eventById.get(f.event_id) ?? null : null;
+        const cl = ev?.client_id ? clientById.get(ev.client_id) ?? null : null;
+        const effDate = String(f.paid_at || f.issued_at || ev?.event_date || f.created_at || "").slice(0, 10);
+        return {
+          entry: f,
+          linkedSub,
+          event: ev,
+          clientName: linkedSub?.client_name || cl?.name || ev?.title || "—",
+          effDate,
+          year: effDate.slice(0, 4),
+          month: effDate.slice(5, 7),
+        };
+      })
+      .sort((a, b) => b.effDate.localeCompare(a.effDate));
+  }, [finance, subAssignmentByFinanceId, eventById, clients]);
+
+  const filteredExpenses = useMemo(() => {
+    const q = expenseSearch.trim().toLowerCase();
+    return expenseEntries.filter((item) => {
+      if (expenseYear !== "all" && item.year !== expenseYear) return false;
+      if (expenseMonth !== "all" && item.month !== expenseMonth) return false;
+      if (expenseSourceFilter === "subcontractor" && !item.linkedSub) return false;
+      if (expenseSourceFilter === "manual" && item.linkedSub) return false;
+      if (q) {
+        const hay = [
+          item.entry.notes ?? "",
+          item.entry.doc_number ?? "",
+          item.clientName,
+          item.event?.venue ?? "",
+          item.linkedSub?.subcontractor_name ?? "",
+          item.linkedSub?.quote_number ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [expenseEntries, expenseYear, expenseMonth, expenseSourceFilter, expenseSearch]);
+
+  const expenseKpis = useMemo(() => {
+    let total = 0;
+    let subTotal = 0;
+    let manualTotal = 0;
+    for (const item of filteredExpenses) {
+      const amt = Number(item.entry.amount ?? 0) || 0;
+      total += amt;
+      if (item.linkedSub) subTotal += amt;
+      else manualTotal += amt;
+    }
+    return { total, subTotal, manualTotal };
+  }, [filteredExpenses]);
+
+  // נתוני לשונית קבלני משנה
+  const subKpis = useMemo(() => {
+    let readySum = 0;
+    let readyCount = 0;
+    let waitingClientSum = 0;
+    let waitingClientCount = 0;
+    let paidSum = 0;
+    let paidCount = 0;
+
+    for (const a of subAssignments) {
+      const evYear = String(a.event_date ?? "").slice(0, 4);
+      if (subYear !== "all" && evYear && evYear !== subYear) continue;
+      if (subFilterContractorId !== "all" && a.subcontractor_id !== subFilterContractorId) continue;
+      if (subFilterEventId !== "all" && a.event_id !== subFilterEventId) continue;
+
+      if (a.payment_status === "paid") {
+        paidSum += a.amount_gross;
+        paidCount += 1;
+      } else if (a.client_paid) {
+        readySum += a.amount_gross;
+        readyCount += 1;
+      } else {
+        waitingClientSum += a.amount_gross;
+        waitingClientCount += 1;
+      }
+    }
+    return { readySum, readyCount, waitingClientSum, waitingClientCount, paidSum, paidCount };
+  }, [subAssignments, subYear, subFilterContractorId, subFilterEventId]);
+
+  const filteredSubAssignments = useMemo(() => {
+    const q = subSearch.trim().toLowerCase();
+    return subAssignments.filter((a) => {
+      const evYear = String(a.event_date ?? "").slice(0, 4);
+      if (subYear !== "all" && evYear && evYear !== subYear) return false;
+      if (subFilterContractorId !== "all" && a.subcontractor_id !== subFilterContractorId) return false;
+      if (subFilterEventId !== "all" && a.event_id !== subFilterEventId) return false;
+      if (subPayFilter === "ready_to_pay" && (a.payment_status === "paid" || !a.client_paid)) return false;
+      if (subPayFilter === "waiting_client" && (a.payment_status === "paid" || a.client_paid)) return false;
+      if (subPayFilter === "paid" && a.payment_status !== "paid") return false;
+      if (q) {
+        const hay = [
+          a.subcontractor_name,
+          a.subcontractor_specialty,
+          a.subcontractor_tax_id,
+          a.service_description,
+          a.client_name,
+          a.event_venue ?? "",
+          a.event_title ?? "",
+          a.quote_number ?? "",
+          a.subcontractor_invoice_number,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [subAssignments, subYear, subFilterContractorId, subFilterEventId, subPayFilter, subSearch]);
+
+  const filteredDirectory = useMemo(() => {
+    const q = subSearch.trim().toLowerCase();
+    if (!q) return subcontractors;
+    return subcontractors.filter((s) =>
+      [s.name, s.contact_name, s.phone, s.email, s.tax_id, s.specialty, s.notes]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [subcontractors, subSearch]);
+
+  if (!canAccessSubcontractorsTab) return <NoAccess moduleLabel="הנהלת חשבונות" />;
   if (eventsQ.isLoading || clientsQ.isLoading || quotesQ.isLoading) return <PageSkeleton />;
   if (eventsQ.error || clientsQ.error) {
     return (
@@ -380,7 +716,17 @@ function AccountingHubPage() {
   }
 
   function refreshAllAccounting() {
-    for (const k of [["events"], ["clients"], ["quotes"], ["finance"], ["accounting_hub_meta"], ["wa_client_docs"], ["email_client_docs"]]) {
+    for (const k of [
+      ["events"],
+      ["clients"],
+      ["quotes"],
+      ["finance"],
+      ["accounting_hub_meta"],
+      ["subcontractors"],
+      ["subcontractor_assignments"],
+      ["wa_client_docs"],
+      ["email_client_docs"],
+    ]) {
       void qc.invalidateQueries({ queryKey: k });
     }
   }
@@ -394,9 +740,65 @@ function AccountingHubPage() {
       toast.error("לא הצלחנו לעדכן את סטטוס האירוע");
       return;
     }
-    toast.success(`סטטוס האירוע עודכן ל-"${formatStatusLabel(nextStatus)}"`);
+    const unpaidSubsOnEvent = (subAssignmentsByEventId.get(ev.id) ?? []).filter(
+      (a) => a.payment_status !== "paid",
+    );
+    if (nextStatus === "שולם" && unpaidSubsOnEvent.length > 0) {
+      toast.success(
+        `האירוע סומן כ"שולם" — נפתחה אפשרות התשלום עבור ${unpaidSubsOnEvent.length} קבלני משנה של האירוע`,
+      );
+    } else {
+      toast.success(`סטטוס האירוע עודכן ל-"${formatStatusLabel(nextStatus)}"`);
+    }
     notifyDataChanged("events");
-    void eventsQ.refetch();
+    refreshAllAccounting();
+  }
+
+  async function handleRevertSubcontractorPayment(assignment: SubcontractorAssignmentRow) {
+    const res = await authedApiFetch(`/api/subcontractors/assignments/${assignment.id}/pay`, {
+      method: "POST",
+      body: JSON.stringify({ payment_status: "pending" }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      toast.error(data?.message || "לא הצלחנו לבטל את סימון התשלום");
+      return;
+    }
+    toast.success("סימון התשלום בוטל וההוצאה המקושרת הוסרה מטבלת ההוצאות");
+    notifyDataChanged("finance");
+    refreshAllAccounting();
+  }
+
+  async function confirmDeleteAssignment() {
+    if (!deletingAssignment) return;
+    const target = deletingAssignment;
+    setDeletingAssignment(null);
+    const res = await authedApiFetch(`/api/subcontractors/assignments/${target.id}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      toast.error(data?.message || "לא הצלחנו להסיר את שיוך קבלן המשנה");
+      return;
+    }
+    toast.success("שיוך קבלן המשנה הוסר");
+    refreshAllAccounting();
+  }
+
+  async function confirmDeleteContractor() {
+    if (!deletingContractor) return;
+    const target = deletingContractor;
+    setDeletingContractor(null);
+    const res = await authedApiFetch(`/api/subcontractors/${target.id}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      toast.error(data?.message || "לא ניתן למחוק קבלן משנה זה");
+      return;
+    }
+    toast.success("כרטיס קבלן המשנה נמחק");
+    refreshAllAccounting();
   }
 
   function exportCsv() {
@@ -424,546 +826,836 @@ function AccountingHubPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `הנהלת-חשבונות-${todayISO()}.csv`;
+    a.download = `הנהלת-חשבונות-הכנסות-${todayISO()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success("קובץ האקסל (CSV) הורד בהצלחה");
   }
 
   const fixedBoxStyle = tableHeight ? { height: `${tableHeight}px` } : undefined;
+  const totalUnpaidSubCount = subAssignments.filter((a) => a.payment_status !== "paid").length;
+  const totalReadySubCount = subAssignments.filter((a) => a.payment_status !== "paid" && a.client_paid).length;
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-2.5 lg:-mb-9">
-      {/* חלק עליון קבוע (אינו נגלל לעולם): סרגל סיכום, חיפוש, שנים ו-12 חודשים */}
-      <div ref={headerCardRef} className="shrink-0 rounded-xl border border-border bg-card px-3 py-2 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 pe-1">
-            <h1 className="whitespace-nowrap text-base font-black tracking-tight text-foreground">
-              הנהלת חשבונות
-            </h1>
-            <span className="num rounded-full bg-muted px-2 py-0.5 text-[11px] font-extrabold text-muted-foreground">
-              {num(filtered.length)}
-            </span>
-          </div>
-
-          {/* חלונית 1 מימין: רק אירועים בסטטוס "ממתין לתשלום" */}
-          <button
-            type="button"
-            onClick={() => setStatusFilter((cur) => (cur === "ממתין לתשלום" ? "all" : "ממתין לתשלום"))}
-            title="לחץ לסינון אירועים שממתינים לתשלום בלבד"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
-              statusFilter === "ממתין לתשלום"
-                ? "border-rose-500 bg-rose-100/90 ring-2 ring-rose-500/25"
-                : "border-rose-200 bg-rose-50/70 hover:bg-rose-100/60"
-            }`}
-          >
-            <span className="size-2 shrink-0 rounded-full bg-rose-600" />
-            <span className="whitespace-nowrap font-bold text-rose-950">ממתין לתשלום:</span>
-            <span className="num whitespace-nowrap text-sm font-black text-rose-700">
-              {money(kpis.waitingSum)}
-            </span>
-            <span className="num text-[10.5px] font-bold text-rose-800/80">
-              ({num(kpis.waitingCount)})
-            </span>
-          </button>
-
-          {/* חלונית 2 מימין: נגבה בפועל — נשאב ישירות מסטטוס "שולם" */}
-          <button
-            type="button"
-            onClick={() => setStatusFilter((cur) => (cur === "שולם" ? "all" : "שולם"))}
-            title="לחץ לסינון אירועים ששולמו"
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
-              statusFilter === "שולם"
-                ? "border-emerald-600 bg-emerald-100/90 ring-2 ring-emerald-600/25"
-                : "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/60"
-            }`}
-          >
-            <span className="size-2 shrink-0 rounded-full bg-emerald-600" />
-            <span className="whitespace-nowrap font-bold text-emerald-950">נגבה (שולם):</span>
-            <span className="num whitespace-nowrap text-sm font-black text-emerald-700">
-              {money(kpis.paidSum)}
-            </span>
-            <span className="num text-[10.5px] font-bold text-emerald-800/80">
-              ({num(kpis.paidCount)})
-            </span>
-          </button>
-
-          {/* חיפוש, סינון סטטוס וכפתורי פעולה בצד שמאל של השורה הראשונה */}
-          <div className="ms-auto flex flex-wrap items-center gap-1.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="חיפוש לקוח, ח.פ., מיקום, מס׳…"
-                className="h-8 w-44 pe-8 text-xs xl:w-52"
-                aria-label="חיפוש בהנהלת חשבונות"
-              />
-            </div>
-
-            <select
-              aria-label="סינון לפי סטטוס"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 cursor-pointer rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-            >
-              <option value="all">כל הסטטוסים</option>
-              {EVENT_STATUSES.map((s) => (
-                <option key={s} value={s}>{formatStatusLabel(s)}</option>
-              ))}
-            </select>
-
-            <QuoteImportButton />
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-8 px-2.5 text-xs"
-              onClick={() => setLedgerOpen(true)}
-              title="יומן תנועות ותקבולים ידניים"
-            >
-              <Wallet className="size-3.5" /> תנועות ({finance.length})
-            </Button>
-
-            <Button type="button" size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={exportCsv} title="ייצוא התצוגה הנוכחית לקובץ CSV">
-              <Download className="size-3.5" /> CSV
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              className="h-8 px-2.5 text-xs font-bold"
-              onClick={() => {
-                setEditingEvent(null);
-                setEventFormOpen(true);
-              }}
-            >
-              <Plus className="size-3.5" /> אירוע חדש
-            </Button>
-          </div>
-        </div>
-
-        {/* שורה 2: לחצן רשימת שנים לבחירה + כל השנה + 12 לחצני חודשי השנה הלועזיים */}
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:flex-nowrap">
-          <div className="relative inline-flex shrink-0 items-center">
-            <CalendarDays className="pointer-events-none absolute start-2.5 size-3.5 text-indigo-700" />
-            <select
-              aria-label="בחירת שנה"
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="h-7 cursor-pointer rounded-md border border-indigo-300 bg-indigo-50/90 pe-2 ps-7 text-xs font-black text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            >
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr} className="bg-white text-foreground">
-                  {yr}
-                </option>
-              ))}
-              <option value="all" className="bg-white text-foreground">
-                כל השנים
-              </option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSelectedMonth("all")}
-            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-extrabold transition-colors ${
-              selectedMonth === "all"
-                ? "border-slate-900 bg-slate-900 text-white"
-                : "border-border bg-muted/40 text-foreground hover:bg-muted"
-            }`}
-          >
-            <span>כל השנה</span>
-            <span className={`num text-[10px] ${selectedMonth === "all" ? "text-slate-300" : "text-muted-foreground"}`}>
-              ({num(monthCounts.totalInYear)})
-            </span>
-          </button>
-
-          <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-12">
-            {GREGORIAN_MONTHS.map((m) => {
-              const active = selectedMonth === m.num;
-              const cnt = monthCounts.counts[m.num] || 0;
-              return (
-                <button
-                  key={m.num}
-                  type="button"
-                  onClick={() => setSelectedMonth((cur) => (cur === m.num ? "all" : m.num))}
-                  className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-1 text-[11px] font-bold transition-colors ${
-                    active
-                      ? "border-indigo-700 bg-indigo-700 text-white shadow-2xs"
-                      : cnt > 0
-                        ? "border-border bg-background text-foreground hover:border-indigo-300 hover:bg-indigo-50/50"
-                        : "border-border/60 bg-muted/25 text-muted-foreground hover:bg-muted/60"
+    <div ref={rootRef} className={`flex flex-col gap-2.5 ${effectiveTab === "income" ? "lg:-mb-9" : "pb-6"}`}>
+      {/* סרגל הלשוניות הראשי של הנהלת חשבונות: הכנסות | הוצאות | קבלני משנה */}
+      <div
+        ref={tabsBarRef}
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-2xs"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canAccessFullAccounting ? (
+            <>
+              <button
+                type="button"
+                onClick={() => switchMainTab("income")}
+                className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-extrabold transition-all ${
+                  effectiveTab === "income"
+                    ? "border-slate-900 bg-slate-900 text-white shadow-xs"
+                    : "border-border bg-muted/35 text-foreground hover:bg-muted"
+                }`}
+              >
+                <Wallet className="size-3.5" />
+                <span>הכנסות</span>
+                <span
+                  className={`num rounded-full px-1.5 py-0.2 text-[10.5px] font-black ${
+                    effectiveTab === "income" ? "bg-white/20 text-white" : "bg-background text-muted-foreground"
                   }`}
                 >
-                  <span className="truncate">{m.label}</span>
-                  {cnt > 0 ? (
-                    <span
-                      className={`num text-[10px] font-extrabold ${
-                        active ? "text-amber-200" : "text-indigo-700"
-                      }`}
-                    >
-                      {cnt}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
+                  {num(rows.length)}
+                </span>
+              </button>
 
-          {hasActiveFilters ? (
-            <button
-              type="button"
-              onClick={resetFilters}
-              title="איפוס סינון לחודש/סטטוס/חיפוש"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 text-[11px] font-bold text-red-700 hover:bg-red-100"
-            >
-              <RotateCcw className="size-3" /> איפוס
-            </button>
+              <button
+                type="button"
+                onClick={() => switchMainTab("expenses")}
+                className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-extrabold transition-all ${
+                  effectiveTab === "expenses"
+                    ? "border-rose-700 bg-rose-700 text-white shadow-xs"
+                    : "border-border bg-muted/35 text-foreground hover:bg-muted"
+                }`}
+              >
+                <TrendingDown className="size-3.5" />
+                <span>הוצאות</span>
+                <span
+                  className={`num rounded-full px-1.5 py-0.2 text-[10.5px] font-black ${
+                    effectiveTab === "expenses" ? "bg-white/20 text-white" : "bg-background text-muted-foreground"
+                  }`}
+                >
+                  {num(expenseEntries.length)}
+                </span>
+              </button>
+            </>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => switchMainTab("subcontractors")}
+            className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-extrabold transition-all ${
+              effectiveTab === "subcontractors"
+                ? "border-indigo-700 bg-indigo-700 text-white shadow-xs"
+                : "border-border bg-muted/35 text-foreground hover:bg-muted"
+            }`}
+          >
+            <Briefcase className="size-3.5" />
+            <span>קבלני משנה</span>
+            {totalReadySubCount > 0 ? (
+              <span
+                title={`${totalReadySubCount} חיובי קבלני משנה שבהם הלקוח כבר שילם וניתן לשלם לקבלן`}
+                className={`num rounded-full px-1.5 py-0.2 text-[10.5px] font-black ${
+                  effectiveTab === "subcontractors"
+                    ? "bg-emerald-400 text-slate-950"
+                    : "bg-emerald-100 text-emerald-900"
+                }`}
+              >
+                {num(totalReadySubCount)} מוכן לתשלום
+              </span>
+            ) : (
+              <span
+                className={`num rounded-full px-1.5 py-0.2 text-[10.5px] font-black ${
+                  effectiveTab === "subcontractors" ? "bg-white/20 text-white" : "bg-background text-muted-foreground"
+                }`}
+              >
+                {num(totalUnpaidSubCount)}
+              </span>
+            )}
+          </button>
         </div>
+
+        <p className="hidden text-[11px] font-semibold text-muted-foreground xl:block">
+          מידע מסווג למשרד ולהנה״ח בלבד · תשלום לקבלן נפתח רק לאחר סימון האירוע כ״שולם״ ומוסיף הוצאה אוטומטית
+        </p>
       </div>
 
-      {/* אזור טבלת האירועים: הכותרת הכהה קבועה בראש הטבלה והגלילה מתבצעת אך ורק בשורות האירועים */}
-      <div ref={tableZoneRef} className="min-h-0 flex-1">
-        {/* טבלת הנהלת חשבונות לדסקטופ — כותרות נקיות ללא מספור, הצעת מחיר רחבה ו-3 לחצני סמל בסוף כל שורה */}
-        <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:block">
-          <div
-            ref={desktopScrollRef}
-            style={fixedBoxStyle}
-            className="overflow-auto overscroll-contain"
-          >
-            <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-xs">
-              <thead>
-                <tr className="text-[11.5px] font-extrabold text-white">
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">
+      {/* ===================================================================== */}
+      {/* לשונית 1: הכנסות (גבייה מלקוחות, חשבונות עסקה וחשבוניות מס)           */}
+      {/* ===================================================================== */}
+      {effectiveTab === "income" && canAccessFullAccounting ? (
+        <>
+          <div ref={headerCardRef} className="shrink-0 rounded-xl border border-border bg-card px-3 py-2 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 pe-1">
+                <h1 className="whitespace-nowrap text-base font-black tracking-tight text-foreground">
+                  הכנסות וגבייה
+                </h1>
+                <span className="num rounded-full bg-muted px-2 py-0.5 text-[11px] font-extrabold text-muted-foreground">
+                  {num(filtered.length)}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setStatusFilter((cur) => (cur === "ממתין לתשלום" ? "all" : "ממתין לתשלום"))}
+                title="לחץ לסינון אירועים שממתינים לתשלום בלבד"
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                  statusFilter === "ממתין לתשלום"
+                    ? "border-rose-500 bg-rose-100/90 ring-2 ring-rose-500/25"
+                    : "border-rose-200 bg-rose-50/70 hover:bg-rose-100/60"
+                }`}
+              >
+                <span className="size-2 shrink-0 rounded-full bg-rose-600" />
+                <span className="whitespace-nowrap font-bold text-rose-950">ממתין לתשלום:</span>
+                <span className="num whitespace-nowrap text-sm font-black text-rose-700">
+                  {money(kpis.waitingSum)}
+                </span>
+                <span className="num text-[10.5px] font-bold text-rose-800/80">
+                  ({num(kpis.waitingCount)})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setStatusFilter((cur) => (cur === "שולם" ? "all" : "שולם"))}
+                title="לחץ לסינון אירועים ששולמו"
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                  statusFilter === "שולם"
+                    ? "border-emerald-600 bg-emerald-100/90 ring-2 ring-emerald-600/25"
+                    : "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/60"
+                }`}
+              >
+                <span className="size-2 shrink-0 rounded-full bg-emerald-600" />
+                <span className="whitespace-nowrap font-bold text-emerald-950">נגבה (שולם):</span>
+                <span className="num whitespace-nowrap text-sm font-black text-emerald-700">
+                  {money(kpis.paidSum)}
+                </span>
+                <span className="num text-[10.5px] font-bold text-emerald-800/80">
+                  ({num(kpis.paidCount)})
+                </span>
+              </button>
+
+              <div className="ms-auto flex flex-wrap items-center gap-1.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="חיפוש לקוח, ח.פ., מיקום, מס׳…"
+                    className="h-8 w-44 pe-8 text-xs xl:w-52"
+                    aria-label="חיפוש בהכנסות"
+                  />
+                </div>
+
+                <select
+                  aria-label="סינון לפי סטטוס"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="h-8 cursor-pointer rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                >
+                  <option value="all">כל הסטטוסים</option>
+                  {EVENT_STATUSES.map((s) => (
+                    <option key={s} value={s}>{formatStatusLabel(s)}</option>
+                  ))}
+                </select>
+
+                <QuoteImportButton />
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={() => setLedgerOpen(true)}
+                  title="יומן תנועות ותקבולים ידניים"
+                >
+                  <Wallet className="size-3.5" /> תנועות ({finance.length})
+                </Button>
+
+                <Button type="button" size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={exportCsv} title="ייצוא התצוגה הנוכחית לקובץ CSV">
+                  <Download className="size-3.5" /> CSV
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 px-2.5 text-xs font-bold"
+                  onClick={() => {
+                    setEditingEvent(null);
+                    setEventFormOpen(true);
+                  }}
+                >
+                  <Plus className="size-3.5" /> אירוע חדש
+                </Button>
+              </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 lg:flex-nowrap">
+              <div className="relative inline-flex shrink-0 items-center">
+                <CalendarDays className="pointer-events-none absolute start-2.5 size-3.5 text-indigo-700" />
+                <select
+                  aria-label="בחירת שנה"
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(e.target.value)}
+                  className="h-7 cursor-pointer rounded-md border border-indigo-300 bg-indigo-50/90 pe-2 ps-7 text-xs font-black text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                >
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr} className="bg-white text-foreground">
+                      {yr}
+                    </option>
+                  ))}
+                  <option value="all" className="bg-white text-foreground">
+                    כל השנים
+                  </option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedMonth("all")}
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-extrabold transition-colors ${
+                  selectedMonth === "all"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-border bg-muted/40 text-foreground hover:bg-muted"
+                }`}
+              >
+                <span>כל השנה</span>
+                <span className={`num text-[10px] ${selectedMonth === "all" ? "text-slate-300" : "text-muted-foreground"}`}>
+                  ({num(monthCounts.totalInYear)})
+                </span>
+              </button>
+
+              <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 sm:grid-cols-6 lg:grid-cols-12">
+                {GREGORIAN_MONTHS.map((m) => {
+                  const active = selectedMonth === m.num;
+                  const cnt = monthCounts.counts[m.num] || 0;
+                  return (
+                    <button
+                      key={m.num}
+                      type="button"
+                      onClick={() => setSelectedMonth((cur) => (cur === m.num ? "all" : m.num))}
+                      className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-1 text-[11px] font-bold transition-colors ${
+                        active
+                          ? "border-indigo-700 bg-indigo-700 text-white shadow-2xs"
+                          : cnt > 0
+                            ? "border-border bg-background text-foreground hover:border-indigo-300 hover:bg-indigo-50/50"
+                            : "border-border/60 bg-muted/25 text-muted-foreground hover:bg-muted/60"
+                      }`}
+                    >
+                      <span className="truncate">{m.label}</span>
+                      {cnt > 0 ? (
+                        <span
+                          className={`num text-[10px] font-extrabold ${
+                            active ? "text-amber-200" : "text-indigo-700"
+                          }`}
+                        >
+                          {cnt}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  title="איפוס סינון לחודש/סטטוס/חיפוש"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 text-[11px] font-bold text-red-700 hover:bg-red-100"
+                >
+                  <RotateCcw className="size-3" /> איפוס
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div ref={tableZoneRef} className="min-h-0 flex-1">
+            <div className="hidden overflow-hidden rounded-xl border border-border bg-card shadow-xs lg:block">
+              <div
+                ref={desktopScrollRef}
+                style={fixedBoxStyle}
+                className="overflow-auto overscroll-contain"
+              >
+                <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-xs">
+                  <thead>
+                    <tr className="text-[11.5px] font-extrabold text-white">
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">
+                        <button
+                          type="button"
+                          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                          className="inline-flex items-center gap-1 hover:text-indigo-200"
+                          title="לחץ להיפוך סדר המיון לפי תאריך"
+                        >
+                          <span>תאריך</span>
+                          {sortDir === "asc" ? (
+                            <ChevronUp className="size-3.5 text-indigo-300" />
+                          ) : (
+                            <ChevronDown className="size-3.5 text-indigo-300" />
+                          )}
+                        </button>
+                      </th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">שם לקוח</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">מיקום האירוע</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סטטוס</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סכום האירוע</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבון עסקה</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבונית מס</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הצעת מחיר</th>
+                      <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-center">שליחה והדפסה</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!filtered.length ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-12">
+                          <EmptyState
+                            icon={Wallet}
+                            title="לא נמצאו אירועים בתקופה שנבחרה"
+                            description={
+                              hasActiveFilters
+                                ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
+                                : "עדיין לא נוצרו אירועים במערכת."
+                            }
+                            action={
+                              <div className="flex flex-wrap items-center justify-center gap-2">
+                                {hasActiveFilters ? (
+                                  <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                                    <RotateCcw className="size-4" /> הצג את כל השנה
+                                  </Button>
+                                ) : null}
+                                <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
+                                  <Plus className="size-4" /> אירוע חדש
+                                </Button>
+                              </div>
+                            }
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      filtered.map((r) => {
+                        const statusOptions = EVENT_STATUSES.includes(r.event.status as (typeof EVENT_STATUSES)[number])
+                          ? EVENT_STATUSES
+                          : [r.event.status, ...EVENT_STATUSES];
+                        const eventSubs = subAssignmentsByEventId.get(r.event.id) ?? [];
+                        const eventSubsGross = eventSubs.reduce((sum, s) => sum + s.amount_gross, 0);
+                        const allSubsPaid = eventSubs.length > 0 && eventSubs.every((s) => s.payment_status === "paid");
+
+                        return (
+                          <tr key={r.event.id} className="transition-colors hover:bg-muted/35">
+                            <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
+                              <Link
+                                to="/events/$id"
+                                params={{ id: r.event.id }}
+                                className="group inline-flex flex-col"
+                                title="לחיצה לפתיחת תיק האירוע המלא"
+                              >
+                                <span className="num text-xs font-extrabold text-foreground group-hover:text-primary">
+                                  {dateShort(r.event.event_date)}
+                                </span>
+                                <span className="text-[10.5px] text-muted-foreground">
+                                  {weekdayShort(r.event.event_date)}
+                                </span>
+                              </Link>
+                            </td>
+
+                            <td className="max-w-[195px] border-b border-border/70 px-3 py-2.5 align-middle">
+                              {r.client ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingClient(r.client)}
+                                  title="לחץ לפתיחת ועריכת כרטיס הלקוח (ח.פ., טלפון, אימייל וכתובת)"
+                                  className="group flex max-w-full flex-col items-start text-start"
+                                >
+                                  <span className="inline-flex max-w-full items-center gap-1 truncate text-xs font-extrabold text-indigo-950 underline decoration-indigo-300 underline-offset-2 group-hover:text-primary">
+                                    <UserCheck className="size-3.5 shrink-0 text-indigo-600" />
+                                    <span className="truncate">{r.clientName}</span>
+                                  </span>
+                                  {r.hasTaxId ? (
+                                    <span className="num mt-0.5 text-[10.5px] font-semibold text-emerald-700">
+                                      ח.פ: {r.client.tax_id}
+                                    </span>
+                                  ) : (
+                                    <span className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-red-100 px-1.5 py-0.2 text-[10px] font-extrabold text-red-800">
+                                      <AlertTriangle className="size-2.5" /> חסר ח.פ. — לחץ להשלמה
+                                    </span>
+                                  )}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingEvent(r.event);
+                                    setEventFormOpen(true);
+                                  }}
+                                  className="flex flex-col items-start text-start"
+                                  title="האירוע לא משויך לכרטיס לקוח — לחץ לשיוך לקוח"
+                                >
+                                  <span className="truncate font-bold text-foreground">{r.clientName}</span>
+                                  <span className="mt-0.5 rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-extrabold text-amber-900">
+                                    לא משויך כרטיס לקוח
+                                  </span>
+                                </button>
+                              )}
+                            </td>
+
+                            <td className="max-w-[185px] border-b border-border/70 px-3 py-2.5 align-middle">
+                              <div className="flex items-start justify-between gap-1">
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-foreground" title={r.event.venue || ""}>
+                                    {r.event.venue || "—"}
+                                  </p>
+                                  {r.event.address ? (
+                                    <p className="truncate text-[10.5px] text-muted-foreground" title={r.event.address}>
+                                      {r.event.address}
+                                    </p>
+                                  ) : null}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingEvent(r.event);
+                                    setEventFormOpen(true);
+                                  }}
+                                  title="עריכת פרטי אירוע ומיקום"
+                                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                >
+                                  <Pencil className="size-3" />
+                                </button>
+                              </div>
+                            </td>
+
+                            <td className="border-b border-border/70 px-2.5 py-2.5 align-middle">
+                              <select
+                                aria-label={`סטטוס אירוע ${r.clientName}`}
+                                value={r.event.status}
+                                disabled={updatingStatusId === r.event.id}
+                                onChange={(e) => void handleStatusChange(r.event, e.target.value)}
+                                className={`h-7 max-w-[138px] cursor-pointer rounded-full border px-2.5 text-[11px] font-extrabold transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 ${statusSelectTone(r.event.status)}`}
+                              >
+                                {statusOptions.map((st) => (
+                                  <option key={st} value={st} className="bg-white text-foreground">
+                                    {formatStatusLabel(st)}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+
+                            <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
+                              <p className="num text-xs font-black text-foreground">
+                                {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
+                              </p>
+                              {r.event.status === "שולם" ? (
+                                <p className="text-[10px] font-bold text-emerald-700">שולם</p>
+                              ) : r.event.status === "ממתין לתשלום" && r.due > 0 ? (
+                                <p className="num text-[10px] font-semibold text-rose-700">
+                                  לתשלום: {money(r.due)}
+                                </p>
+                              ) : r.received > 0 ? (
+                                <p className="num text-[10px] font-bold text-emerald-700">
+                                  נגבה: {money(r.received)}
+                                </p>
+                              ) : null}
+                              {eventSubs.length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSubView("assignments");
+                                    setSubFilterEventId(r.event.id);
+                                    setSubFilterContractorId("all");
+                                    setSubPayFilter("all");
+                                    setSubYear("all");
+                                    switchMainTab("subcontractors");
+                                  }}
+                                  title="לחץ למעבר לחיובי קבלני המשנה של אירוע זה"
+                                  className={`mt-0.5 inline-flex items-center gap-1 rounded px-1.5 py-0.2 text-[10px] font-extrabold transition-colors ${
+                                    allSubsPaid
+                                      ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                      : r.event.status === "שולם"
+                                        ? "bg-indigo-100 text-indigo-900 hover:bg-indigo-200"
+                                        : "bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                  }`}
+                                >
+                                  <Briefcase className="size-2.5" />
+                                  <span>קבלן: {money(eventSubsGross)}</span>
+                                </button>
+                              ) : null}
+                            </td>
+
+                            <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
+                              <div className="flex flex-col items-center gap-0.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={r.proformaDoc ? "outline" : "secondary"}
+                                  className="h-8 whitespace-nowrap px-3 text-[11px] font-extrabold"
+                                  onClick={() => setIssueTarget({ mode: "proforma", row: r })}
+                                >
+                                  <FileCheck2 className="size-3.5 text-indigo-700" />
+                                  {r.proformaDoc ? "הפק שוב" : "הפק חשבון עסקה"}
+                                </Button>
+                                {r.proformaDoc ? (
+                                  r.proformaDoc.doc_url ? (
+                                    <a
+                                      href={r.proformaDoc.doc_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 hover:underline"
+                                    >
+                                      <CheckCircle2 className="size-2.5" /> #{r.proformaDoc.doc_number || "צפה"}
+                                    </a>
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-emerald-700">
+                                      #{r.proformaDoc.doc_number}
+                                    </span>
+                                  )
+                                ) : null}
+                              </div>
+                            </td>
+
+                            <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
+                              <div className="flex flex-col items-center gap-0.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={r.taxInvoiceDoc ? "outline" : "default"}
+                                  className={`h-8 whitespace-nowrap px-3 text-[11px] font-extrabold ${
+                                    !r.hasTaxId && !r.taxInvoiceDoc
+                                      ? "border border-red-300 bg-red-50 text-red-900 hover:bg-red-100"
+                                      : ""
+                                  }`}
+                                  onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}
+                                  title={!r.hasTaxId ? "חסר ח.פ. ללקוח — לחיצה תפתח חלון להשלמת ח.פ. ובדיקת המסמך" : "בדיקת מסמך והפקת חשבונית מס ב-Paperless"}
+                                >
+                                  {!r.hasTaxId && !r.taxInvoiceDoc ? (
+                                    <ShieldAlert className="size-3.5 text-red-600" />
+                                  ) : (
+                                    <Receipt className="size-3.5" />
+                                  )}
+                                  {r.taxInvoiceDoc ? "הפק נוספת" : "הפק חשבונית מס"}
+                                </Button>
+                                {r.taxInvoiceDoc ? (
+                                  r.taxInvoiceDoc.doc_url ? (
+                                    <a
+                                      href={r.taxInvoiceDoc.doc_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 hover:underline"
+                                    >
+                                      <CheckCircle2 className="size-2.5" /> #{r.taxInvoiceDoc.doc_number || "צפה"}
+                                    </a>
+                                  ) : (
+                                    <span className="text-[10px] font-bold text-emerald-700">
+                                      #{r.taxInvoiceDoc.doc_number}
+                                    </span>
+                                  )
+                                ) : null}
+                              </div>
+                            </td>
+
+                            <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
+                              {r.latestQuote ? (
+                                <Button
+                                  asChild
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 whitespace-nowrap rounded-full border-slate-300 bg-slate-50/85 px-3.5 text-xs font-extrabold text-slate-900 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-950"
+                                >
+                                  <Link to="/quotes/$id" params={{ id: r.latestQuote.id }} title="תיקון ועריכת נתונים בהצעת המחיר">
+                                    <Pencil className="size-3.5 shrink-0 text-indigo-600" />
+                                    <span>הצעת מחיר</span>
+                                    <span dir="ltr" className="num font-black text-indigo-950">
+                                      #{r.latestQuote.quote_number}
+                                    </span>
+                                  </Link>
+                                </Button>
+                              ) : (
+                                <Button
+                                  asChild
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 whitespace-nowrap rounded-full border-dashed px-3.5 text-xs font-bold"
+                                >
+                                  <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
+                                    <Plus className="size-3.5" /> צור הצעת מחיר
+                                  </Link>
+                                </Button>
+                              )}
+                            </td>
+
+                            <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
+                              <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1 shadow-2xs">
+                                <button
+                                  type="button"
+                                  onClick={() => setWaTarget(r)}
+                                  aria-label="שליחת מסמכים בוואטסאפ"
+                                  title={`שליחת מסמכים ללקוח בוואטסאפ${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
+                                  className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200/90 bg-emerald-50 text-[#16a34a] transition-all hover:border-emerald-400 hover:bg-emerald-100"
+                                >
+                                  <WhatsappLogoIcon className="size-4" />
+                                  {r.totalLinkedDocs > 1 ? (
+                                    <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
+                                      {r.totalLinkedDocs}
+                                    </span>
+                                  ) : null}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setEmailTarget(r)}
+                                  aria-label="שליחת מסמכים במייל"
+                                  title={`שליחת מסמכים ללקוח במייל${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
+                                  className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200/90 bg-indigo-50/80 text-indigo-700 transition-all hover:border-indigo-400 hover:bg-indigo-100"
+                                >
+                                  <Mail className="size-4" />
+                                  {r.totalLinkedDocs > 1 ? (
+                                    <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
+                                      {r.totalLinkedDocs}
+                                    </span>
+                                  ) : null}
+                                </button>
+
+                                {r.latestQuote ? (
+                                  <Link
+                                    to="/quotes/$id/print"
+                                    params={{ id: r.latestQuote.id }}
+                                    aria-label="הדפסת הצעת מחיר"
+                                    title={`תצוגת הדפסה / PDF של הצעת מחיר #${r.latestQuote.quote_number}`}
+                                    className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-700 transition-all hover:border-slate-400 hover:bg-slate-100 hover:text-slate-950"
+                                  >
+                                    <Printer className="size-4" />
+                                  </Link>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    aria-label="אין הצעת מחיר להדפסה"
+                                    title="טרם נוצרה הצעת מחיר להדפסה"
+                                    className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-slate-200/60 bg-white/60 text-slate-300"
+                                  >
+                                    <Printer className="size-4" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div
+              ref={mobileScrollRef}
+              style={fixedBoxStyle}
+              className="space-y-2.5 overflow-y-auto overscroll-contain pe-0.5 lg:hidden"
+            >
+              {!filtered.length ? (
+                <div className="rounded-xl border border-border bg-card">
+                  <EmptyState
+                    icon={Wallet}
+                    title="לא נמצאו אירועים בתקופה שנבחרה"
+                    description={
+                      hasActiveFilters
+                        ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
+                        : "עדיין לא נוצרו אירועים במערכת."
+                    }
+                    action={
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {hasActiveFilters ? (
+                          <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
+                            <RotateCcw className="size-4" /> הצג את כל השנה
+                          </Button>
+                        ) : null}
+                        <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
+                          <Plus className="size-4" /> אירוע חדש
+                        </Button>
+                      </div>
+                    }
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-end">
                     <button
                       type="button"
                       onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                      className="inline-flex items-center gap-1 hover:text-indigo-200"
-                      title="לחץ להיפוך סדר המיון לפי תאריך"
+                      className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground"
                     >
-                      <span>תאריך</span>
-                      {sortDir === "asc" ? (
-                        <ChevronUp className="size-3.5 text-indigo-300" />
-                      ) : (
-                        <ChevronDown className="size-3.5 text-indigo-300" />
-                      )}
+                      <ArrowUpDown className="size-3.5" />
+                      {sortDir === "asc" ? "תאריך: מהקרוב לרחוק" : "תאריך: מהרחוק לקרוב"}
                     </button>
-                  </th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">שם לקוח</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-start">מיקום האירוע</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סטטוס</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-start">סכום האירוע</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבון עסקה</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הפק חשבונית מס</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-2.5 py-2.5 text-center">הצעת מחיר</th>
-                  <th className="sticky top-0 z-20 border-b-2 border-slate-800 bg-slate-900 px-3 py-2.5 text-center">שליחה והדפסה</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!filtered.length ? (
-                  <tr>
-                    <td colSpan={9} className="px-4 py-12">
-                      <EmptyState
-                        icon={Wallet}
-                        title="לא נמצאו אירועים בתקופה שנבחרה"
-                        description={
-                          hasActiveFilters
-                            ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
-                            : "עדיין לא נוצרו אירועים במערכת."
-                        }
-                        action={
-                          <div className="flex flex-wrap items-center justify-center gap-2">
-                            {hasActiveFilters ? (
-                              <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
-                                <RotateCcw className="size-4" /> הצג את כל השנה
-                              </Button>
-                            ) : null}
-                            <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
-                              <Plus className="size-4" /> אירוע חדש
-                            </Button>
-                          </div>
-                        }
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  filtered.map((r) => {
-                    const statusOptions = EVENT_STATUSES.includes(r.event.status as (typeof EVENT_STATUSES)[number])
-                      ? EVENT_STATUSES
-                      : [r.event.status, ...EVENT_STATUSES];
+                  </div>
+                  {filtered.map((r) => {
+                    const eventSubs = subAssignmentsByEventId.get(r.event.id) ?? [];
+                    const eventSubsGross = eventSubs.reduce((sum, s) => sum + s.amount_gross, 0);
 
                     return (
-                      <tr key={r.event.id} className="transition-colors hover:bg-muted/35">
-                        {/* תאריך */}
-                        <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
-                          <Link
-                            to="/events/$id"
-                            params={{ id: r.event.id }}
-                            className="group inline-flex flex-col"
-                            title="לחיצה לפתיחת תיק האירוע המלא"
-                          >
-                            <span className="num text-xs font-extrabold text-foreground group-hover:text-primary">
-                              {dateShort(r.event.event_date)}
-                            </span>
-                            <span className="text-[10.5px] text-muted-foreground">
-                              {weekdayShort(r.event.event_date)}
-                            </span>
-                          </Link>
-                        </td>
-
-                        {/* שם לקוח עם קישור לכרטיס לקוח */}
-                        <td className="max-w-[195px] border-b border-border/70 px-3 py-2.5 align-middle">
-                          {r.client ? (
-                            <button
-                              type="button"
-                              onClick={() => setEditingClient(r.client)}
-                              title="לחץ לפתיחת ועריכת כרטיס הלקוח (ח.פ., טלפון, אימייל וכתובת)"
-                              className="group flex max-w-full flex-col items-start text-start"
-                            >
-                              <span className="inline-flex max-w-full items-center gap-1 truncate text-xs font-extrabold text-indigo-950 underline decoration-indigo-300 underline-offset-2 group-hover:text-primary">
-                                <UserCheck className="size-3.5 shrink-0 text-indigo-600" />
-                                <span className="truncate">{r.clientName}</span>
+                      <div key={r.event.id} className="space-y-2.5 rounded-xl border border-border bg-card p-3 shadow-2xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="num rounded bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-900">
+                                {dateShort(r.event.event_date)}
                               </span>
-                              {r.hasTaxId ? (
-                                <span className="num mt-0.5 text-[10.5px] font-semibold text-emerald-700">
-                                  ח.פ: {r.client.tax_id}
-                                </span>
+                              {r.client ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingClient(r.client)}
+                                  className="truncate text-sm font-black text-indigo-950 underline"
+                                >
+                                  {r.clientName}
+                                </button>
                               ) : (
-                                <span className="mt-0.5 inline-flex items-center gap-0.5 rounded bg-red-100 px-1.5 py-0.2 text-[10px] font-extrabold text-red-800">
-                                  <AlertTriangle className="size-2.5" /> חסר ח.פ. — לחץ להשלמה
-                                </span>
+                                <span className="truncate text-sm font-black text-foreground">{r.clientName}</span>
                               )}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingEvent(r.event);
-                                setEventFormOpen(true);
-                              }}
-                              className="flex flex-col items-start text-start"
-                              title="האירוע לא משויך לכרטיס לקוח — לחץ לשיוך לקוח"
-                            >
-                              <span className="truncate font-bold text-foreground">{r.clientName}</span>
-                              <span className="mt-0.5 rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-extrabold text-amber-900">
-                                לא משויך כרטיס לקוח
-                              </span>
-                            </button>
-                          )}
-                        </td>
-
-                        {/* מיקום האירוע */}
-                        <td className="max-w-[185px] border-b border-border/70 px-3 py-2.5 align-middle">
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-foreground" title={r.event.venue || ""}>
-                                {r.event.venue || "—"}
-                              </p>
-                              {r.event.address ? (
-                                <p className="truncate text-[10.5px] text-muted-foreground" title={r.event.address}>
-                                  {r.event.address}
-                                </p>
-                              ) : null}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingEvent(r.event);
-                                setEventFormOpen(true);
-                              }}
-                              title="עריכת פרטי אירוע ומיקום"
-                              className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                            >
-                              <Pencil className="size-3" />
-                            </button>
-                          </div>
-                        </td>
-
-                        {/* סטטוס עם שינוי מיידי */}
-                        <td className="border-b border-border/70 px-2.5 py-2.5 align-middle">
-                          <select
-                            aria-label={`סטטוס אירוע ${r.clientName}`}
-                            value={r.event.status}
-                            disabled={updatingStatusId === r.event.id}
-                            onChange={(e) => void handleStatusChange(r.event, e.target.value)}
-                            className={`h-7 max-w-[138px] cursor-pointer rounded-full border px-2.5 text-[11px] font-extrabold transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40 ${statusSelectTone(r.event.status)}`}
-                          >
-                            {statusOptions.map((st) => (
-                              <option key={st} value={st} className="bg-white text-foreground">
-                                {formatStatusLabel(st)}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-
-                        {/* סכום האירוע */}
-                        <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
-                          <p className="num text-xs font-black text-foreground">
-                            {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
-                          </p>
-                          {r.event.status === "שולם" ? (
-                            <p className="text-[10px] font-bold text-emerald-700">שולם</p>
-                          ) : r.event.status === "ממתין לתשלום" && r.due > 0 ? (
-                            <p className="num text-[10px] font-semibold text-rose-700">
-                              לתשלום: {money(r.due)}
+                            <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground">
+                              <MapPin className="size-3.5 shrink-0" />
+                              {r.event.venue || r.event.address || "ללא מיקום"}
                             </p>
-                          ) : r.received > 0 ? (
-                            <p className="num text-[10px] font-bold text-emerald-700">
-                              נגבה: {money(r.received)}
-                            </p>
-                          ) : null}
-                        </td>
-
-                        {/* הפק חשבון עסקה */}
-                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
-                          <div className="flex flex-col items-center gap-0.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={r.proformaDoc ? "outline" : "secondary"}
-                              className="h-8 whitespace-nowrap px-3 text-[11px] font-extrabold"
-                              onClick={() => setIssueTarget({ mode: "proforma", row: r })}
-                            >
-                              <FileCheck2 className="size-3.5 text-indigo-700" />
-                              {r.proformaDoc ? "הפק שוב" : "הפק חשבון עסקה"}
-                            </Button>
-                            {r.proformaDoc ? (
-                              r.proformaDoc.doc_url ? (
-                                <a
-                                  href={r.proformaDoc.doc_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 hover:underline"
-                                >
-                                  <CheckCircle2 className="size-2.5" /> #{r.proformaDoc.doc_number || "צפה"}
-                                </a>
-                              ) : (
-                                <span className="text-[10px] font-bold text-emerald-700">
-                                  #{r.proformaDoc.doc_number}
-                                </span>
-                              )
+                            {!r.hasTaxId ? (
+                              <span className="mt-1 inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[10.5px] font-extrabold text-red-800">
+                                <AlertTriangle className="size-3" /> חסר ח.פ. בכרטיס לקוח
+                              </span>
+                            ) : null}
+                            {eventSubs.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubView("assignments");
+                                  setSubFilterEventId(r.event.id);
+                                  switchMainTab("subcontractors");
+                                }}
+                                className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[10.5px] font-extrabold text-indigo-900"
+                              >
+                                <Briefcase className="size-3" /> קבלני משנה: {money(eventSubsGross)}
+                              </button>
                             ) : null}
                           </div>
-                        </td>
 
-                        {/* הפק חשבונית מס מפייפרלס */}
-                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
-                          <div className="flex flex-col items-center gap-0.5">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={r.taxInvoiceDoc ? "outline" : "default"}
-                              className={`h-8 whitespace-nowrap px-3 text-[11px] font-extrabold ${
-                                !r.hasTaxId && !r.taxInvoiceDoc
-                                  ? "border border-red-300 bg-red-50 text-red-900 hover:bg-red-100"
-                                  : ""
-                              }`}
-                              onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}
-                              title={!r.hasTaxId ? "חסר ח.פ. ללקוח — לחיצה תפתח חלון להשלמת ח.פ. ובדיקת המסמך" : "בדיקת מסמך והפקת חשבונית מס ב-Paperless"}
+                          <div className="text-end">
+                            <p className="num text-sm font-black text-foreground">
+                              {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
+                            </p>
+                            <select
+                              value={r.event.status}
+                              onChange={(e) => void handleStatusChange(r.event, e.target.value)}
+                              className={`mt-1 h-7 rounded-full border px-2 text-[11px] font-bold ${statusSelectTone(r.event.status)}`}
                             >
-                              {!r.hasTaxId && !r.taxInvoiceDoc ? (
-                                <ShieldAlert className="size-3.5 text-red-600" />
-                              ) : (
-                                <Receipt className="size-3.5" />
-                              )}
-                              {r.taxInvoiceDoc ? "הפק נוספת" : "הפק חשבונית מס"}
-                            </Button>
-                            {r.taxInvoiceDoc ? (
-                              r.taxInvoiceDoc.doc_url ? (
-                                <a
-                                  href={r.taxInvoiceDoc.doc_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-emerald-700 hover:underline"
-                                >
-                                  <CheckCircle2 className="size-2.5" /> #{r.taxInvoiceDoc.doc_number || "צפה"}
-                                </a>
-                              ) : (
-                                <span className="text-[10px] font-bold text-emerald-700">
-                                  #{r.taxInvoiceDoc.doc_number}
-                                </span>
-                              )
-                            ) : null}
+                              {EVENT_STATUSES.map((st) => (
+                                <option key={st} value={st} className="bg-white text-foreground">
+                                  {formatStatusLabel(st)}
+                                </option>
+                              ))}
+                            </select>
                           </div>
-                        </td>
+                        </div>
 
-                        {/* הצעת מחיר — כפתור מוגדל עם הכיתוב המלא "הצעת מחיר + מספר" */}
-                        <td className="border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
-                          {r.latestQuote ? (
-                            <Button
-                              asChild
-                              size="sm"
-                              variant="outline"
-                              className="h-8 whitespace-nowrap rounded-full border-slate-300 bg-slate-50/85 px-3.5 text-xs font-extrabold text-slate-900 shadow-2xs hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-950"
-                            >
-                              <Link to="/quotes/$id" params={{ id: r.latestQuote.id }} title="תיקון ועריכת נתונים בהצעת המחיר">
-                                <Pencil className="size-3.5 shrink-0 text-indigo-600" />
-                                <span>הצעת מחיר</span>
-                                <span dir="ltr" className="num font-black text-indigo-950">
-                                  #{r.latestQuote.quote_number}
-                                </span>
-                              </Link>
-                            </Button>
-                          ) : (
-                            <Button
-                              asChild
-                              size="sm"
-                              variant="outline"
-                              className="h-8 whitespace-nowrap rounded-full border-dashed px-3.5 text-xs font-bold"
-                            >
-                              <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
-                                <Plus className="size-3.5" /> צור הצעת מחיר
-                              </Link>
-                            </Button>
-                          )}
-                        </td>
+                        <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2">
+                          <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "proforma", row: r })}>
+                            <FileCheck2 className="size-3.5" /> {r.proformaDoc ? `עסקה #${r.proformaDoc.doc_number}` : "הפק חשבון עסקה"}
+                          </Button>
+                          <Button type="button" size="sm" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}>
+                            <Receipt className="size-3.5" /> {r.taxInvoiceDoc ? `חשבונית #${r.taxInvoiceDoc.doc_number}` : "הפק חשבונית מס"}
+                          </Button>
+                        </div>
 
-                        {/* סוף השורה: 3 לחצני סמל צמודים — וואטסאפ / מייל / הדפסה */}
-                        <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
-                          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1 shadow-2xs">
-                            {/* 1. לוגו וואטסאפ */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
+                          <div className="flex items-center gap-2">
+                            {r.latestQuote ? (
+                              <Button asChild size="sm" variant="outline" className="h-8 rounded-full px-3 text-xs font-extrabold">
+                                <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
+                                  <Pencil className="size-3.5 text-indigo-600" />
+                                  <span>הצעת מחיר</span>
+                                  <span dir="ltr" className="num font-black">#{r.latestQuote.quote_number}</span>
+                                </Link>
+                              </Button>
+                            ) : (
+                              <Button asChild size="sm" variant="outline" className="h-8 rounded-full border-dashed px-3 text-xs">
+                                <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
+                                  <Plus className="size-3" /> צור הצעת מחיר
+                                </Link>
+                              </Button>
+                            )}
+                            <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
+                              תיק אירוע <ExternalLink className="inline size-3" />
+                            </Link>
+                          </div>
+
+                          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1">
                             <button
                               type="button"
                               onClick={() => setWaTarget(r)}
                               aria-label="שליחת מסמכים בוואטסאפ"
-                              title={`שליחת מסמכים ללקוח בוואטסאפ${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
-                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200/90 bg-emerald-50 text-[#16a34a] transition-all hover:border-emerald-400 hover:bg-emerald-100"
+                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-[#16a34a]"
                             >
                               <WhatsappLogoIcon className="size-4" />
-                              {r.totalLinkedDocs > 1 ? (
-                                <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
-                                  {r.totalLinkedDocs}
-                                </span>
-                              ) : null}
                             </button>
-
-                            {/* 2. סמל מייל */}
                             <button
                               type="button"
                               onClick={() => setEmailTarget(r)}
                               aria-label="שליחת מסמכים במייל"
-                              title={`שליחת מסמכים ללקוח במייל${r.totalLinkedDocs > 0 ? ` (${r.totalLinkedDocs} מסמכים)` : ""}`}
-                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200/90 bg-indigo-50/80 text-indigo-700 transition-all hover:border-indigo-400 hover:bg-indigo-100"
+                              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700"
                             >
                               <Mail className="size-4" />
-                              {r.totalLinkedDocs > 1 ? (
-                                <span className="num pointer-events-none absolute -start-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[9px] font-black leading-4 text-white shadow-2xs">
-                                  {r.totalLinkedDocs}
-                                </span>
-                              ) : null}
                             </button>
-
-                            {/* 3. סמל הדפסה */}
                             {r.latestQuote ? (
                               <Link
                                 to="/quotes/$id/print"
                                 params={{ id: r.latestQuote.id }}
                                 aria-label="הדפסת הצעת מחיר"
-                                title={`תצוגת הדפסה / PDF של הצעת מחיר #${r.latestQuote.quote_number}`}
-                                className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-700 transition-all hover:border-slate-400 hover:bg-slate-100 hover:text-slate-950"
+                                className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700"
                               >
                                 <Printer className="size-4" />
                               </Link>
@@ -972,196 +1664,832 @@ function AccountingHubPage() {
                                 type="button"
                                 disabled
                                 aria-label="אין הצעת מחיר להדפסה"
-                                title="טרם נוצרה הצעת מחיר להדפסה"
                                 className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-slate-200/60 bg-white/60 text-slate-300"
                               >
                                 <Printer className="size-4" />
                               </button>
                             )}
                           </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* לשונית 2: הוצאות (מקושרת אוטומטית לתשלומי קבלני משנה + הוצאות ידניות) */}
+      {/* ===================================================================== */}
+      {effectiveTab === "expenses" && canAccessFullAccounting ? (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base font-black text-foreground">הוצאות</h1>
+
+              <button
+                type="button"
+                onClick={() => setExpenseSourceFilter("all")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                  expenseSourceFilter === "all"
+                    ? "border-rose-600 bg-rose-100/90 ring-2 ring-rose-500/20"
+                    : "border-rose-200 bg-rose-50/70 hover:bg-rose-100/60"
+                }`}
+              >
+                <span className="font-bold text-rose-950">סה״כ הוצאות:</span>
+                <span className="num text-sm font-black text-rose-700">{money(expenseKpis.total)}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExpenseSourceFilter((c) => (c === "subcontractor" ? "all" : "subcontractor"))}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                  expenseSourceFilter === "subcontractor"
+                    ? "border-indigo-600 bg-indigo-100/90 ring-2 ring-indigo-500/20"
+                    : "border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/60"
+                }`}
+              >
+                <Briefcase className="size-3.5 text-indigo-700" />
+                <span className="font-bold text-indigo-950">קבלני משנה ששולמו:</span>
+                <span className="num text-sm font-black text-indigo-700">{money(expenseKpis.subTotal)}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setExpenseSourceFilter((c) => (c === "manual" ? "all" : "manual"))}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                  expenseSourceFilter === "manual"
+                    ? "border-slate-700 bg-slate-200/80"
+                    : "border-border bg-muted/40 hover:bg-muted"
+                }`}
+              >
+                <span className="font-bold text-foreground">הוצאות אחרות:</span>
+                <span className="num text-sm font-black text-foreground">{money(expenseKpis.manualTotal)}</span>
+              </button>
+
+              <div className="ms-auto flex flex-wrap items-center gap-1.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={expenseSearch}
+                    onChange={(e) => setExpenseSearch(e.target.value)}
+                    placeholder="חיפוש קבלן, אירוע, אסמכתא…"
+                    className="h-8 w-48 pe-8 text-xs"
+                  />
+                </div>
+
+                <select
+                  aria-label="שנת הוצאה"
+                  value={expenseYear}
+                  onChange={(e) => setExpenseYear(e.target.value)}
+                  className="h-8 rounded-lg border border-border bg-background px-2 text-xs font-bold"
+                >
+                  <option value="all">כל השנים</option>
+                  {availableYears.map((yr) => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="חודש הוצאה"
+                  value={expenseMonth}
+                  onChange={(e) => setExpenseMonth(e.target.value)}
+                  className="h-8 rounded-lg border border-border bg-background px-2 text-xs font-bold"
+                >
+                  <option value="all">כל החודשים</option>
+                  {GREGORIAN_MONTHS.map((m) => (
+                    <option key={m.num} value={m.num}>{m.label}</option>
+                  ))}
+                </select>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 px-2.5 text-xs font-bold"
+                  onClick={() => {
+                    setEntryDefaultKind("הוצאה");
+                    setEntryOpen(true);
+                  }}
+                >
+                  <Plus className="size-3.5" /> הוצאה ידנית
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+            {!filteredExpenses.length ? (
+              <div className="py-10">
+                <EmptyState
+                  icon={TrendingDown}
+                  title="אין הוצאות רשומות בתקופה זו"
+                  description="תשלומים שתסמן כ״שולם״ בלשונית קבלני המשנה יתווספו לכאן באופן אוטומטי, וניתן גם להוסיף הוצאה ידנית."
+                  action={
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => switchMainTab("subcontractors")}
+                      >
+                        <Briefcase className="size-4" /> מעבר לקבלני משנה
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setEntryDefaultKind("הוצאה");
+                          setEntryOpen(true);
+                        }}
+                      >
+                        <Plus className="size-4" /> רישום הוצאה ידנית
+                      </Button>
+                    </div>
+                  }
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[880px] border-separate border-spacing-0 text-xs">
+                  <thead>
+                    <tr className="bg-slate-900 text-[11.5px] font-extrabold text-white">
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">תאריך</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">מקור / ספק</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">פירוט ההוצאה</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">אירוע ולקוח משויך</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">אסמכתא / חשבונית</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">סטטוס</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">סכום הוצאה</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredExpenses.map((item) => (
+                      <tr key={item.entry.id} className="hover:bg-muted/35">
+                        <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5 font-bold text-foreground">
+                          {item.effDate ? dateShort(item.effDate) : "—"}
+                        </td>
+                        <td className="border-b border-border/70 px-3 py-2.5">
+                          {item.linkedSub ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubView("assignments");
+                                setSubFilterContractorId(item.linkedSub!.subcontractor_id);
+                                setSubFilterEventId("all");
+                                setSubPayFilter("all");
+                                switchMainTab("subcontractors");
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-900 hover:bg-indigo-100"
+                            >
+                              <Briefcase className="size-3" />
+                              <span>קבלן משנה: {item.linkedSub.subcontractor_name}</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px] font-bold text-muted-foreground">
+                              הוצאה ידנית
+                            </span>
+                          )}
+                        </td>
+                        <td className="max-w-[260px] border-b border-border/70 px-3 py-2.5 text-foreground">
+                          <p className="truncate font-semibold" title={item.entry.notes ?? ""}>
+                            {item.linkedSub?.service_description || item.entry.notes || "—"}
+                          </p>
+                          {item.linkedSub?.quote_number ? (
+                            <Link
+                              to="/quotes/$id"
+                              params={{ id: item.linkedSub.quote_id }}
+                              className="text-[10.5px] font-bold text-indigo-700 hover:underline"
+                            >
+                              הצעת מחיר #{item.linkedSub.quote_number}
+                            </Link>
+                          ) : null}
+                        </td>
+                        <td className="border-b border-border/70 px-3 py-2.5">
+                          {item.event ? (
+                            <Link
+                              to="/events/$id"
+                              params={{ id: item.event.id }}
+                              className="font-bold text-foreground hover:text-primary"
+                            >
+                              {item.clientName}
+                              {item.event.venue ? ` · ${item.event.venue}` : ""}
+                            </Link>
+                          ) : (
+                            <span className="text-muted-foreground">{item.clientName}</span>
+                          )}
+                        </td>
+                        <td className="num border-b border-border/70 px-3 py-2.5 font-semibold text-muted-foreground">
+                          {item.entry.doc_number || "—"}
+                        </td>
+                        <td className="border-b border-border/70 px-3 py-2.5">
+                          <StatusPill status={item.entry.status} />
+                        </td>
+                        <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-xs font-black text-rose-700">
+                          {money(item.entry.amount)}
                         </td>
                       </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
+      ) : null}
 
-        {/* תצוגת מובייל / טאבלט — גלילה פנימית בלבד תחת הסרגל הקבוע */}
-        <div
-          ref={mobileScrollRef}
-          style={fixedBoxStyle}
-          className="space-y-2.5 overflow-y-auto overscroll-contain pe-0.5 lg:hidden"
-        >
-          {!filtered.length ? (
-            <div className="rounded-xl border border-border bg-card">
-              <EmptyState
-                icon={Wallet}
-                title="לא נמצאו אירועים בתקופה שנבחרה"
-                description={
-                  hasActiveFilters
-                    ? "אין אירועים התואמים לסינון השנה / החודש / הסטטוס הנוכחי."
-                    : "עדיין לא נוצרו אירועים במערכת."
-                }
-                action={
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {hasActiveFilters ? (
-                      <Button type="button" size="sm" variant="outline" onClick={resetFilters}>
-                        <RotateCcw className="size-4" /> הצג את כל השנה
-                      </Button>
-                    ) : null}
-                    <Button type="button" size="sm" onClick={() => { setEditingEvent(null); setEventFormOpen(true); }}>
-                      <Plus className="size-4" /> אירוע חדש
+      {/* ===================================================================== */}
+      {/* לשונית 3: קבלני משנה (מאגר קבלנים + מעקב חובות מותנה בגבייה מהלקוח)   */}
+      {/* ===================================================================== */}
+      {effectiveTab === "subcontractors" ? (
+        <div className="space-y-3">
+          {/* כרטיסי סיכום ומצב חובות לקבלני משנה */}
+          <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSubView("assignments")}
+                    className={`rounded-md px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                      subView === "assignments"
+                        ? "bg-primary text-primary-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    חיובים ותשלומים לפי אירוע ({subAssignments.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubView("directory")}
+                    className={`rounded-md px-3 py-1.5 text-xs font-extrabold transition-colors ${
+                      subView === "directory"
+                        ? "bg-primary text-primary-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    מאגר קבלני משנה ({subcontractors.length})
+                  </button>
+                </div>
+
+                {subView === "assignments" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSubPayFilter((c) => (c === "ready_to_pay" ? "all" : "ready_to_pay"))}
+                      title="אירועים שבהם הלקוח כבר שילם (סטטוס שולם) וניתן לשלם לקבלן המשנה"
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                        subPayFilter === "ready_to_pay"
+                          ? "border-indigo-600 bg-indigo-100 ring-2 ring-indigo-500/25"
+                          : "border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100/70"
+                      }`}
+                    >
+                      <span className="size-2 rounded-full bg-indigo-600" />
+                      <span className="font-bold text-indigo-950">מוכן לתשלום (הלקוח שילם):</span>
+                      <span className="num text-sm font-black text-indigo-700">{money(subKpis.readySum)}</span>
+                      <span className="num text-[10.5px] font-bold text-indigo-800">({subKpis.readyCount})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSubPayFilter((c) => (c === "waiting_client" ? "all" : "waiting_client"))}
+                      title="אירועים שבהם הלקוח טרם שילם — התשלום לקבלן המשנה ממתין לגבייה"
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                        subPayFilter === "waiting_client"
+                          ? "border-amber-500 bg-amber-100 ring-2 ring-amber-500/25"
+                          : "border-amber-200 bg-amber-50/80 hover:bg-amber-100/70"
+                      }`}
+                    >
+                      <Lock className="size-3 text-amber-700" />
+                      <span className="font-bold text-amber-950">ממתין לתשלום לקוח:</span>
+                      <span className="num text-sm font-black text-amber-800">{money(subKpis.waitingClientSum)}</span>
+                      <span className="num text-[10.5px] font-bold text-amber-800">({subKpis.waitingClientCount})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSubPayFilter((c) => (c === "paid" ? "all" : "paid"))}
+                      title="תשלומים שכבר שולמו לקבלני משנה ונרשמו כהוצאה"
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-all ${
+                        subPayFilter === "paid"
+                          ? "border-emerald-600 bg-emerald-100 ring-2 ring-emerald-500/25"
+                          : "border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100/70"
+                      }`}
+                    >
+                      <CheckCircle2 className="size-3.5 text-emerald-700" />
+                      <span className="font-bold text-emerald-950">שולם לקבלנים:</span>
+                      <span className="num text-sm font-black text-emerald-700">{money(subKpis.paidSum)}</span>
+                      <span className="num text-[10.5px] font-bold text-emerald-800">({subKpis.paidCount})</span>
+                    </button>
+                  </>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canEditSubAgreement ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs font-bold"
+                      onClick={() => {
+                        setEditingAssignment(null);
+                        setAssignModalOpen(true);
+                      }}
+                    >
+                      <Plus className="size-3.5" /> שיוך קבלן להצעה
                     </Button>
-                  </div>
-                }
-              />
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 text-xs font-bold"
+                      onClick={() => {
+                        setEditingContractor(null);
+                        setContractorModalOpen(true);
+                      }}
+                    >
+                      <Plus className="size-3.5" /> קבלן משנה חדש
+                    </Button>
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            {/* שורת סינון וחיפוש ללשונית קבלני משנה */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute end-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={subSearch}
+                  onChange={(e) => setSubSearch(e.target.value)}
+                  placeholder={
+                    subView === "directory"
+                      ? "חיפוש שם קבלן, ח.פ., טלפון, תחום…"
+                      : "חיפוש קבלן, לקוח, מיקום, מס׳ הצעה…"
+                  }
+                  className="h-8 w-56 pe-8 text-xs"
+                />
+              </div>
+
+              {subView === "assignments" ? (
+                <>
+                  <select
+                    aria-label="סינון לפי קבלן משנה"
+                    value={subFilterContractorId}
+                    onChange={(e) => setSubFilterContractorId(e.target.value)}
+                    className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-bold text-foreground"
+                  >
+                    <option value="all">כל קבלני המשנה</option>
+                    {subcontractors.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="סינון לפי שנת אירוע"
+                    value={subYear}
+                    onChange={(e) => setSubYear(e.target.value)}
+                    className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-bold text-foreground"
+                  >
+                    <option value="all">כל השנים</option>
+                    {availableYears.map((yr) => (
+                      <option key={yr} value={yr}>{yr}</option>
+                    ))}
+                  </select>
+
+                  {subFilterContractorId !== "all" ||
+                  subFilterEventId !== "all" ||
+                  subPayFilter !== "all" ||
+                  subYear !== "all" ||
+                  Boolean(subSearch.trim()) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubFilterContractorId("all");
+                        setSubFilterEventId("all");
+                        setSubPayFilter("all");
+                        setSubYear("all");
+                        setSubSearch("");
+                      }}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                    >
+                      <RotateCcw className="size-3" /> נקה סינון
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {/* תת-תצוגה א': טבלת חיובים ותשלומים לקבלני משנה */}
+          {subView === "assignments" ? (
+            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+              {!filteredSubAssignments.length ? (
+                <div className="py-10">
+                  <EmptyState
+                    icon={Briefcase}
+                    title={subAssignments.length === 0 ? "טרם דווחו חיובי קבלני משנה" : "לא נמצאו חיובים לפי הסינון שנבחר"}
+                    description="הוסף קבלני משנה למאגר ושייך אותם מתוך חלונית ״סיווג גבוה״ בהצעת המחיר (או דרך כפתור ״שיוך קבלן להצעה״ כאן למעלה)."
+                    action={
+                      canEditSubAgreement ? (
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setEditingContractor(null);
+                              setContractorModalOpen(true);
+                            }}
+                          >
+                            <Plus className="size-4" /> הוספת קבלן משנה למאגר
+                          </Button>
+                          {subcontractors.length > 0 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => {
+                                setEditingAssignment(null);
+                                setAssignModalOpen(true);
+                              }}
+                            >
+                              <Plus className="size-4" /> שיוך קבלן להצעת מחיר
+                            </Button>
+                          ) : null}
+                        </div>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1060px] border-separate border-spacing-0 text-xs">
+                    <thead>
+                      <tr className="bg-slate-900 text-[11.5px] font-extrabold text-white">
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">תאריך ואירוע</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">קבלן משנה ופירוט</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-center">מצב גבייה מהלקוח</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">מגיע לקבלן</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-center">סטטוס תשלום לקבלן</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-center">פעולות</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredSubAssignments.map((a) => {
+                        const contractorObj = subcontractors.find((s) => s.id === a.subcontractor_id) ?? null;
+                        return (
+                          <tr key={a.id} className="transition-colors hover:bg-muted/35">
+                            {/* תאריך, לקוח והצעה */}
+                            <td className="border-b border-border/70 px-3 py-2.5 align-middle">
+                              <div className="flex flex-col gap-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="num font-extrabold text-foreground">
+                                    {a.event_date ? dateShort(a.event_date) : "—"}
+                                  </span>
+                                  {a.quote_number ? (
+                                    <Link
+                                      to="/quotes/$id"
+                                      params={{ id: a.quote_id }}
+                                      className="rounded bg-slate-100 px-1.5 py-0.2 text-[10.5px] font-extrabold text-indigo-800 hover:bg-indigo-100"
+                                    >
+                                      הצעה #{a.quote_number}
+                                    </Link>
+                                  ) : null}
+                                </div>
+                                {a.event_id ? (
+                                  <Link
+                                    to="/events/$id"
+                                    params={{ id: a.event_id }}
+                                    className="font-bold text-foreground hover:text-primary"
+                                  >
+                                    {a.client_name}
+                                  </Link>
+                                ) : (
+                                  <span className="font-bold text-foreground">{a.client_name}</span>
+                                )}
+                                {a.event_venue ? (
+                                  <span className="text-[10.5px] text-muted-foreground">📍 {a.event_venue}</span>
+                                ) : null}
+                              </div>
+                            </td>
+
+                            {/* קבלן משנה ופירוט שירות */}
+                            <td className="max-w-[260px] border-b border-border/70 px-3 py-2.5 align-middle">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (contractorObj && canEditSubAgreement) {
+                                    setEditingContractor(contractorObj);
+                                    setContractorModalOpen(true);
+                                  }
+                                }}
+                                className="text-start font-extrabold text-indigo-950 underline decoration-indigo-300 underline-offset-2 hover:text-primary"
+                              >
+                                {a.subcontractor_name}
+                              </button>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                                {a.subcontractor_specialty ? <span>{a.subcontractor_specialty}</span> : null}
+                                {a.subcontractor_tax_id ? <span className="num">ח.פ: {a.subcontractor_tax_id}</span> : null}
+                                {a.subcontractor_phone ? <span className="num">{a.subcontractor_phone}</span> : null}
+                              </div>
+                              {a.service_description ? (
+                                <p className="mt-0.5 text-[11px] font-semibold text-foreground/90">
+                                  {a.service_description}
+                                </p>
+                              ) : null}
+                            </td>
+
+                            {/* מצב גבייה מהלקוח (הקישור להכנסות) */}
+                            <td className="border-b border-border/70 px-3 py-2.5 text-center align-middle">
+                              {a.client_paid ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-900">
+                                  <CheckCircle2 className="size-3.5 text-emerald-600" />
+                                  הלקוח שילם
+                                </span>
+                              ) : (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-950">
+                                    <AlertTriangle className="size-3 text-amber-600" />
+                                    לקוח טרם שילם
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-muted-foreground">
+                                    סטטוס אירוע: {formatStatusLabel(a.event_status || "ממתין")}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* סכום שמגיע לקבלן */}
+                            <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
+                              <p className="num text-xs font-black text-foreground">{money(a.amount_gross)}</p>
+                              <p className="num text-[10.5px] text-muted-foreground">
+                                {a.vat_mode === "exempt"
+                                  ? "ללא מע״מ / פטור"
+                                  : `${money(a.amount_net)} לפני מע״מ (${vatModeLabel(a.vat_mode)})`}
+                              </p>
+                            </td>
+
+                            {/* סטטוס תשלום לקבלן */}
+                            <td className="border-b border-border/70 px-3 py-2.5 text-center align-middle">
+                              {a.payment_status === "paid" ? (
+                                <div className="inline-flex flex-col items-center gap-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400 bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-950">
+                                    <CheckCircle2 className="size-3 text-emerald-700" /> שולם לקבלן
+                                  </span>
+                                  <span className="num text-[10px] font-semibold text-muted-foreground">
+                                    {a.paid_at ? dateShort(a.paid_at) : ""}
+                                    {a.subcontractor_invoice_number ? ` · חש׳ ${a.subcontractor_invoice_number}` : ""}
+                                  </span>
+                                  {canAccessFullAccounting ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExpenseSourceFilter("subcontractor");
+                                        setExpenseYear("all");
+                                        setExpenseMonth("all");
+                                        switchMainTab("expenses");
+                                      }}
+                                      className="text-[10px] font-extrabold text-rose-700 underline hover:text-rose-900"
+                                    >
+                                      נרשם בטבלת ההוצאות ↗
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : a.client_paid ? (
+                                <span className="inline-flex items-center rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-900">
+                                  זמין לתשלום
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                                  בהמתנה לגבייה
+                                </span>
+                              )}
+                            </td>
+
+                            {/* פעולות */}
+                            <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
+                              <div className="inline-flex items-center gap-1.5">
+                                {canEditSubPayment ? (
+                                  a.payment_status !== "paid" ? (
+                                    a.client_paid ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        className="h-8 bg-emerald-600 px-3 text-xs font-extrabold text-white hover:bg-emerald-700"
+                                        onClick={() => setPayModalTarget(a)}
+                                      >
+                                        <CheckCircle2 className="size-3.5" /> שלם לקבלן
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-8 border-amber-300 bg-amber-50/70 px-2.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                                        onClick={() =>
+                                          toast.warning(
+                                            `האירוע של "${a.client_name}" טרם סומן כ"שולם" בלשונית ההכנסות — לא משלמים לקבלן משנה לפני גבייה מהלקוח.`,
+                                          )
+                                        }
+                                        title="התשלום נעול עד שהאירוע יסומן כ״שולם״ בלשונית ההכנסות"
+                                      >
+                                        <Lock className="size-3.5" /> ממתין ללקוח
+                                      </Button>
+                                    )
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 px-2 text-[11px] font-bold"
+                                      onClick={() => void handleRevertSubcontractorPayment(a)}
+                                      title="ביטול סימון תשלום והסרת ההוצאה האוטומטית"
+                                    >
+                                      <RotateCcw className="size-3" /> בטל תשלום
+                                    </Button>
+                                  )
+                                ) : null}
+
+                                {canEditSubAgreement && a.payment_status !== "paid" ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingAssignment(a);
+                                        setAssignModalOpen(true);
+                                      }}
+                                      title="עריכת סכום ופירוט קבלן משנה"
+                                      className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                    >
+                                      <Pencil className="size-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingAssignment(a)}
+                                      title="הסרת שיוך קבלן משנה מההצעה"
+                                      className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 className="size-3.5" />
+                                    </button>
+                                  </>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           ) : (
-            <>
-              <div className="flex items-center justify-end">
-                <button
-                  type="button"
-                  onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-muted-foreground"
-                >
-                  <ArrowUpDown className="size-3.5" />
-                  {sortDir === "asc" ? "תאריך: מהקרוב לרחוק" : "תאריך: מהרחוק לקרוב"}
-                </button>
-              </div>
-              {filtered.map((r) => (
-                <div key={r.event.id} className="space-y-2.5 rounded-xl border border-border bg-card p-3 shadow-2xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="num rounded bg-slate-100 px-2 py-0.5 text-xs font-extrabold text-slate-900">
-                          {dateShort(r.event.event_date)}
-                        </span>
-                        {r.client ? (
-                          <button
-                            type="button"
-                            onClick={() => setEditingClient(r.client)}
-                            className="truncate text-sm font-black text-indigo-950 underline"
-                          >
-                            {r.clientName}
-                          </button>
-                        ) : (
-                          <span className="truncate text-sm font-black text-foreground">{r.clientName}</span>
-                        )}
-                      </div>
-                      <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground">
-                        <MapPin className="size-3.5 shrink-0" />
-                        {r.event.venue || r.event.address || "ללא מיקום"}
-                      </p>
-                      {!r.hasTaxId ? (
-                        <span className="mt-1 inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[10.5px] font-extrabold text-red-800">
-                          <AlertTriangle className="size-3" /> חסר ח.פ. בכרטיס לקוח
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="text-end">
-                      <p className="num text-sm font-black text-foreground">
-                        {r.eventAmount > 0 ? money(r.eventAmount) : "—"}
-                      </p>
-                      <select
-                        value={r.event.status}
-                        onChange={(e) => void handleStatusChange(r.event, e.target.value)}
-                        className={`mt-1 h-7 rounded-full border px-2 text-[11px] font-bold ${statusSelectTone(r.event.status)}`}
-                      >
-                        {EVENT_STATUSES.map((st) => (
-                          <option key={st} value={st} className="bg-white text-foreground">
-                            {formatStatusLabel(st)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2">
-                    <Button type="button" size="sm" variant="secondary" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "proforma", row: r })}>
-                      <FileCheck2 className="size-3.5" /> {r.proformaDoc ? `עסקה #${r.proformaDoc.doc_number}` : "הפק חשבון עסקה"}
-                    </Button>
-                    <Button type="button" size="sm" className="h-8 text-xs font-bold" onClick={() => setIssueTarget({ mode: "tax_invoice", row: r })}>
-                      <Receipt className="size-3.5" /> {r.taxInvoiceDoc ? `חשבונית #${r.taxInvoiceDoc.doc_number}` : "הפק חשבונית מס"}
-                    </Button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2 text-xs">
-                    <div className="flex items-center gap-2">
-                      {r.latestQuote ? (
-                        <Button asChild size="sm" variant="outline" className="h-8 rounded-full px-3 text-xs font-extrabold">
-                          <Link to="/quotes/$id" params={{ id: r.latestQuote.id }}>
-                            <Pencil className="size-3.5 text-indigo-600" />
-                            <span>הצעת מחיר</span>
-                            <span dir="ltr" className="num font-black">#{r.latestQuote.quote_number}</span>
-                          </Link>
-                        </Button>
-                      ) : (
-                        <Button asChild size="sm" variant="outline" className="h-8 rounded-full border-dashed px-3 text-xs">
-                          <Link to="/quotes/new" search={{ event: r.event.id, date: r.event.event_date }}>
-                            <Plus className="size-3" /> צור הצעת מחיר
-                          </Link>
-                        </Button>
-                      )}
-                      <Link to="/events/$id" params={{ id: r.event.id }} className="font-semibold text-muted-foreground hover:text-primary">
-                        תיק אירוע <ExternalLink className="inline size-3" />
-                      </Link>
-                    </div>
-
-                    <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1">
-                      <button
-                        type="button"
-                        onClick={() => setWaTarget(r)}
-                        aria-label="שליחת מסמכים בוואטסאפ"
-                        className="relative inline-flex size-8 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-[#16a34a]"
-                      >
-                        <WhatsappLogoIcon className="size-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEmailTarget(r)}
-                        aria-label="שליחת מסמכים במייל"
-                        className="relative inline-flex size-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700"
-                      >
-                        <Mail className="size-4" />
-                      </button>
-                      {r.latestQuote ? (
-                        <Link
-                          to="/quotes/$id/print"
-                          params={{ id: r.latestQuote.id }}
-                          aria-label="הדפסת הצעת מחיר"
-                          className="inline-flex size-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700"
-                        >
-                          <Printer className="size-4" />
-                        </Link>
-                      ) : (
-                        <button
+            /* תת-תצוגה ב': מאגר קבלני משנה */
+            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+              {!filteredDirectory.length ? (
+                <div className="py-10">
+                  <EmptyState
+                    icon={Briefcase}
+                    title="מאגר קבלני המשנה ריק"
+                    description="הזן כאן את פרטי קבלני המשנה שלך (שם, ח.פ/ע.מ, טלפון ותחום), כדי שתוכל לבחור אותם בקלות מתוך חלונית ״סיווג גבוה״ בכל הצעת מחיר."
+                    action={
+                      canEditSubAgreement ? (
+                        <Button
                           type="button"
-                          disabled
-                          aria-label="אין הצעת מחיר להדפסה"
-                          className="inline-flex size-8 cursor-not-allowed items-center justify-center rounded-lg border border-slate-200/60 bg-white/60 text-slate-300"
+                          size="sm"
+                          onClick={() => {
+                            setEditingContractor(null);
+                            setContractorModalOpen(true);
+                          }}
                         >
-                          <Printer className="size-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                          <Plus className="size-4" /> קבלן משנה חדש
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 </div>
-              ))}
-            </>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[920px] border-separate border-spacing-0 text-xs">
+                    <thead>
+                      <tr className="bg-slate-900 text-[11.5px] font-extrabold text-white">
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">שם קבלן משנה</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">תחום</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">איש קשר וטלפון</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">ח.פ. / ע.מ.</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">יתרה לתשלום</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">מוכן לתשלום (לקוח שילם)</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">שולם סה״כ</th>
+                        <th className="border-b-2 border-slate-800 px-3 py-2.5 text-center">פעולות</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredDirectory.map((s) => (
+                        <tr key={s.id} className="hover:bg-muted/35">
+                          <td className="border-b border-border/70 px-3 py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-extrabold text-foreground">{s.name}</span>
+                              {!s.is_active ? (
+                                <span className="rounded bg-slate-200 px-1.5 py-0.2 text-[10px] font-bold text-slate-700">
+                                  לא פעיל
+                                </span>
+                              ) : null}
+                            </div>
+                            {s.payment_terms ? (
+                              <p className="text-[10.5px] text-muted-foreground">תנאים: {s.payment_terms}</p>
+                            ) : null}
+                          </td>
+                          <td className="border-b border-border/70 px-3 py-2.5 font-semibold text-foreground">
+                            {s.specialty || "—"}
+                          </td>
+                          <td className="border-b border-border/70 px-3 py-2.5">
+                            <div className="space-y-0.5">
+                              {s.contact_name ? <p className="font-semibold text-foreground">{s.contact_name}</p> : null}
+                              {s.phone ? (
+                                <p className="num inline-flex items-center gap-1 text-muted-foreground">
+                                  <Phone className="size-3" /> {s.phone}
+                                </p>
+                              ) : (
+                                <span className="text-muted-foreground">—</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="num border-b border-border/70 px-3 py-2.5 font-semibold text-foreground">
+                            {s.tax_id || "—"}
+                          </td>
+                          <td className="num border-b border-border/70 px-3 py-2.5 font-extrabold text-amber-800">
+                            {s.unpaid_gross > 0 ? money(s.unpaid_gross) : "₪0"}
+                          </td>
+                          <td className="num border-b border-border/70 px-3 py-2.5 font-extrabold text-indigo-700">
+                            {s.ready_to_pay_gross > 0 ? money(s.ready_to_pay_gross) : "₪0"}
+                          </td>
+                          <td className="num border-b border-border/70 px-3 py-2.5 font-extrabold text-emerald-700">
+                            {s.paid_gross > 0 ? money(s.paid_gross) : "₪0"}
+                          </td>
+                          <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center">
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-[11px] font-bold"
+                                onClick={() => {
+                                  setSubFilterContractorId(s.id);
+                                  setSubFilterEventId("all");
+                                  setSubView("assignments");
+                                }}
+                              >
+                                אירועים ({s.assignments_count})
+                              </Button>
+                              {canEditSubAgreement ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingContractor(s);
+                                      setContractorModalOpen(true);
+                                    }}
+                                    title="עריכת פרטי קבלן"
+                                    className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  >
+                                    <Pencil className="size-3.5" />
+                                  </button>
+                                  {s.assignments_count === 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingContractor(s)}
+                                      title="מחיקת קבלן משנה"
+                                      className="rounded-md p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 className="size-3.5" />
+                                    </button>
+                                  ) : null}
+                                </>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           )}
         </div>
-      </div>
+      ) : null}
 
       {/* חלון יומן תנועות ותקבולים ידניים */}
       <Dialog
         open={ledgerOpen}
         onOpenChange={setLedgerOpen}
-        title={`יומן תנועות ותקבולים ידניים (${finance.length})`}
-        description="תיעוד תקבולים, העברות בנקאיות והוצאות ידניות המשויכות לאירועים"
+        title={`יומן תנועות ותקבולים (${finance.length})`}
+        description="תיעוד תקבולים, העברות בנקאיות והוצאות המשויכות לאירועים"
         size="lg"
         footer={
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1170,6 +2498,7 @@ function AccountingHubPage() {
               size="sm"
               onClick={() => {
                 setLedgerOpen(false);
+                setEntryDefaultKind("תשלום");
                 setEntryOpen(true);
               }}
             >
@@ -1182,18 +2511,23 @@ function AccountingHubPage() {
         }
       >
         {!finance.length ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">אין תנועות כספיות ידניות מתועדות.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">אין תנועות כספיות מתועדות.</p>
         ) : (
           <ul className="max-h-[55vh] divide-y divide-border/60 overflow-y-auto">
-            {finance.slice(0, 30).map((f) => {
+            {finance.slice(0, 40).map((f) => {
               const ev = events.find((e) => e.id === f.event_id);
               return (
                 <li key={f.id} className="flex items-center justify-between gap-3 px-2 py-2.5 text-xs">
                   <div className="min-w-0">
-                    <p className="truncate font-semibold text-foreground">{f.kind} · {ev?.title ?? "אירוע"}</p>
-                    <p className="text-muted-foreground">{f.doc_number || "ללא אסמכתא"} · {dateShort(f.issued_at ?? f.created_at)}</p>
+                    <p className="truncate font-semibold text-foreground">
+                      {f.kind} · {ev?.title ?? "ללא אירוע"}
+                    </p>
+                    <p className="truncate text-muted-foreground">
+                      {f.notes ? `${f.notes} · ` : ""}
+                      {f.doc_number || "ללא אסמכתא"} · {dateShort(f.issued_at ?? f.created_at)}
+                    </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     <span className="num font-bold text-foreground">{money(f.amount)}</span>
                     <StatusPill status={f.status} />
                   </div>
@@ -1275,9 +2609,480 @@ function AccountingHubPage() {
         onOpenChange={setEntryOpen}
         events={events}
         userId={user?.id}
+        defaultKind={entryDefaultKind}
         onSaved={refreshAllAccounting}
       />
+
+      {/* חלונות ניהול קבלני משנה, שיוך להצעה ואישור תשלום המקושר להוצאות */}
+      <SubcontractorFormDialog
+        open={contractorModalOpen}
+        onOpenChange={setContractorModalOpen}
+        contractor={editingContractor}
+        onSaved={refreshAllAccounting}
+      />
+
+      <AssignSubcontractorDialog
+        open={assignModalOpen}
+        onOpenChange={setAssignModalOpen}
+        subcontractors={subcontractors}
+        quotes={quotes}
+        events={events}
+        assignment={editingAssignment}
+        onOpenNewContractor={() => {
+          setEditingContractor(null);
+          setContractorModalOpen(true);
+        }}
+        onSaved={refreshAllAccounting}
+      />
+
+      <PaySubcontractorDialog
+        assignment={payModalTarget}
+        onOpenChange={(v) => { if (!v) setPayModalTarget(null); }}
+        onPaid={() => {
+          notifyDataChanged("finance");
+          refreshAllAccounting();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingAssignment)}
+        onOpenChange={(v) => { if (!v) setDeletingAssignment(null); }}
+        title="להסיר את שיוך קבלן המשנה?"
+        description="החיוב לקבלן המשנה יוסר מהצעת המחיר."
+        confirmLabel="הסר שיוך"
+        onConfirm={() => void confirmDeleteAssignment()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingContractor)}
+        onOpenChange={(v) => { if (!v) setDeletingContractor(null); }}
+        title="למחוק את כרטיס קבלן המשנה?"
+        description="הקבלן יימחק מהמאגר לצמיתות."
+        confirmLabel="מחק קבלן"
+        onConfirm={() => void confirmDeleteContractor()}
+      />
     </div>
+  );
+}
+
+function SubcontractorFormDialog({
+  open,
+  onOpenChange,
+  contractor,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  contractor: SubcontractorDirectoryRow | null;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [taxId, setTaxId] = useState("");
+  const [specialty, setSpecialty] = useState("");
+  const [paymentTerms, setPaymentTerms] = useState("");
+  const [notes, setNotes] = useState("");
+  const [isActive, setIsActive] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setName(contractor?.name ?? "");
+    setContactName(contractor?.contact_name ?? "");
+    setPhone(contractor?.phone ?? "");
+    setEmail(contractor?.email ?? "");
+    setTaxId(contractor?.tax_id ?? "");
+    setSpecialty(contractor?.specialty ?? "");
+    setPaymentTerms(contractor?.payment_terms ?? "");
+    setNotes(contractor?.notes ?? "");
+    setIsActive(contractor ? contractor.is_active !== false : true);
+  }, [open, contractor]);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError("נא להזין את שם קבלן המשנה");
+      return;
+    }
+    setBusy(true);
+    const url = contractor ? `/api/subcontractors/${contractor.id}` : "/api/subcontractors";
+    const res = await authedApiFetch(url, {
+      method: contractor ? "PATCH" : "POST",
+      body: JSON.stringify({
+        name: name.trim(),
+        contact_name: contactName.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        tax_id: taxId.trim(),
+        specialty: specialty.trim(),
+        payment_terms: paymentTerms.trim(),
+        notes: notes.trim(),
+        is_active: isActive,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    setBusy(false);
+    if (!res.ok || !data?.ok) {
+      setError(data?.message || "לא הצלחנו לשמור את כרטיס קבלן המשנה");
+      return;
+    }
+    toast.success(contractor ? "פרטי קבלן המשנה עודכנו" : "קבלן המשנה נוסף למאגר");
+    onSaved();
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={contractor ? "עריכת כרטיס קבלן משנה" : "הוספת קבלן משנה למאגר"}
+      description="מידע פנימי ומסווג למשרד ולהנהלת חשבונות בלבד — אינו חשוף ללקוחות או לצוות השטח"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            ביטול
+          </Button>
+          <Button type="submit" form="subcontractor-card-form" disabled={busy}>
+            {busy ? "שומר…" : "שמירת קבלן"}
+          </Button>
+        </div>
+      }
+    >
+      <form id="subcontractor-card-form" onSubmit={handleSave} className="space-y-3.5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="שם הקבלן / חברה *" htmlFor="sub-name">
+            <Input id="sub-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="לדוגמה: א.ב. מסכי לד בע״מ" className="h-10" />
+          </Field>
+          <Field label="תחום התמחות" htmlFor="sub-spec">
+            <Input id="sub-spec" value={specialty} onChange={(e) => setSpecialty(e.target.value)} placeholder="לדוגמה: מסכי לד / הגברה / גנרטורים / במות" className="h-10" />
+          </Field>
+          <Field label="איש קשר" htmlFor="sub-contact">
+            <Input id="sub-contact" value={contactName} onChange={(e) => setContactName(e.target.value)} className="h-10" />
+          </Field>
+          <Field label="טלפון" htmlFor="sub-phone">
+            <Input id="sub-phone" value={phone} onChange={(e) => setPhone(e.target.value)} dir="ltr" className="h-10" />
+          </Field>
+          <Field label="ח.פ. / ע.מ." htmlFor="sub-tax">
+            <Input id="sub-tax" value={taxId} onChange={(e) => setTaxId(e.target.value)} dir="ltr" className="h-10" />
+          </Field>
+          <Field label="אימייל" htmlFor="sub-email">
+            <Input id="sub-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} dir="ltr" className="h-10" />
+          </Field>
+        </div>
+
+        <Field label="תנאי תשלום מוסכמים" htmlFor="sub-terms">
+          <Input id="sub-terms" value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="לדוגמה: לאחר גביית תשלום מהלקוח / שוטף + 30" className="h-10" />
+        </Field>
+
+        <Field label="הערות פנימיות" htmlFor="sub-notes">
+          <Textarea id="sub-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="פרטי בנק להעברה, דגשים להנהלת חשבונות…" />
+        </Field>
+
+        {contractor ? (
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground">
+            <Checkbox checked={isActive} onCheckedChange={setIsActive} label="קבלן פעיל לבחירה בהצעות מחיר" />
+            <span>קבלן פעיל לבחירה בהצעות מחיר</span>
+          </label>
+        ) : null}
+
+        {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+function AssignSubcontractorDialog({
+  open,
+  onOpenChange,
+  subcontractors,
+  quotes,
+  events,
+  assignment,
+  onOpenNewContractor,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  subcontractors: SubcontractorDirectoryRow[];
+  quotes: Quote[];
+  events: EventRow[];
+  assignment: SubcontractorAssignmentRow | null;
+  onOpenNewContractor: () => void;
+  onSaved: () => void;
+}) {
+  const [quoteId, setQuoteId] = useState("");
+  const [subcontractorId, setSubcontractorId] = useState("");
+  const [amountInput, setAmountInput] = useState("");
+  const [vatMode, setVatMode] = useState<SubcontractorVatMode>("plus_vat");
+  const [serviceDescription, setServiceDescription] = useState("");
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const eventsMap = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
+  const sortedQuotes = useMemo(
+    () =>
+      [...quotes].sort((a, b) =>
+        String(b.event_date ?? b.quote_date ?? "").localeCompare(String(a.event_date ?? a.quote_date ?? "")),
+      ),
+    [quotes],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setQuoteId(assignment?.quote_id ?? "");
+    setSubcontractorId(assignment?.subcontractor_id ?? "");
+    setAmountInput(assignment ? String(assignment.amount_input) : "");
+    setVatMode(assignment?.vat_mode ?? "plus_vat");
+    setServiceDescription(assignment?.service_description ?? "");
+    setNotes(assignment?.notes ?? "");
+  }, [open, assignment]);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!quoteId) {
+      setError("נא לבחור הצעת מחיר");
+      return;
+    }
+    if (!subcontractorId) {
+      setError("נא לבחור קבלן משנה מהמאגר");
+      return;
+    }
+    const amt = Number(amountInput);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError("נא להזין סכום גדול מאפס");
+      return;
+    }
+    setBusy(true);
+    const res = await authedApiFetch("/api/subcontractors/assignments", {
+      method: "POST",
+      body: JSON.stringify({
+        id: assignment?.id,
+        quote_id: quoteId,
+        subcontractor_id: subcontractorId,
+        amount_input: amt,
+        vat_mode: vatMode,
+        service_description: serviceDescription.trim(),
+        notes: notes.trim(),
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    setBusy(false);
+    if (!res.ok || !data?.ok) {
+      setError(data?.message || "לא הצלחנו לשמור את שיוך קבלן המשנה");
+      return;
+    }
+    toast.success(assignment ? "שיוך קבלן המשנה עודכן" : "קבלן המשנה שויך להצעת המחיר");
+    onSaved();
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={assignment ? "עריכת חיוב קבלן משנה" : "שיוך קבלן משנה להצעת מחיר"}
+      description="החיוב נשמר תחת סיווג גבוה בלבד ומקושר אוטומטית למצב הגבייה של האירוע"
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            ביטול
+          </Button>
+          <Button type="submit" form="assign-sub-form" disabled={busy}>
+            {busy ? "שומר…" : "שמירת שיוך"}
+          </Button>
+        </div>
+      }
+    >
+      <form id="assign-sub-form" onSubmit={handleSave} className="space-y-3.5">
+        <Field label="הצעת מחיר / אירוע *" htmlFor="as-quote">
+          <Select id="as-quote" value={quoteId} onChange={(e) => setQuoteId(e.target.value)} disabled={Boolean(assignment)}>
+            <option value="">בחירת הצעת מחיר…</option>
+            {sortedQuotes.map((q) => {
+              const ev = q.event_id ? eventsMap.get(q.event_id) : undefined;
+              const dt = ev?.event_date || q.event_date || q.quote_date;
+              return (
+                <option key={q.id} value={q.id}>
+                  #{q.quote_number} · {q.client_name} {ev?.venue || q.venue ? `(${ev?.venue || q.venue})` : ""} {dt ? `· ${dateShort(dt)}` : ""}
+                </option>
+              );
+            })}
+          </Select>
+        </Field>
+
+        <Field label="קבלן משנה *" htmlFor="as-sub">
+          <div className="flex gap-2">
+            <Select id="as-sub" value={subcontractorId} onChange={(e) => setSubcontractorId(e.target.value)} className="flex-1">
+              <option value="">בחירת קבלן משנה…</option>
+              {subcontractors
+                .filter((s) => s.is_active || s.id === subcontractorId)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} {s.specialty ? `(${s.specialty})` : ""}
+                  </option>
+                ))}
+            </Select>
+            <Button type="button" variant="outline" onClick={onOpenNewContractor} className="shrink-0 text-xs">
+              <Plus className="size-3.5" /> קבלן חדש
+            </Button>
+          </div>
+        </Field>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="סכום שמגיע לקבלן (₪) *" htmlFor="as-amount">
+            <Input
+              id="as-amount"
+              type="number"
+              min={0}
+              step="any"
+              inputMode="decimal"
+              value={amountInput}
+              onChange={(e) => setAmountInput(e.target.value)}
+              className="h-10"
+            />
+          </Field>
+          <Field label="יחס מע״מ" htmlFor="as-vat">
+            <Select id="as-vat" value={vatMode} onChange={(e) => setVatMode(e.target.value as SubcontractorVatMode)}>
+              <option value="plus_vat">לפני מע״מ (+ מע״מ)</option>
+              <option value="included">כולל מע״מ</option>
+              <option value="exempt">פטור / ללא מע״מ</option>
+            </Select>
+          </Field>
+        </div>
+
+        <Field label="מה הקבלן סיפק באירוע" htmlFor="as-desc">
+          <Input
+            id="as-desc"
+            value={serviceDescription}
+            onChange={(e) => setServiceDescription(e.target.value)}
+            placeholder="לדוגמה: מסך לד חוץ + מפעיל / גנרטור מושתק 60KVA"
+            className="h-10"
+          />
+        </Field>
+
+        <Field label="הערות פנימיות להנה״ח" htmlFor="as-notes">
+          <Textarea id="as-notes" rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+
+        {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+function PaySubcontractorDialog({
+  assignment,
+  onOpenChange,
+  onPaid,
+}: {
+  assignment: SubcontractorAssignmentRow | null;
+  onOpenChange: (v: boolean) => void;
+  onPaid: () => void;
+}) {
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [paidAt, setPaidAt] = useState(todayISO());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!assignment) return;
+    setError(null);
+    setInvoiceNumber(assignment.subcontractor_invoice_number || "");
+    setPaidAt(assignment.paid_at || todayISO());
+  }, [assignment]);
+
+  async function confirmPay(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assignment) return;
+    setError(null);
+    setBusy(true);
+    const res = await authedApiFetch(`/api/subcontractors/assignments/${assignment.id}/pay`, {
+      method: "POST",
+      body: JSON.stringify({
+        payment_status: "paid",
+        subcontractor_invoice_number: invoiceNumber.trim(),
+        paid_at: paidAt || todayISO(),
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    setBusy(false);
+    if (!res.ok || !data?.ok) {
+      setError(data?.message || "לא הצלחנו לאשר את התשלום לקבלן המשנה");
+      return;
+    }
+    toast.success(`התשלום ל"${assignment.subcontractor_name}" אושר ונרשם אוטומטית כהוצאה בטבלת ההוצאות`);
+    onPaid();
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog
+      open={Boolean(assignment)}
+      onOpenChange={onOpenChange}
+      title="אישור תשלום לקבלן משנה ורישום הוצאה"
+      description={
+        assignment
+          ? `${assignment.subcontractor_name} · אירוע: ${assignment.client_name} (${money(assignment.amount_gross)})`
+          : ""
+      }
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+            ביטול
+          </Button>
+          <Button
+            type="submit"
+            form="pay-subcontractor-form"
+            className="bg-emerald-600 text-white hover:bg-emerald-700"
+            disabled={busy}
+          >
+            {busy ? "מעדכן…" : "אשר תשלום ורשום הוצאה"}
+          </Button>
+        </div>
+      }
+    >
+      {assignment ? (
+        <form id="pay-subcontractor-form" onSubmit={confirmPay} className="space-y-4">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-950">
+            <p className="font-extrabold">✓ האירוע של &quot;{assignment.client_name}&quot; מסומן כ״שולם״ על ידי הלקוח.</p>
+            <p className="mt-1">
+              אישור התשלום יסמן את החוב לקבלן כמשולם ויוסיף אוטומטית שורת הוצאה על סך{" "}
+              <strong className="num">{money(assignment.amount_gross)}</strong> בלשונית ההוצאות.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="מס׳ חשבונית קבלן / אסמכתא" htmlFor="ps-inv">
+              <Input
+                id="ps-inv"
+                value={invoiceNumber}
+                onChange={(e) => setInvoiceNumber(e.target.value)}
+                placeholder="לדוגמה: חשבונית מס 4082"
+                className="h-10"
+              />
+            </Field>
+            <Field label="תאריך תשלום" htmlFor="ps-date">
+              <Input
+                id="ps-date"
+                type="date"
+                value={paidAt}
+                onChange={(e) => setPaidAt(e.target.value)}
+                className="h-10"
+              />
+            </Field>
+          </div>
+
+          {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
+        </form>
+      ) : null}
+    </Dialog>
   );
 }
 
@@ -1286,16 +3091,18 @@ function FinanceEntryDialog({
   onOpenChange,
   events,
   userId,
+  defaultKind = "תשלום",
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   events: EventRow[];
   userId?: string;
+  defaultKind?: string;
   onSaved: () => void;
 }) {
   const [eventId, setEventId] = useState("");
-  const [kind, setKind] = useState("תשלום");
+  const [kind, setKind] = useState(defaultKind);
   const [amount, setAmount] = useState("");
   const [status, setStatus] = useState("שולם");
   const [docNumber, setDocNumber] = useState("");
@@ -1305,28 +3112,38 @@ function FinanceEntryDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setKind(defaultKind);
+      setError(null);
+    }
+  }, [open, defaultKind]);
+
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!eventId) { setError("נא לבחור אירוע."); return; }
+    if (!eventId && kind !== "הוצאה") {
+      setError("נא לבחור אירוע.");
+      return;
+    }
     const value = Number(amount);
     if (!value || value <= 0) { setError("נא להזין סכום גדול מאפס."); return; }
     setBusy(true);
     const { error: dbError } = await db.from("finance_entries").insert({
-      event_id: eventId,
+      event_id: eventId || null,
       kind,
       amount: value,
       status,
       doc_number: docNumber.trim() || null,
       issued_at: issuedAt || null,
       due_at: dueAt || null,
-      paid_at: status === "שולם" ? todayISO() : null,
+      paid_at: status === "שולם" ? (issuedAt || todayISO()) : null,
       notes: notes.trim() || null,
       created_by: userId ?? null,
     });
     setBusy(false);
     if (dbError) { setError("לא הצלחנו לשמור את התנועה. נסה שוב."); return; }
-    toast.success("התנועה הכספית נשמרה");
+    toast.success(kind === "הוצאה" ? "ההוצאה נשמרה בטבלת ההוצאות" : "התנועה הכספית נשמרה");
     notifyDataChanged("finance");
     setAmount("");
     setDocNumber("");
@@ -1339,8 +3156,8 @@ function FinanceEntryDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="רישום תנועה כספית / תקבול"
-      description="תיעוד תשלום שהתקבל, הוצאה או אסמכתא ידנית לאירוע"
+      title={kind === "הוצאה" ? "רישום הוצאה ידנית" : "רישום תנועה כספית / תקבול"}
+      description="תיעוד תשלום, הוצאה או אסמכתא ידנית במערכת הנהלת החשבונות"
       footer={
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>ביטול</Button>
@@ -1349,9 +3166,9 @@ function FinanceEntryDialog({
       }
     >
       <form id="acc-finance-entry-form" onSubmit={save} className="space-y-4">
-        <Field label="אירוע" htmlFor="fp-event">
+        <Field label={kind === "הוצאה" ? "שיוך לאירוע (אופציונלי)" : "אירוע"} htmlFor="fp-event">
           <Select id="fp-event" value={eventId} onChange={(e) => setEventId(e.target.value)}>
-            <option value="">בחירת אירוע</option>
+            <option value="">{kind === "הוצאה" ? "— הוצאה כללית ללא אירוע —" : "בחירת אירוע"}</option>
             {events.map((ev) => (
               <option key={ev.id} value={ev.id}>{ev.title} · {dateShort(ev.event_date)}</option>
             ))}
@@ -1386,7 +3203,7 @@ function FinanceEntryDialog({
           </Field>
         </div>
         <Field label="הערות" htmlFor="fp-notes">
-          <Textarea id="fp-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="אמצעי תשלום, העברה בנקאית, הערות להנה״ח" />
+          <Textarea id="fp-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="פירוט ההוצאה, אמצעי תשלום, העברה בנקאית" />
         </Field>
         {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
       </form>
