@@ -112,7 +112,7 @@ async function resolveConfidentialCaller(headers, db) {
   if (!isApproved) return { denied: true, status: 403, message: "החשבון אינו פעיל" };
 
   const rawRole = isAdmin ? "admin" : String(prof.role || "");
-  // חסימה קשיחה לצוות שטח ומחסן — מידע מסווג מיועד אך ורק לסוכנים, הנה״ח ומנהל
+  // חסימה קשיחה לצוות שטח ומחסן — מידע מסווג מיועד אך ורק לצוות המשרד, הנה״ח ומנהל
   if (!isAdmin && (rawRole === "crew" || rawRole === "warehouse")) {
     return { denied: true, status: 403, message: "אין הרשאה לצפייה במידע מסווג" };
   }
@@ -204,6 +204,57 @@ export async function ensureQuoteConfidentialTables(db) {
     CREATE INDEX IF NOT EXISTS idx_quote_conf_audit_quote
       ON public.quote_confidential_audit (quote_id, created_at DESC);
     ALTER TABLE public.quote_confidential_audit ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.subcontractors (
+      id uuid PRIMARY KEY,
+      name text NOT NULL,
+      company_name text,
+      tax_id text,
+      contact_name text,
+      phone text,
+      email text,
+      specialty text,
+      bank_details text,
+      notes text,
+      is_active boolean NOT NULL DEFAULT true,
+      created_by text,
+      created_by_name text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    ALTER TABLE public.subcontractors ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.quote_subcontractors (
+      id uuid PRIMARY KEY,
+      quote_id uuid NOT NULL REFERENCES public.quotes(id) ON DELETE CASCADE,
+      event_id uuid REFERENCES public.events(id) ON DELETE SET NULL,
+      subcontractor_id uuid NOT NULL REFERENCES public.subcontractors(id) ON DELETE RESTRICT,
+      service_description text,
+      amount_before_vat numeric(12, 2) NOT NULL DEFAULT 0,
+      vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
+      amount_total numeric(12, 2) NOT NULL DEFAULT 0,
+      payment_status text NOT NULL DEFAULT 'unpaid'
+        CHECK (payment_status IN ('unpaid', 'paid')),
+      subcontractor_invoice_number text,
+      paid_at date,
+      paid_by text,
+      paid_by_name text,
+      finance_entry_id uuid REFERENCES public.finance_entries(id) ON DELETE SET NULL,
+      notes text,
+      created_by text,
+      created_by_name text,
+      updated_by text,
+      updated_by_name text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_quote
+      ON public.quote_subcontractors (quote_id);
+    CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_event
+      ON public.quote_subcontractors (event_id);
+    CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_sub
+      ON public.quote_subcontractors (subcontractor_id);
+    ALTER TABLE public.quote_subcontractors ENABLE ROW LEVEL SECURITY;
   `);
   tablesReady = true;
 }
@@ -255,7 +306,7 @@ function modeSummaryHe(rec) {
   return `סכום קבוע ${cNet} + מע״מ`;
 }
 
-function buildAuditSummary(prev, next) {
+function buildAuditSummary(prev, next, subAuditNote = "") {
   const parts = [];
   if (!prev) {
     if (next.has_producer) {
@@ -267,6 +318,7 @@ function buildAuditSummary(prev, next) {
     if (next.payment_status && next.payment_status !== "pending") {
       parts.push(`סטטוס תשלום עמלה: ${paymentStatusLabel(next.payment_status)}${next.producer_invoice_number ? ` (חשבונית מפיק ${next.producer_invoice_number})` : ""}`);
     }
+    if (subAuditNote) parts.push(subAuditNote);
     return parts.join(" · ") || "נשמר תיעוד מסווג להצעה";
   }
 
@@ -302,6 +354,8 @@ function buildAuditSummary(prev, next) {
   if ((prev.internal_notes || "") !== (next.internal_notes || "")) {
     parts.push(next.internal_notes ? "עודכנו ההערות המסווגות בהצעה" : "נוקו ההערות המסווגות");
   }
+
+  if (subAuditNote) parts.push(subAuditNote);
 
   return parts.join(" · ");
 }
@@ -350,11 +404,59 @@ function normalizeDbRecord(row, quoteRow) {
   };
 }
 
+function normalizeQuoteSubcontractorRow(row) {
+  return {
+    id: String(row.id),
+    quote_id: String(row.quote_id),
+    event_id: row.event_id ? String(row.event_id) : null,
+    subcontractor_id: String(row.subcontractor_id),
+    subcontractor_name: row.subcontractor_name ?? "",
+    subcontractor_company: row.subcontractor_company ?? "",
+    subcontractor_tax_id: row.subcontractor_tax_id ?? "",
+    subcontractor_phone: row.subcontractor_phone ?? "",
+    subcontractor_specialty: row.subcontractor_specialty ?? "",
+    service_description: row.service_description ?? "",
+    amount_before_vat: Number(row.amount_before_vat ?? 0) || 0,
+    vat_rate: Number(row.vat_rate ?? 18) || 0,
+    amount_total: Number(row.amount_total ?? 0) || 0,
+    payment_status: row.payment_status === "paid" ? "paid" : "unpaid",
+    subcontractor_invoice_number: row.subcontractor_invoice_number ?? "",
+    paid_at: row.paid_at ? String(row.paid_at).slice(0, 10) : "",
+    paid_by_name: row.paid_by_name ?? "",
+    finance_entry_id: row.finance_entry_id ? String(row.finance_entry_id) : null,
+    notes: row.notes ?? "",
+    event_status: row.event_status ?? null,
+    is_client_paid: row.event_status === "שולם",
+  };
+}
+
+async function fetchQuoteSubcontractors(db, quoteIds) {
+  if (!quoteIds.length) return [];
+  const rows = await db.query(
+    `SELECT qs.*,
+            s.name AS subcontractor_name,
+            s.company_name AS subcontractor_company,
+            s.tax_id AS subcontractor_tax_id,
+            s.phone AS subcontractor_phone,
+            s.specialty AS subcontractor_specialty,
+            e.status AS event_status
+     FROM public.quote_subcontractors qs
+     JOIN public.subcontractors s ON s.id = qs.subcontractor_id
+     LEFT JOIN public.quotes q ON q.id = qs.quote_id
+     LEFT JOIN public.events e ON e.id = COALESCE(qs.event_id, q.event_id)
+     WHERE qs.quote_id = ANY($1::uuid[])
+     ORDER BY qs.created_at ASC`,
+    [quoteIds],
+  );
+  return rows.map(normalizeQuoteSubcontractorRow);
+}
+
 export async function handleQuoteConfidentialApi({ method, path, headers, json, db }) {
   const quoteMatch = path.match(/^\/api\/quotes\/([^/]+)\/confidential$/);
   const eventMatch = method === "GET" ? path.match(/^\/api\/events\/([^/]+)\/confidential$/) : null;
+  const isSubDirectoryRoute = path === "/api/confidential/subcontractors";
 
-  if (!quoteMatch && !eventMatch) return null;
+  if (!quoteMatch && !eventMatch && !isSubDirectoryRoute) return null;
 
   const caller = await resolveConfidentialCaller(headers, db);
   if (!caller) {
@@ -365,6 +467,60 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
   }
 
   await ensureQuoteConfidentialTables(db);
+
+  // מאגר קבלני משנה עבור חלונית "סיווג גבוה" בהצעת מחיר (גלוי רק למשרד, הנה״ח ומנהל)
+  if (isSubDirectoryRoute) {
+    if (method === "GET") {
+      const rows = await db.query(
+        `SELECT id::text AS id, name, company_name, tax_id, contact_name, phone, email, specialty, is_active
+         FROM public.subcontractors
+         WHERE is_active = true
+         ORDER BY name ASC`,
+      );
+      return {
+        status: 200,
+        headers: { "cache-control": "no-store" },
+        body: { ok: true, subcontractors: rows },
+      };
+    }
+
+    if (method === "POST") {
+      if (!caller.canEditAgreement) {
+        return { status: 403, body: { ok: false, message: "אין הרשאה להוספת קבלן משנה" } };
+      }
+      let body = {};
+      try { body = json() || {}; } catch { body = {}; }
+      const name = String(body.name ?? "").trim().slice(0, 160);
+      if (!name) {
+        return { status: 400, body: { ok: false, message: "נא להזין את שם קבלן המשנה" } };
+      }
+      const id = crypto.randomUUID();
+      const rows = await db.query(
+        `INSERT INTO public.subcontractors (
+           id, name, company_name, tax_id, contact_name, phone, email, specialty, notes,
+           is_active, created_by, created_by_name, created_at, updated_at
+         )
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, now(), now())
+         RETURNING id::text AS id, name, company_name, tax_id, contact_name, phone, email, specialty, is_active`,
+        [
+          id,
+          name,
+          String(body.company_name ?? "").trim().slice(0, 160) || null,
+          String(body.tax_id ?? "").trim().slice(0, 40) || null,
+          String(body.contact_name ?? "").trim().slice(0, 120) || null,
+          String(body.phone ?? "").trim().slice(0, 40) || null,
+          String(body.email ?? "").trim().slice(0, 160) || null,
+          String(body.specialty ?? "").trim().slice(0, 120) || null,
+          String(body.notes ?? "").trim().slice(0, 1000) || null,
+          caller.userId,
+          caller.fullName,
+        ],
+      );
+      return { status: 200, body: { ok: true, subcontractor: rows[0] } };
+    }
+
+    return { status: 405, body: { ok: false, message: "Method not allowed" } };
+  }
 
   // 1. שליפת מידע מסווג לפי אירוע (עבור לשונית כספים ומסך הנה״ח של האירוע)
   if (eventMatch) {
@@ -386,13 +542,14 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
         body: {
           ok: true,
           items: [],
+          subcontractors: [],
           permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
         },
       };
     }
 
     const qIds = quotes.map((q) => q.id);
-    const [confRows, auditRows] = await Promise.all([
+    const [confRows, auditRows, subRows] = await Promise.all([
       db.query(`SELECT * FROM public.quote_confidential WHERE quote_id = ANY($1::uuid[])`, [qIds]),
       db.query(
         `SELECT * FROM public.quote_confidential_audit
@@ -400,15 +557,23 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
          ORDER BY created_at DESC LIMIT 40`,
         [qIds],
       ),
+      fetchQuoteSubcontractors(db, qIds),
     ]);
 
     const confByQuote = new Map(confRows.map((r) => [String(r.quote_id), r]));
     const items = quotes
       .map((q) => {
         const rec = normalizeDbRecord(confByQuote.get(String(q.id)), q);
-        if (!rec || (!rec.has_producer && !rec.internal_notes.trim())) return null;
+        const qSubs = subRows.filter((s) => s.quote_id === String(q.id));
+        if ((!rec || (!rec.has_producer && !rec.internal_notes.trim())) && !qSubs.length) return null;
         return {
-          ...rec,
+          ...(rec || {
+            quote_id: String(q.id),
+            quote_number: q.quote_number,
+            has_producer: false,
+            internal_notes: "",
+          }),
+          subcontractors: qSubs,
           audit: auditRows.filter((a) => String(a.quote_id) === String(q.id)).slice(0, 15),
         };
       })
@@ -420,6 +585,7 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       body: {
         ok: true,
         items,
+        subcontractors: subRows,
         permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
       },
     };
@@ -442,7 +608,7 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
   }
 
   if (method === "GET") {
-    const [confRows, auditRows] = await Promise.all([
+    const [confRows, auditRows, subRows, directoryRows] = await Promise.all([
       db.query(`SELECT * FROM public.quote_confidential WHERE quote_id = $1::uuid LIMIT 1`, [quoteId]),
       db.query(
         `SELECT id, quote_id, actor_id, actor_name, actor_role, action_summary, created_at
@@ -450,6 +616,13 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
          WHERE quote_id = $1::uuid
          ORDER BY created_at DESC LIMIT 30`,
         [quoteId],
+      ),
+      fetchQuoteSubcontractors(db, [quoteId]),
+      db.query(
+        `SELECT id::text AS id, name, company_name, tax_id, contact_name, phone, specialty, is_active
+         FROM public.subcontractors
+         WHERE is_active = true
+         ORDER BY name ASC`,
       ),
     ]);
 
@@ -459,10 +632,13 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       body: {
         ok: true,
         record: normalizeDbRecord(confRows[0] || null, quoteRow),
+        subcontractors: subRows,
+        subcontractorsDirectory: directoryRows,
         quoteMeta: {
           quote_number: quoteRow.quote_number,
           total_before_vat: Number(quoteRow.total_before_vat ?? 0) || 0,
           vat_rate: Number(quoteRow.vat_rate ?? 18) || 18,
+          event_id: quoteRow.event_id ?? null,
         },
         audit: auditRows,
         permissions: {
@@ -492,10 +668,10 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
     const prevRow = existingRows[0] || null;
     const prevNorm = normalizeDbRecord(prevRow, quoteRow);
 
-    // אם העמלה כבר סומנה כ"שולם למפיק" ע״י הנה״ח, רק מנהל או הנה״ח רשאים לשנות את סכומי העמלה
     const lockedPaidTerms = prevRow?.payment_status === "paid" && !caller.canEditPayment;
-
     const paymentOnly = Boolean(body.paymentOnly);
+    const hasSubcontractorsField = Array.isArray(body.subcontractors);
+
     let hasProducer;
     let producerName;
     let producerPhone;
@@ -505,13 +681,19 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
     let agreementTerms;
     let internalNotes;
 
-    if (paymentOnly || lockedPaidTerms) {
+    if (paymentOnly || lockedPaidTerms || body.subcontractorsOnly === true) {
       hasProducer = Boolean(prevRow?.has_producer);
       producerName = prevRow?.producer_name ?? null;
       producerPhone = prevRow?.producer_phone ?? null;
       commissionMode = prevRow?.commission_mode ?? "spread";
-      agreedSupplierNet = prevRow?.agreed_supplier_net !== null && prevRow?.agreed_supplier_net !== undefined ? Number(prevRow.agreed_supplier_net) : null;
-      commissionValue = prevRow?.commission_value !== null && prevRow?.commission_value !== undefined ? Number(prevRow.commission_value) : null;
+      agreedSupplierNet =
+        prevRow?.agreed_supplier_net !== null && prevRow?.agreed_supplier_net !== undefined
+          ? Number(prevRow.agreed_supplier_net)
+          : null;
+      commissionValue =
+        prevRow?.commission_value !== null && prevRow?.commission_value !== undefined
+          ? Number(prevRow.commission_value)
+          : null;
       agreementTerms = prevRow?.agreement_terms ?? null;
       internalNotes =
         !paymentOnly && typeof body.internal_notes === "string"
@@ -559,13 +741,174 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       paidAt = null;
     }
 
-    // אם ההצעה ריקה מתיעוד מסווג ולא היה תיעוד קודם — אין צורך ליצור שורת סרק
-    if (!prevRow && !hasProducer && !internalNotes) {
+    // סנכרון קבלני משנה המשויכים להצעה (אם נשלח מערך subcontractors מהלקוח)
+    let subAuditNote = "";
+    if (hasSubcontractorsField && caller.canEditAgreement) {
+      const existingSubs = await db.query(
+        `SELECT * FROM public.quote_subcontractors WHERE quote_id = $1::uuid`,
+        [quoteId],
+      );
+      const existingById = new Map(existingSubs.map((r) => [String(r.id), r]));
+      const incoming = body.subcontractors;
+      const defaultVatRate = Number(quoteRow.vat_rate ?? 18) || 18;
+
+      const normalizedIncoming = [];
+      for (const rawItem of incoming) {
+        const subId = String(rawItem?.subcontractor_id ?? "").trim();
+        if (!UUID_RE.test(subId)) {
+          return { status: 400, body: { ok: false, message: "נא לבחור קבלן משנה תקין מהמאגר" } };
+        }
+        const netVal = toCleanNum(rawItem?.amount_before_vat);
+        if (netVal === null || netVal <= 0) {
+          return { status: 400, body: { ok: false, message: "נא להזין סכום גדול מאפס עבור קבלן המשנה" } };
+        }
+        const vatRate =
+          rawItem?.vat_rate !== undefined && rawItem?.vat_rate !== null && rawItem?.vat_rate !== ""
+            ? Math.max(0, Math.min(100, Number(rawItem.vat_rate) || 0))
+            : defaultVatRate;
+        const totalVal =
+          rawItem?.amount_total !== undefined && Number(rawItem.amount_total) > 0
+            ? Math.round(Number(rawItem.amount_total) * 100) / 100
+            : Math.round(netVal * (1 + vatRate / 100) * 100) / 100;
+
+        const itemId = UUID_RE.test(String(rawItem?.id ?? "")) ? String(rawItem.id) : crypto.randomUUID();
+        normalizedIncoming.push({
+          id: itemId,
+          subcontractor_id: subId,
+          service_description: String(rawItem?.service_description ?? "").trim().slice(0, 500) || null,
+          amount_before_vat: netVal,
+          vat_rate: vatRate,
+          amount_total: totalVal,
+          notes: String(rawItem?.notes ?? "").trim().slice(0, 1000) || null,
+        });
+      }
+
+      const incomingIds = new Set(normalizedIncoming.map((x) => x.id));
+      for (const oldRow of existingSubs) {
+        if (oldRow.payment_status === "paid" && !incomingIds.has(String(oldRow.id))) {
+          return {
+            status: 409,
+            body: {
+              ok: false,
+              message: "לא ניתן להסיר קבלן משנה שכבר סומן כשולם — יש לבטל תחילה את התשלום בלשונית קבלני משנה בהנה״ח",
+            },
+          };
+        }
+      }
+
+      const toDeleteIds = existingSubs
+        .filter((r) => r.payment_status !== "paid" && !incomingIds.has(String(r.id)))
+        .map((r) => r.id);
+
+      if (toDeleteIds.length > 0) {
+        await db.query(
+          `DELETE FROM public.quote_subcontractors WHERE quote_id = $1::uuid AND id = ANY($2::uuid[])`,
+          [quoteId, toDeleteIds],
+        );
+      }
+
+      for (const item of normalizedIncoming) {
+        const prevSub = existingById.get(item.id);
+        if (prevSub && prevSub.payment_status === "paid") {
+          // שורת קבלן שכבר שולמה — שומרים על הסכומים ושורת ההוצאה המקושרת ומאפשרים עדכון תיאור/הערות בלבד
+          await db.query(
+            `UPDATE public.quote_subcontractors
+             SET service_description = $1,
+                 notes = $2,
+                 event_id = COALESCE($3::uuid, event_id),
+                 updated_by = $4,
+                 updated_by_name = $5,
+                 updated_at = now()
+             WHERE id = $6::uuid AND quote_id = $7::uuid`,
+            [
+              item.service_description,
+              item.notes,
+              quoteRow.event_id || null,
+              caller.userId,
+              caller.fullName,
+              item.id,
+              quoteId,
+            ],
+          );
+        } else if (prevSub) {
+          await db.query(
+            `UPDATE public.quote_subcontractors
+             SET subcontractor_id = $1::uuid,
+                 event_id = $2::uuid,
+                 service_description = $3,
+                 amount_before_vat = $4,
+                 vat_rate = $5,
+                 amount_total = $6,
+                 notes = $7,
+                 updated_by = $8,
+                 updated_by_name = $9,
+                 updated_at = now()
+             WHERE id = $10::uuid AND quote_id = $11::uuid`,
+            [
+              item.subcontractor_id,
+              quoteRow.event_id || null,
+              item.service_description,
+              item.amount_before_vat,
+              item.vat_rate,
+              item.amount_total,
+              item.notes,
+              caller.userId,
+              caller.fullName,
+              item.id,
+              quoteId,
+            ],
+          );
+        } else {
+          await db.query(
+            `INSERT INTO public.quote_subcontractors (
+               id, quote_id, event_id, subcontractor_id,
+               service_description, amount_before_vat, vat_rate, amount_total,
+               payment_status, notes,
+               created_by, created_by_name, updated_by, updated_by_name,
+               created_at, updated_at
+             )
+             VALUES (
+               $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+               $5, $6, $7, $8,
+               'unpaid', $9,
+               $10, $11, $10, $11,
+               now(), now()
+             )`,
+            [
+              item.id,
+              quoteId,
+              quoteRow.event_id || null,
+              item.subcontractor_id,
+              item.service_description,
+              item.amount_before_vat,
+              item.vat_rate,
+              item.amount_total,
+              item.notes,
+              caller.userId,
+              caller.fullName,
+            ],
+          );
+        }
+      }
+
+      if (existingSubs.length !== normalizedIncoming.length || normalizedIncoming.length > 0) {
+        const totalSubsNet = normalizedIncoming.reduce((s, x) => s + x.amount_before_vat, 0);
+        subAuditNote =
+          normalizedIncoming.length > 0
+            ? `עודכנו קבלני משנה בהצעה (${normalizedIncoming.length} קבלנים, סה״כ ${formatMoneyIl(totalSubsNet)} לפני מע״מ)`
+            : "הוסרו קבלני המשנה מההצעה";
+      }
+    }
+
+    const updatedSubRows = await fetchQuoteSubcontractors(db, [quoteId]);
+
+    if (!prevRow && !hasProducer && !internalNotes && !updatedSubRows.length && !subAuditNote) {
       return {
         status: 200,
         body: {
           ok: true,
           record: null,
+          subcontractors: [],
           audit: [],
           permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
         },
@@ -598,62 +941,67 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       payment_status: paymentStatus,
       producer_invoice_number: producerInvoiceNumber ?? "",
       paid_at: paidAt ?? "",
+      subcontractors_count: updatedSubRows.length,
     };
 
-    const summary = buildAuditSummary(prevNorm, nextCandidate);
+    const summary = buildAuditSummary(prevNorm, nextCandidate, subAuditNote);
 
-    const upsertedRows = await db.query(
-      `INSERT INTO public.quote_confidential (
-         quote_id, has_producer, producer_name, producer_phone,
-         commission_mode, agreed_supplier_net, commission_value, computed_commission_net,
-         agreement_terms, internal_notes,
-         payment_status, producer_invoice_number, paid_at,
-         created_by, created_by_name, updated_by, updated_by_name,
-         created_at, updated_at
-       )
-       VALUES (
-         $1::uuid, $2, $3, $4,
-         $5, $6, $7, $8,
-         $9, $10,
-         $11, $12, $13::date,
-         $14, $15, $14, $15,
-         now(), now()
-       )
-       ON CONFLICT (quote_id) DO UPDATE SET
-         has_producer = EXCLUDED.has_producer,
-         producer_name = EXCLUDED.producer_name,
-         producer_phone = EXCLUDED.producer_phone,
-         commission_mode = EXCLUDED.commission_mode,
-         agreed_supplier_net = EXCLUDED.agreed_supplier_net,
-         commission_value = EXCLUDED.commission_value,
-         computed_commission_net = EXCLUDED.computed_commission_net,
-         agreement_terms = EXCLUDED.agreement_terms,
-         internal_notes = EXCLUDED.internal_notes,
-         payment_status = EXCLUDED.payment_status,
-         producer_invoice_number = EXCLUDED.producer_invoice_number,
-         paid_at = EXCLUDED.paid_at,
-         updated_by = EXCLUDED.updated_by,
-         updated_by_name = EXCLUDED.updated_by_name,
-         updated_at = now()
-       RETURNING *`,
-      [
-        quoteId,
-        hasProducer,
-        producerName,
-        producerPhone,
-        commissionMode,
-        agreedSupplierNet,
-        commissionValue,
-        computedCommissionNet,
-        agreementTerms,
-        internalNotes,
-        paymentStatus,
-        producerInvoiceNumber,
-        paidAt,
-        caller.userId,
-        caller.fullName,
-      ],
-    );
+    let savedConfRow = prevRow;
+    if (prevRow || hasProducer || internalNotes) {
+      const upsertedRows = await db.query(
+        `INSERT INTO public.quote_confidential (
+           quote_id, has_producer, producer_name, producer_phone,
+           commission_mode, agreed_supplier_net, commission_value, computed_commission_net,
+           agreement_terms, internal_notes,
+           payment_status, producer_invoice_number, paid_at,
+           created_by, created_by_name, updated_by, updated_by_name,
+           created_at, updated_at
+         )
+         VALUES (
+           $1::uuid, $2, $3, $4,
+           $5, $6, $7, $8,
+           $9, $10,
+           $11, $12, $13::date,
+           $14, $15, $14, $15,
+           now(), now()
+         )
+         ON CONFLICT (quote_id) DO UPDATE SET
+           has_producer = EXCLUDED.has_producer,
+           producer_name = EXCLUDED.producer_name,
+           producer_phone = EXCLUDED.producer_phone,
+           commission_mode = EXCLUDED.commission_mode,
+           agreed_supplier_net = EXCLUDED.agreed_supplier_net,
+           commission_value = EXCLUDED.commission_value,
+           computed_commission_net = EXCLUDED.computed_commission_net,
+           agreement_terms = EXCLUDED.agreement_terms,
+           internal_notes = EXCLUDED.internal_notes,
+           payment_status = EXCLUDED.payment_status,
+           producer_invoice_number = EXCLUDED.producer_invoice_number,
+           paid_at = EXCLUDED.paid_at,
+           updated_by = EXCLUDED.updated_by,
+           updated_by_name = EXCLUDED.updated_by_name,
+           updated_at = now()
+         RETURNING *`,
+        [
+          quoteId,
+          hasProducer,
+          producerName,
+          producerPhone,
+          commissionMode,
+          agreedSupplierNet,
+          commissionValue,
+          computedCommissionNet,
+          agreementTerms,
+          internalNotes,
+          paymentStatus,
+          producerInvoiceNumber,
+          paidAt,
+          caller.userId,
+          caller.fullName,
+        ],
+      );
+      savedConfRow = upsertedRows[0] || null;
+    }
 
     if (summary) {
       await db.query(
@@ -685,7 +1033,8 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       headers: { "cache-control": "no-store" },
       body: {
         ok: true,
-        record: normalizeDbRecord(upsertedRows[0], { ...quoteRow, total_before_vat: liveQuoteNet }),
+        record: normalizeDbRecord(savedConfRow, { ...quoteRow, total_before_vat: liveQuoteNet }),
+        subcontractors: updatedSubRows,
         audit: auditRows,
         permissions: {
           canEditAgreement: caller.canEditAgreement,
