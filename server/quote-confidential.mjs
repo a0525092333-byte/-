@@ -79,7 +79,7 @@ async function userIdFromSessionCookie(headers, db) {
        LIMIT 1`,
       [tokens],
     );
-    return rows[0]?.uid ? String(rows[0].uid) : null;
+    return rows[0]?.uid ? String(rows[0]?.uid) : null;
   } catch {
     return null;
   }
@@ -112,7 +112,7 @@ async function resolveConfidentialCaller(headers, db) {
   if (!isApproved) return { denied: true, status: 403, message: "החשבון אינו פעיל" };
 
   const rawRole = isAdmin ? "admin" : String(prof.role || "");
-  // חסימה קשיחה לצוות שטח ומחסן — מידע מסווג מיועד אך ורק לצוות המשרד, הנה״ח ומנהל
+  // חסימה קשיחה לצוות שטח ומחסן — מידע מסווג וקבלני משנה מיועדים אך ורק למשרד, הנה״ח ומנהל
   if (!isAdmin && (rawRole === "crew" || rawRole === "warehouse")) {
     return { denied: true, status: 403, message: "אין הרשאה לצפייה במידע מסווג" };
   }
@@ -208,13 +208,12 @@ export async function ensureQuoteConfidentialTables(db) {
     CREATE TABLE IF NOT EXISTS public.subcontractors (
       id uuid PRIMARY KEY,
       name text NOT NULL,
-      company_name text,
-      tax_id text,
       contact_name text,
       phone text,
       email text,
+      tax_id text,
       specialty text,
-      bank_details text,
+      payment_terms text,
       notes text,
       is_active boolean NOT NULL DEFAULT true,
       created_by text,
@@ -222,6 +221,8 @@ export async function ensureQuoteConfidentialTables(db) {
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
+    CREATE INDEX IF NOT EXISTS idx_subcontractors_name
+      ON public.subcontractors (name);
     ALTER TABLE public.subcontractors ENABLE ROW LEVEL SECURITY;
 
     CREATE TABLE IF NOT EXISTS public.quote_subcontractors (
@@ -230,16 +231,16 @@ export async function ensureQuoteConfidentialTables(db) {
       event_id uuid REFERENCES public.events(id) ON DELETE SET NULL,
       subcontractor_id uuid NOT NULL REFERENCES public.subcontractors(id) ON DELETE RESTRICT,
       service_description text,
-      amount_before_vat numeric(12, 2) NOT NULL DEFAULT 0,
-      vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
-      amount_total numeric(12, 2) NOT NULL DEFAULT 0,
-      payment_status text NOT NULL DEFAULT 'unpaid'
-        CHECK (payment_status IN ('unpaid', 'paid')),
+      amount_input numeric(12, 2) NOT NULL DEFAULT 0,
+      vat_mode text NOT NULL DEFAULT 'plus_vat'
+        CHECK (vat_mode IN ('plus_vat', 'included', 'exempt')),
+      amount_net numeric(12, 2) NOT NULL DEFAULT 0,
+      amount_gross numeric(12, 2) NOT NULL DEFAULT 0,
+      payment_status text NOT NULL DEFAULT 'pending'
+        CHECK (payment_status IN ('pending', 'approved_to_pay', 'paid')),
       subcontractor_invoice_number text,
       paid_at date,
-      paid_by text,
-      paid_by_name text,
-      finance_entry_id uuid REFERENCES public.finance_entries(id) ON DELETE SET NULL,
+      finance_entry_id uuid,
       notes text,
       created_by text,
       created_by_name text,
@@ -250,10 +251,10 @@ export async function ensureQuoteConfidentialTables(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_quote
       ON public.quote_subcontractors (quote_id);
-    CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_event
-      ON public.quote_subcontractors (event_id);
     CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_sub
       ON public.quote_subcontractors (subcontractor_id);
+    CREATE INDEX IF NOT EXISTS idx_quote_subcontractors_event
+      ON public.quote_subcontractors (event_id);
     ALTER TABLE public.quote_subcontractors ENABLE ROW LEVEL SECURITY;
   `);
   tablesReady = true;
@@ -264,6 +265,30 @@ function toCleanNum(val) {
   const n = Number(val);
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.round(n * 100) / 100;
+}
+
+function computeSubcontractorAmounts(amountInput, vatMode, vatRate = 18) {
+  const raw = Math.max(0, Number(amountInput) || 0);
+  const rate = Math.max(0, Number(vatRate) || 18);
+  const mode = ["plus_vat", "included", "exempt"].includes(vatMode) ? vatMode : "plus_vat";
+  if (mode === "included") {
+    const gross = Math.round(raw * 100) / 100;
+    const net = Math.round((gross / (1 + rate / 100)) * 100) / 100;
+    return { vatMode: mode, amountInput: gross, amountNet: net, amountGross: gross };
+  }
+  if (mode === "exempt") {
+    const clean = Math.round(raw * 100) / 100;
+    return { vatMode: mode, amountInput: clean, amountNet: clean, amountGross: clean };
+  }
+  const net = Math.round(raw * 100) / 100;
+  const gross = Math.round(net * (1 + rate / 100) * 100) / 100;
+  return { vatMode: "plus_vat", amountInput: net, amountNet: net, amountGross: gross };
+}
+
+function vatModeLabelHe(mode) {
+  if (mode === "included") return "כולל מע״מ";
+  if (mode === "exempt") return "ללא מע״מ / פטור";
+  return "+ מע״מ";
 }
 
 function computeCommissionNet({ hasProducer, mode, quoteNetBeforeVat, agreedSupplierNet, commissionValue }) {
@@ -306,7 +331,7 @@ function modeSummaryHe(rec) {
   return `סכום קבוע ${cNet} + מע״מ`;
 }
 
-function buildAuditSummary(prev, next, subAuditNote = "") {
+function buildAuditSummary(prev, next) {
   const parts = [];
   if (!prev) {
     if (next.has_producer) {
@@ -318,8 +343,7 @@ function buildAuditSummary(prev, next, subAuditNote = "") {
     if (next.payment_status && next.payment_status !== "pending") {
       parts.push(`סטטוס תשלום עמלה: ${paymentStatusLabel(next.payment_status)}${next.producer_invoice_number ? ` (חשבונית מפיק ${next.producer_invoice_number})` : ""}`);
     }
-    if (subAuditNote) parts.push(subAuditNote);
-    return parts.join(" · ") || "נשמר תיעוד מסווג להצעה";
+    return parts.join(" · ");
   }
 
   if (!prev.has_producer && next.has_producer) {
@@ -354,8 +378,6 @@ function buildAuditSummary(prev, next, subAuditNote = "") {
   if ((prev.internal_notes || "") !== (next.internal_notes || "")) {
     parts.push(next.internal_notes ? "עודכנו ההערות המסווגות בהצעה" : "נוקו ההערות המסווגות");
   }
-
-  if (subAuditNote) parts.push(subAuditNote);
 
   return parts.join(" · ");
 }
@@ -404,59 +426,255 @@ function normalizeDbRecord(row, quoteRow) {
   };
 }
 
-function normalizeQuoteSubcontractorRow(row) {
+function normalizeAssignmentRow(r) {
+  const eventStatus = r.event_status ? String(r.event_status) : null;
+  const clientPaid = eventStatus === "שולם";
   return {
-    id: String(row.id),
-    quote_id: String(row.quote_id),
-    event_id: row.event_id ? String(row.event_id) : null,
-    subcontractor_id: String(row.subcontractor_id),
-    subcontractor_name: row.subcontractor_name ?? "",
-    subcontractor_company: row.subcontractor_company ?? "",
-    subcontractor_tax_id: row.subcontractor_tax_id ?? "",
-    subcontractor_phone: row.subcontractor_phone ?? "",
-    subcontractor_specialty: row.subcontractor_specialty ?? "",
-    service_description: row.service_description ?? "",
-    amount_before_vat: Number(row.amount_before_vat ?? 0) || 0,
-    vat_rate: Number(row.vat_rate ?? 18) || 0,
-    amount_total: Number(row.amount_total ?? 0) || 0,
-    payment_status: row.payment_status === "paid" ? "paid" : "unpaid",
-    subcontractor_invoice_number: row.subcontractor_invoice_number ?? "",
-    paid_at: row.paid_at ? String(row.paid_at).slice(0, 10) : "",
-    paid_by_name: row.paid_by_name ?? "",
-    finance_entry_id: row.finance_entry_id ? String(row.finance_entry_id) : null,
-    notes: row.notes ?? "",
-    event_status: row.event_status ?? null,
-    is_client_paid: row.event_status === "שולם",
+    id: String(r.id),
+    quote_id: String(r.quote_id),
+    quote_number: r.quote_number ?? null,
+    quote_status: r.quote_status ?? null,
+    quote_grand_total: Number(r.quote_grand_total ?? 0) || 0,
+    quote_vat_rate: Number(r.quote_vat_rate ?? 18) || 18,
+    event_id: r.resolved_event_id ? String(r.resolved_event_id) : r.event_id ? String(r.event_id) : null,
+    event_title: r.event_title ?? null,
+    event_date: r.resolved_event_date ? String(r.resolved_event_date).slice(0, 10) : null,
+    event_venue: r.resolved_venue ?? null,
+    event_status: eventStatus,
+    client_id: r.resolved_client_id ? String(r.resolved_client_id) : null,
+    client_name: r.resolved_client_name || "—",
+    client_paid: clientPaid,
+    can_pay_subcontractor: clientPaid,
+    subcontractor_id: String(r.subcontractor_id),
+    subcontractor_name: r.subcontractor_name ?? "קבלן משנה",
+    subcontractor_contact_name: r.subcontractor_contact_name ?? "",
+    subcontractor_phone: r.subcontractor_phone ?? "",
+    subcontractor_tax_id: r.subcontractor_tax_id ?? "",
+    subcontractor_specialty: r.subcontractor_specialty ?? "",
+    service_description: r.service_description ?? "",
+    amount_input: Number(r.amount_input ?? 0) || 0,
+    vat_mode: ["plus_vat", "included", "exempt"].includes(r.vat_mode) ? r.vat_mode : "plus_vat",
+    amount_net: Number(r.amount_net ?? 0) || 0,
+    amount_gross: Number(r.amount_gross ?? 0) || 0,
+    payment_status: ["pending", "approved_to_pay", "paid"].includes(r.payment_status) ? r.payment_status : "pending",
+    subcontractor_invoice_number: r.subcontractor_invoice_number ?? "",
+    paid_at: r.paid_at ? String(r.paid_at).slice(0, 10) : "",
+    finance_entry_id: r.finance_entry_id ? String(r.finance_entry_id) : null,
+    notes: r.notes ?? "",
+    created_by: r.created_by ?? null,
+    created_by_name: r.created_by_name ?? null,
+    updated_by: r.updated_by ?? null,
+    updated_by_name: r.updated_by_name ?? null,
+    created_at: r.created_at ?? null,
+    updated_at: r.updated_at ?? null,
   };
 }
 
-async function fetchQuoteSubcontractors(db, quoteIds) {
-  if (!quoteIds.length) return [];
+async function fetchAssignmentsQuery(db, whereSql = "", params = []) {
   const rows = await db.query(
     `SELECT qs.*,
             s.name AS subcontractor_name,
-            s.company_name AS subcontractor_company,
-            s.tax_id AS subcontractor_tax_id,
+            s.contact_name AS subcontractor_contact_name,
             s.phone AS subcontractor_phone,
+            s.tax_id AS subcontractor_tax_id,
             s.specialty AS subcontractor_specialty,
-            e.status AS event_status
+            q.quote_number,
+            q.status AS quote_status,
+            q.grand_total AS quote_grand_total,
+            q.vat_rate AS quote_vat_rate,
+            COALESCE(q.event_id, qs.event_id) AS resolved_event_id,
+            e.title AS event_title,
+            COALESCE(e.event_date, q.event_date) AS resolved_event_date,
+            COALESCE(e.venue, q.venue) AS resolved_venue,
+            e.status AS event_status,
+            COALESCE(e.client_id, q.client_id) AS resolved_client_id,
+            COALESCE(NULLIF(btrim(c.name), ''), NULLIF(btrim(q.client_name), ''), e.title, '—') AS resolved_client_name
      FROM public.quote_subcontractors qs
      JOIN public.subcontractors s ON s.id = qs.subcontractor_id
-     LEFT JOIN public.quotes q ON q.id = qs.quote_id
-     LEFT JOIN public.events e ON e.id = COALESCE(qs.event_id, q.event_id)
-     WHERE qs.quote_id = ANY($1::uuid[])
-     ORDER BY qs.created_at ASC`,
-    [quoteIds],
+     JOIN public.quotes q ON q.id = qs.quote_id
+     LEFT JOIN public.events e ON e.id = COALESCE(q.event_id, qs.event_id)
+     LEFT JOIN public.clients c ON c.id = COALESCE(e.client_id, q.client_id)
+     ${whereSql}
+     ORDER BY COALESCE(e.event_date, q.event_date, qs.created_at::date) DESC, qs.created_at ASC`,
+    params,
   );
-  return rows.map(normalizeQuoteSubcontractorRow);
+  return rows.map(normalizeAssignmentRow);
+}
+
+async function syncQuoteSubcontractorsForQuote({ db, quoteRow, incomingList, caller }) {
+  const quoteId = String(quoteRow.id);
+  const vatRate = Number(quoteRow.vat_rate ?? 18) || 18;
+  const existingRows = await db.query(
+    `SELECT qs.*, s.name AS subcontractor_name
+     FROM public.quote_subcontractors qs
+     LEFT JOIN public.subcontractors s ON s.id = qs.subcontractor_id
+     WHERE qs.quote_id = $1::uuid
+     ORDER BY qs.created_at ASC`,
+    [quoteId],
+  );
+  const existingById = new Map(existingRows.map((r) => [String(r.id), r]));
+
+  const cleanIncoming = [];
+  for (const item of incomingList) {
+    if (!item || typeof item !== "object") continue;
+    const subId = String(item.subcontractor_id || "").trim();
+    if (!UUID_RE.test(subId)) continue;
+    const amt = toCleanNum(item.amount_input ?? item.amount_net ?? item.amount);
+    if (amt === null) continue;
+    const calc = computeSubcontractorAmounts(amt, item.vat_mode, vatRate);
+    cleanIncoming.push({
+      id: item.id && UUID_RE.test(String(item.id)) ? String(item.id) : null,
+      subcontractor_id: subId,
+      service_description: String(item.service_description ?? "").trim().slice(0, 500) || null,
+      amount_input: calc.amountInput,
+      vat_mode: calc.vatMode,
+      amount_net: calc.amountNet,
+      amount_gross: calc.amountGross,
+      notes: String(item.notes ?? "").trim().slice(0, 1000) || null,
+    });
+  }
+
+  const keptIds = new Set();
+  let changed = false;
+
+  // בדיקה שלא מוחקים שורה שכבר שולמה לקבלן בלי לבטל קודם את התשלום בהנה״ח
+  for (const prev of existingRows) {
+    const prevId = String(prev.id);
+    const matchInIncoming = cleanIncoming.find((inc) => inc.id === prevId);
+    if (!matchInIncoming) {
+      if (prev.payment_status === "paid") {
+        keptIds.add(prevId);
+        continue;
+      }
+      await db.query(`DELETE FROM public.quote_subcontractors WHERE id = $1::uuid`, [prevId]);
+      changed = true;
+    }
+  }
+
+  for (const inc of cleanIncoming) {
+    const prev = inc.id ? existingById.get(inc.id) : null;
+    if (prev) {
+      keptIds.add(String(prev.id));
+      // אם כבר שולם לקבלן, נועלים שינוי סכום/קבלן למי שאינו הנה״ח, ואם הנה״ח שינתה סכום מעדכנים גם את ההוצאה
+      if (prev.payment_status === "paid" && !caller.canEditPayment) {
+        continue;
+      }
+      const differed =
+        String(prev.subcontractor_id) !== inc.subcontractor_id ||
+        (prev.service_description || "") !== (inc.service_description || "") ||
+        Number(prev.amount_input) !== inc.amount_input ||
+        prev.vat_mode !== inc.vat_mode ||
+        (prev.notes || "") !== (inc.notes || "");
+
+      if (differed) {
+        await db.query(
+          `UPDATE public.quote_subcontractors
+           SET event_id = $1::uuid,
+               subcontractor_id = $2::uuid,
+               service_description = $3,
+               amount_input = $4,
+               vat_mode = $5,
+               amount_net = $6,
+               amount_gross = $7,
+               notes = $8,
+               updated_by = $9,
+               updated_by_name = $10,
+               updated_at = now()
+           WHERE id = $11::uuid`,
+          [
+            quoteRow.event_id || null,
+            inc.subcontractor_id,
+            inc.service_description,
+            inc.amount_input,
+            inc.vat_mode,
+            inc.amount_net,
+            inc.amount_gross,
+            inc.notes,
+            caller.userId,
+            caller.fullName,
+            prev.id,
+          ],
+        );
+        if (prev.payment_status === "paid" && prev.finance_entry_id) {
+          await db.query(
+            `UPDATE public.finance_entries
+             SET amount = $1, event_id = COALESCE($2::uuid, event_id)
+             WHERE id = $3::uuid`,
+            [inc.amount_gross, quoteRow.event_id || null, prev.finance_entry_id],
+          );
+        }
+        changed = true;
+      }
+    } else {
+      const newId = crypto.randomUUID();
+      await db.query(
+        `INSERT INTO public.quote_subcontractors (
+           id, quote_id, event_id, subcontractor_id,
+           service_description, amount_input, vat_mode, amount_net, amount_gross,
+           payment_status, notes,
+           created_by, created_by_name, updated_by, updated_by_name,
+           created_at, updated_at
+         ) VALUES (
+           $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+           $5, $6, $7, $8, $9,
+           'pending', $10,
+           $11, $12, $11, $12,
+           now(), now()
+         )`,
+        [
+          newId,
+          quoteId,
+          quoteRow.event_id || null,
+          inc.subcontractor_id,
+          inc.service_description,
+          inc.amount_input,
+          inc.vat_mode,
+          inc.amount_net,
+          inc.amount_gross,
+          inc.notes,
+          caller.userId,
+          caller.fullName,
+        ],
+      );
+      keptIds.add(newId);
+      changed = true;
+    }
+  }
+
+  const updatedAssignments = await fetchAssignmentsQuery(db, `WHERE qs.quote_id = $1::uuid`, [quoteId]);
+  let auditNote = "";
+  if (changed) {
+    if (!updatedAssignments.length) {
+      auditNote = "הוסרו קבלני המשנה מההצעה";
+    } else {
+      const totalNet = updatedAssignments.reduce((sum, a) => sum + a.amount_net, 0);
+      const names = updatedAssignments.map((a) => `${a.subcontractor_name} (${formatMoneyIl(a.amount_input)} ${vatModeLabelHe(a.vat_mode)})`).join(", ");
+      auditNote = `עודכנו קבלני משנה (${updatedAssignments.length}): ${names} · סה״כ ${formatMoneyIl(totalNet)} לפני מע״מ`;
+    }
+  }
+  return { assignments: updatedAssignments, changed, auditNote };
 }
 
 export async function handleQuoteConfidentialApi({ method, path, headers, json, db }) {
   const quoteMatch = path.match(/^\/api\/quotes\/([^/]+)\/confidential$/);
   const eventMatch = method === "GET" ? path.match(/^\/api\/events\/([^/]+)\/confidential$/) : null;
-  const isSubDirectoryRoute = path === "/api/confidential/subcontractors";
+  const isSubcontractorsRoot = path === "/api/subcontractors";
+  const subcontractorIdMatch = path.match(/^\/api\/subcontractors\/([0-9a-fA-F-]{36})$/);
+  const isAssignmentsRoot = path === "/api/subcontractors/assignments";
+  const assignmentIdMatch = path.match(/^\/api\/subcontractors\/assignments\/([0-9a-fA-F-]{36})$/);
+  const assignmentPayMatch = path.match(/^\/api\/subcontractors\/assignments\/([0-9a-fA-F-]{36})\/pay$/);
 
-  if (!quoteMatch && !eventMatch && !isSubDirectoryRoute) return null;
+  if (
+    !quoteMatch &&
+    !eventMatch &&
+    !isSubcontractorsRoot &&
+    !subcontractorIdMatch &&
+    !isAssignmentsRoot &&
+    !assignmentIdMatch &&
+    !assignmentPayMatch
+  ) {
+    return null;
+  }
 
   const caller = await resolveConfidentialCaller(headers, db);
   if (!caller) {
@@ -468,61 +686,427 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
 
   await ensureQuoteConfidentialTables(db);
 
-  // מאגר קבלני משנה עבור חלונית "סיווג גבוה" בהצעת מחיר (גלוי רק למשרד, הנה״ח ומנהל)
-  if (isSubDirectoryRoute) {
-    if (method === "GET") {
-      const rows = await db.query(
-        `SELECT id::text AS id, name, company_name, tax_id, contact_name, phone, email, specialty, is_active
-         FROM public.subcontractors
-         WHERE is_active = true
-         ORDER BY name ASC`,
-      );
-      return {
-        status: 200,
-        headers: { "cache-control": "no-store" },
-        body: { ok: true, subcontractors: rows },
-      };
+  // =========================================================================
+  // א. ניהול מאגר קבלני משנה (/api/subcontractors)
+  // =========================================================================
+  if (isSubcontractorsRoot && method === "GET") {
+    const rows = await db.query(
+      `SELECT s.*,
+              COUNT(qs.id)::int AS assignments_count,
+              COALESCE(SUM(CASE WHEN qs.payment_status <> 'paid' THEN qs.amount_gross ELSE 0 END), 0)::numeric AS unpaid_gross,
+              COALESCE(SUM(CASE WHEN qs.payment_status = 'paid' THEN qs.amount_gross ELSE 0 END), 0)::numeric AS paid_gross,
+              COALESCE(SUM(CASE WHEN qs.payment_status <> 'paid' AND e.status = 'שולם' THEN qs.amount_gross ELSE 0 END), 0)::numeric AS ready_to_pay_gross
+       FROM public.subcontractors s
+       LEFT JOIN public.quote_subcontractors qs ON qs.subcontractor_id = s.id
+       LEFT JOIN public.quotes q ON q.id = qs.quote_id
+       LEFT JOIN public.events e ON e.id = COALESCE(q.event_id, qs.event_id)
+       GROUP BY s.id
+       ORDER BY s.is_active DESC, s.name ASC`,
+    );
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: {
+        ok: true,
+        subcontractors: rows.map((r) => ({
+          id: String(r.id),
+          name: r.name ?? "",
+          contact_name: r.contact_name ?? "",
+          phone: r.phone ?? "",
+          email: r.email ?? "",
+          tax_id: r.tax_id ?? "",
+          specialty: r.specialty ?? "",
+          payment_terms: r.payment_terms ?? "",
+          notes: r.notes ?? "",
+          is_active: r.is_active !== false,
+          assignments_count: Number(r.assignments_count ?? 0) || 0,
+          unpaid_gross: Number(r.unpaid_gross ?? 0) || 0,
+          paid_gross: Number(r.paid_gross ?? 0) || 0,
+          ready_to_pay_gross: Number(r.ready_to_pay_gross ?? 0) || 0,
+          created_at: r.created_at ?? null,
+          updated_at: r.updated_at ?? null,
+        })),
+        permissions: {
+          canEditAgreement: caller.canEditAgreement,
+          canEditPayment: caller.canEditPayment,
+        },
+      },
+    };
+  }
+
+  if ((isSubcontractorsRoot && method === "POST") || (subcontractorIdMatch && (method === "PATCH" || method === "POST"))) {
+    if (!caller.canEditAgreement) {
+      return { status: 403, body: { ok: false, message: "אין הרשאה לעריכת מאגר קבלני המשנה" } };
+    }
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const targetId = subcontractorIdMatch ? subcontractorIdMatch[1] : (UUID_RE.test(String(body.id || "")) ? String(body.id) : null);
+    const name = String(body.name ?? "").trim().slice(0, 160);
+    if (!name) {
+      return { status: 400, body: { ok: false, message: "נא להזין את שם קבלן המשנה" } };
     }
 
-    if (method === "POST") {
-      if (!caller.canEditAgreement) {
-        return { status: 403, body: { ok: false, message: "אין הרשאה להוספת קבלן משנה" } };
+    const contactName = String(body.contact_name ?? "").trim().slice(0, 140) || null;
+    const phone = String(body.phone ?? "").trim().slice(0, 40) || null;
+    const email = String(body.email ?? "").trim().slice(0, 160) || null;
+    const taxId = String(body.tax_id ?? "").trim().slice(0, 40) || null;
+    const specialty = String(body.specialty ?? "").trim().slice(0, 140) || null;
+    const paymentTerms = String(body.payment_terms ?? "").trim().slice(0, 300) || null;
+    const notes = String(body.notes ?? "").trim().slice(0, 2000) || null;
+    const isActive = body.is_active === undefined ? true : Boolean(body.is_active);
+
+    if (targetId) {
+      const updated = await db.query(
+        `UPDATE public.subcontractors
+         SET name = $1,
+             contact_name = $2,
+             phone = $3,
+             email = $4,
+             tax_id = $5,
+             specialty = $6,
+             payment_terms = $7,
+             notes = $8,
+             is_active = $9,
+             updated_at = now()
+         WHERE id = $10::uuid
+         RETURNING *`,
+        [name, contactName, phone, email, taxId, specialty, paymentTerms, notes, isActive, targetId],
+      );
+      if (!updated[0]) {
+        return { status: 404, body: { ok: false, message: "כרטיס קבלן המשנה לא נמצא" } };
       }
-      let body = {};
-      try { body = json() || {}; } catch { body = {}; }
-      const name = String(body.name ?? "").trim().slice(0, 160);
-      if (!name) {
-        return { status: 400, body: { ok: false, message: "נא להזין את שם קבלן המשנה" } };
+      return { status: 200, body: { ok: true, subcontractor: updated[0] } };
+    }
+
+    const newId = crypto.randomUUID();
+    const inserted = await db.query(
+      `INSERT INTO public.subcontractors (
+         id, name, contact_name, phone, email, tax_id, specialty, payment_terms, notes, is_active,
+         created_by, created_by_name, created_at, updated_at
+       ) VALUES (
+         $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+         $11, $12, now(), now()
+       )
+       RETURNING *`,
+      [newId, name, contactName, phone, email, taxId, specialty, paymentTerms, notes, isActive, caller.userId, caller.fullName],
+    );
+    return { status: 200, body: { ok: true, subcontractor: inserted[0] } };
+  }
+
+  if (subcontractorIdMatch && method === "DELETE") {
+    if (!caller.canEditAgreement) {
+      return { status: 403, body: { ok: false, message: "אין הרשאה למחיקת קבלן משנה" } };
+    }
+    const subId = subcontractorIdMatch[1];
+    const linked = await db.query(
+      `SELECT count(*)::int AS cnt FROM public.quote_subcontractors WHERE subcontractor_id = $1::uuid`,
+      [subId],
+    );
+    if (Number(linked[0]?.cnt || 0) > 0) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          message: "לקבלן משנה זה קיימים אירועים והצעות משויכים — לא ניתן למחוק אותו, אך ניתן לסמן אותו כלא פעיל בעריכת הכרטיס",
+        },
+      };
+    }
+    await db.query(`DELETE FROM public.subcontractors WHERE id = $1::uuid`, [subId]);
+    return { status: 200, body: { ok: true } };
+  }
+
+  // =========================================================================
+  // ב. שיוכי קבלני משנה, מעקב גבייה מלקוח ותשלום שיוצר הוצאה
+  // =========================================================================
+  if (isAssignmentsRoot && method === "GET") {
+    const assignments = await fetchAssignmentsQuery(db);
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: {
+        ok: true,
+        assignments,
+        permissions: {
+          canEditAgreement: caller.canEditAgreement,
+          canEditPayment: caller.canEditPayment,
+        },
+      },
+    };
+  }
+
+  if (isAssignmentsRoot && method === "POST") {
+    if (!caller.canEditAgreement) {
+      return { status: 403, body: { ok: false, message: "אין הרשאה לשיוך קבלן משנה" } };
+    }
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const quoteId = String(body.quote_id || "").trim();
+    const subId = String(body.subcontractor_id || "").trim();
+    const amt = toCleanNum(body.amount_input ?? body.amount);
+    if (!UUID_RE.test(quoteId) || !UUID_RE.test(subId)) {
+      return { status: 400, body: { ok: false, message: "נא לבחור הצעת מחיר וקבלן משנה תקינים" } };
+    }
+    if (amt === null || amt <= 0) {
+      return { status: 400, body: { ok: false, message: "נא להזין סכום לתשלום הגדול מאפס" } };
+    }
+
+    const qRows = await db.query(
+      `SELECT id, quote_number, vat_rate, event_id FROM public.quotes WHERE id = $1::uuid LIMIT 1`,
+      [quoteId],
+    );
+    const q = qRows[0];
+    if (!q) {
+      return { status: 404, body: { ok: false, message: "הצעת המחיר לא נמצאה" } };
+    }
+
+    const calc = computeSubcontractorAmounts(amt, body.vat_mode, Number(q.vat_rate ?? 18) || 18);
+    const desc = String(body.service_description ?? "").trim().slice(0, 500) || null;
+    const notes = String(body.notes ?? "").trim().slice(0, 1000) || null;
+    const editId = body.id && UUID_RE.test(String(body.id)) ? String(body.id) : null;
+
+    let savedId = editId;
+    if (editId) {
+      const prevRows = await db.query(`SELECT * FROM public.quote_subcontractors WHERE id = $1::uuid LIMIT 1`, [editId]);
+      const prev = prevRows[0];
+      if (!prev) {
+        return { status: 404, body: { ok: false, message: "רשומת השיוך לא נמצאה" } };
       }
-      const id = crypto.randomUUID();
-      const rows = await db.query(
-        `INSERT INTO public.subcontractors (
-           id, name, company_name, tax_id, contact_name, phone, email, specialty, notes,
-           is_active, created_by, created_by_name, created_at, updated_at
-         )
-         VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, now(), now())
-         RETURNING id::text AS id, name, company_name, tax_id, contact_name, phone, email, specialty, is_active`,
+      if (prev.payment_status === "paid" && !caller.canEditPayment) {
+        return { status: 403, body: { ok: false, message: "תשלום שכבר סומן כ״שולם״ ניתן לעריכה על ידי הנהלת חשבונות בלבד" } };
+      }
+      await db.query(
+        `UPDATE public.quote_subcontractors
+         SET event_id = $1::uuid,
+             subcontractor_id = $2::uuid,
+             service_description = $3,
+             amount_input = $4,
+             vat_mode = $5,
+             amount_net = $6,
+             amount_gross = $7,
+             notes = $8,
+             updated_by = $9,
+             updated_by_name = $10,
+             updated_at = now()
+         WHERE id = $11::uuid`,
         [
-          id,
-          name,
-          String(body.company_name ?? "").trim().slice(0, 160) || null,
-          String(body.tax_id ?? "").trim().slice(0, 40) || null,
-          String(body.contact_name ?? "").trim().slice(0, 120) || null,
-          String(body.phone ?? "").trim().slice(0, 40) || null,
-          String(body.email ?? "").trim().slice(0, 160) || null,
-          String(body.specialty ?? "").trim().slice(0, 120) || null,
-          String(body.notes ?? "").trim().slice(0, 1000) || null,
+          q.event_id || null,
+          subId,
+          desc,
+          calc.amountInput,
+          calc.vatMode,
+          calc.amountNet,
+          calc.amountGross,
+          notes,
+          caller.userId,
+          caller.fullName,
+          editId,
+        ],
+      );
+      if (prev.payment_status === "paid" && prev.finance_entry_id) {
+        await db.query(
+          `UPDATE public.finance_entries SET amount = $1 WHERE id = $2::uuid`,
+          [calc.amountGross, prev.finance_entry_id],
+        );
+      }
+    } else {
+      savedId = crypto.randomUUID();
+      await db.query(
+        `INSERT INTO public.quote_subcontractors (
+           id, quote_id, event_id, subcontractor_id,
+           service_description, amount_input, vat_mode, amount_net, amount_gross,
+           payment_status, notes,
+           created_by, created_by_name, updated_by, updated_by_name,
+           created_at, updated_at
+         ) VALUES (
+           $1::uuid, $2::uuid, $3::uuid, $4::uuid,
+           $5, $6, $7, $8, $9,
+           'pending', $10,
+           $11, $12, $11, $12,
+           now(), now()
+         )`,
+        [
+          savedId,
+          quoteId,
+          q.event_id || null,
+          subId,
+          desc,
+          calc.amountInput,
+          calc.vatMode,
+          calc.amountNet,
+          calc.amountGross,
+          notes,
           caller.userId,
           caller.fullName,
         ],
       );
-      return { status: 200, body: { ok: true, subcontractor: rows[0] } };
     }
 
-    return { status: 405, body: { ok: false, message: "Method not allowed" } };
+    const updated = await fetchAssignmentsQuery(db, `WHERE qs.id = $1::uuid`, [savedId]);
+    return { status: 200, body: { ok: true, assignment: updated[0] || null } };
   }
 
-  // 1. שליפת מידע מסווג לפי אירוע (עבור לשונית כספים ומסך הנה״ח של האירוע)
+  if (assignmentIdMatch && method === "DELETE") {
+    if (!caller.canEditAgreement) {
+      return { status: 403, body: { ok: false, message: "אין הרשאה להסרת שיוך קבלן משנה" } };
+    }
+    const assignId = assignmentIdMatch[1];
+    const rows = await db.query(`SELECT * FROM public.quote_subcontractors WHERE id = $1::uuid LIMIT 1`, [assignId]);
+    const row = rows[0];
+    if (!row) {
+      return { status: 404, body: { ok: false, message: "השיוך לא נמצא" } };
+    }
+    if (row.payment_status === "paid") {
+      return {
+        status: 409,
+        body: { ok: false, message: "שיוך זה כבר סומן כ״שולם״ ונרשמה בגינו הוצאה — יש לבטל קודם את סימון התשלום" },
+      };
+    }
+    await db.query(`DELETE FROM public.quote_subcontractors WHERE id = $1::uuid`, [assignId]);
+    return { status: 200, body: { ok: true } };
+  }
+
+  if (assignmentPayMatch && method === "POST") {
+    if (!caller.canEditPayment) {
+      return { status: 403, body: { ok: false, message: "רק מנהל או הנהלת חשבונות רשאים לאשר ולסמן תשלום לקבלן משנה" } };
+    }
+    const assignId = assignmentPayMatch[1];
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const currentList = await fetchAssignmentsQuery(db, `WHERE qs.id = $1::uuid`, [assignId]);
+    const current = currentList[0];
+    if (!current) {
+      return { status: 404, body: { ok: false, message: "רשומת התשלום לקבלן לא נמצאה" } };
+    }
+
+    const nextStatus = ["pending", "approved_to_pay", "paid"].includes(body.payment_status)
+      ? body.payment_status
+      : "paid";
+    const invoiceNum =
+      body.subcontractor_invoice_number !== undefined
+        ? String(body.subcontractor_invoice_number ?? "").trim().slice(0, 80) || null
+        : current.subcontractor_invoice_number || null;
+
+    // חוק ברזל: הקבלן לא מקבל כסף עד שהלקוח שילם על האירוע (סטטוס אירוע = "שולם")
+    if (nextStatus === "paid" && !current.client_paid) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: "client_not_paid",
+          message: current.event_id
+            ? `חסימת תשלום: האירוע של "${current.client_name}" נמצא בסטטוס "${current.event_status || "ממתין"}" — לא ניתן לשלם לקבלן המשנה לפני שהאירוע סומן כ״שולם״ בלשונית ההכנסות.`
+            : "חסימת תשלום: להצעת מחיר זו אין אירוע המסומן כ״שולם״ בלשונית ההכנסות.",
+        },
+      };
+    }
+
+    let paidAt = current.paid_at || null;
+    let financeEntryId = current.finance_entry_id || null;
+    const safeActorUuid = UUID_RE.test(String(caller.userId || "")) ? String(caller.userId) : null;
+
+    if (nextStatus === "paid") {
+      const rawDate = String(body.paid_at ?? "").trim().slice(0, 10);
+      paidAt = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : paidAt || new Date().toISOString().slice(0, 10);
+
+      const expenseAmount = current.amount_gross > 0 ? current.amount_gross : current.amount_net;
+      const expenseNotes = [
+        `קבלן משנה: ${current.subcontractor_name}`,
+        current.service_description ? current.service_description : null,
+        current.quote_number ? `הצעה #${current.quote_number}` : null,
+        `${formatMoneyIl(current.amount_input)} (${vatModeLabelHe(current.vat_mode)})`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      let updatedExistingExpense = false;
+      if (financeEntryId && UUID_RE.test(financeEntryId)) {
+        const upd = await db.query(
+          `UPDATE public.finance_entries
+           SET event_id = $1::uuid,
+               kind = 'הוצאה',
+               amount = $2,
+               status = 'שולם',
+               doc_number = $3,
+               issued_at = $4::date,
+               paid_at = $4::date,
+               notes = $5
+           WHERE id = $6::uuid
+           RETURNING id`,
+          [current.event_id, expenseAmount, invoiceNum, paidAt, expenseNotes, financeEntryId],
+        );
+        updatedExistingExpense = Boolean(upd[0]);
+      }
+
+      if (!updatedExistingExpense) {
+        financeEntryId = crypto.randomUUID();
+        await db.query(
+          `INSERT INTO public.finance_entries (
+             id, event_id, kind, amount, status, doc_number, issued_at, paid_at, notes, created_by, created_at
+           ) VALUES (
+             $1::uuid, $2::uuid, 'הוצאה', $3, 'שולם', $4, $5::date, $5::date, $6, $7::uuid, now()
+           )`,
+          [financeEntryId, current.event_id, expenseAmount, invoiceNum, paidAt, expenseNotes, safeActorUuid],
+        );
+      }
+    } else {
+      paidAt = null;
+      if (financeEntryId && UUID_RE.test(financeEntryId)) {
+        await db.query(`DELETE FROM public.finance_entries WHERE id = $1::uuid`, [financeEntryId]);
+      }
+      financeEntryId = null;
+    }
+
+    await db.query(
+      `UPDATE public.quote_subcontractors
+       SET payment_status = $1,
+           subcontractor_invoice_number = $2,
+           paid_at = $3::date,
+           finance_entry_id = $4::uuid,
+           updated_by = $5,
+           updated_by_name = $6,
+           updated_at = now()
+       WHERE id = $7::uuid`,
+      [nextStatus, invoiceNum, paidAt, financeEntryId, caller.userId, caller.fullName, assignId],
+    );
+
+    const auditSummary =
+      nextStatus === "paid"
+        ? `שולם לקבלן משנה "${current.subcontractor_name}" סך ${formatMoneyIl(current.amount_gross)}${invoiceNum ? ` (אסמכתא: ${invoiceNum})` : ""} ונרשמה הוצאה אוטומטית`
+        : `סטטוס תשלום לקבלן משנה "${current.subcontractor_name}" עודכן ל-${nextStatus === "approved_to_pay" ? "מאושר לתשלום" : "ממתין לתשלום"}`;
+
+    await db.query(
+      `INSERT INTO public.quote_confidential_audit (
+         id, quote_id, actor_id, actor_name, actor_role, action_summary, snapshot
+       ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb)`,
+      [
+        crypto.randomUUID(),
+        current.quote_id,
+        caller.userId,
+        caller.fullName,
+        caller.roleLabel,
+        auditSummary,
+        JSON.stringify({ assignment_id: assignId, nextStatus, invoiceNum, paidAt, financeEntryId }),
+      ],
+    );
+
+    const refreshed = await fetchAssignmentsQuery(db, `WHERE qs.id = $1::uuid`, [assignId]);
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: {
+        ok: true,
+        assignment: refreshed[0] || null,
+        expenseRecorded: nextStatus === "paid",
+      },
+    };
+  }
+
+  // =========================================================================
+  // ג. שליפת מידע מסווג לפי אירוע (/api/events/:id/confidential)
+  // =========================================================================
   if (eventMatch) {
     const eventId = eventMatch[1];
     if (!UUID_RE.test(eventId)) {
@@ -542,14 +1126,13 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
         body: {
           ok: true,
           items: [],
-          subcontractors: [],
           permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
         },
       };
     }
 
     const qIds = quotes.map((q) => q.id);
-    const [confRows, auditRows, subRows] = await Promise.all([
+    const [confRows, auditRows, subAssignments] = await Promise.all([
       db.query(`SELECT * FROM public.quote_confidential WHERE quote_id = ANY($1::uuid[])`, [qIds]),
       db.query(
         `SELECT * FROM public.quote_confidential_audit
@@ -557,24 +1140,27 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
          ORDER BY created_at DESC LIMIT 40`,
         [qIds],
       ),
-      fetchQuoteSubcontractors(db, qIds),
+      fetchAssignmentsQuery(db, `WHERE qs.quote_id = ANY($1::uuid[])`, [qIds]),
     ]);
 
     const confByQuote = new Map(confRows.map((r) => [String(r.quote_id), r]));
     const items = quotes
       .map((q) => {
-        const rec = normalizeDbRecord(confByQuote.get(String(q.id)), q);
-        const qSubs = subRows.filter((s) => s.quote_id === String(q.id));
+        const qIdStr = String(q.id);
+        const rec = normalizeDbRecord(confByQuote.get(qIdStr), q);
+        const qSubs = subAssignments.filter((a) => a.quote_id === qIdStr);
         if ((!rec || (!rec.has_producer && !rec.internal_notes.trim())) && !qSubs.length) return null;
         return {
           ...(rec || {
-            quote_id: String(q.id),
-            quote_number: q.quote_number,
+            quote_id: qIdStr,
+            quote_number: q.quote_number ?? null,
+            quote_total_before_vat: Number(q.total_before_vat ?? 0) || 0,
+            quote_vat_rate: Number(q.vat_rate ?? 18) || 18,
             has_producer: false,
             internal_notes: "",
           }),
           subcontractors: qSubs,
-          audit: auditRows.filter((a) => String(a.quote_id) === String(q.id)).slice(0, 15),
+          audit: auditRows.filter((a) => String(a.quote_id) === qIdStr).slice(0, 15),
         };
       })
       .filter(Boolean);
@@ -585,13 +1171,14 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       body: {
         ok: true,
         items,
-        subcontractors: subRows,
         permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
       },
     };
   }
 
-  // 2. שליפה ושמירה של מידע מסווג לפי הצעת מחיר
+  // =========================================================================
+  // ד. שליפה ושמירה של מידע מסווג + קבלני משנה לפי הצעת מחיר
+  // =========================================================================
   const quoteId = quoteMatch[1];
   if (!UUID_RE.test(quoteId)) {
     return { status: 400, body: { ok: false, message: "מזהה הצעה לא תקין" } };
@@ -608,7 +1195,7 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
   }
 
   if (method === "GET") {
-    const [confRows, auditRows, subRows, directoryRows] = await Promise.all([
+    const [confRows, auditRows, quoteSubcontractors, directoryRows] = await Promise.all([
       db.query(`SELECT * FROM public.quote_confidential WHERE quote_id = $1::uuid LIMIT 1`, [quoteId]),
       db.query(
         `SELECT id, quote_id, actor_id, actor_name, actor_role, action_summary, created_at
@@ -617,12 +1204,11 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
          ORDER BY created_at DESC LIMIT 30`,
         [quoteId],
       ),
-      fetchQuoteSubcontractors(db, [quoteId]),
+      fetchAssignmentsQuery(db, `WHERE qs.quote_id = $1::uuid`, [quoteId]),
       db.query(
-        `SELECT id::text AS id, name, company_name, tax_id, contact_name, phone, specialty, is_active
+        `SELECT id, name, contact_name, phone, tax_id, specialty, is_active
          FROM public.subcontractors
-         WHERE is_active = true
-         ORDER BY name ASC`,
+         ORDER BY is_active DESC, name ASC`,
       ),
     ]);
 
@@ -632,8 +1218,16 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       body: {
         ok: true,
         record: normalizeDbRecord(confRows[0] || null, quoteRow),
-        subcontractors: subRows,
-        subcontractorsDirectory: directoryRows,
+        quoteSubcontractors,
+        subcontractorsDirectory: directoryRows.map((s) => ({
+          id: String(s.id),
+          name: s.name ?? "",
+          contact_name: s.contact_name ?? "",
+          phone: s.phone ?? "",
+          tax_id: s.tax_id ?? "",
+          specialty: s.specialty ?? "",
+          is_active: s.is_active !== false,
+        })),
         quoteMeta: {
           quote_number: quoteRow.quote_number,
           total_before_vat: Number(quoteRow.total_before_vat ?? 0) || 0,
@@ -670,7 +1264,6 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
 
     const lockedPaidTerms = prevRow?.payment_status === "paid" && !caller.canEditPayment;
     const paymentOnly = Boolean(body.paymentOnly);
-    const hasSubcontractorsField = Array.isArray(body.subcontractors);
 
     let hasProducer;
     let producerName;
@@ -681,7 +1274,7 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
     let agreementTerms;
     let internalNotes;
 
-    if (paymentOnly || lockedPaidTerms || body.subcontractorsOnly === true) {
+    if (paymentOnly || lockedPaidTerms) {
       hasProducer = Boolean(prevRow?.has_producer);
       producerName = prevRow?.producer_name ?? null;
       producerPhone = prevRow?.producer_phone ?? null;
@@ -741,174 +1334,26 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       paidAt = null;
     }
 
-    // סנכרון קבלני משנה המשויכים להצעה (אם נשלח מערך subcontractors מהלקוח)
-    let subAuditNote = "";
-    if (hasSubcontractorsField && caller.canEditAgreement) {
-      const existingSubs = await db.query(
-        `SELECT * FROM public.quote_subcontractors WHERE quote_id = $1::uuid`,
-        [quoteId],
-      );
-      const existingById = new Map(existingSubs.map((r) => [String(r.id), r]));
-      const incoming = body.subcontractors;
-      const defaultVatRate = Number(quoteRow.vat_rate ?? 18) || 18;
-
-      const normalizedIncoming = [];
-      for (const rawItem of incoming) {
-        const subId = String(rawItem?.subcontractor_id ?? "").trim();
-        if (!UUID_RE.test(subId)) {
-          return { status: 400, body: { ok: false, message: "נא לבחור קבלן משנה תקין מהמאגר" } };
-        }
-        const netVal = toCleanNum(rawItem?.amount_before_vat);
-        if (netVal === null || netVal <= 0) {
-          return { status: 400, body: { ok: false, message: "נא להזין סכום גדול מאפס עבור קבלן המשנה" } };
-        }
-        const vatRate =
-          rawItem?.vat_rate !== undefined && rawItem?.vat_rate !== null && rawItem?.vat_rate !== ""
-            ? Math.max(0, Math.min(100, Number(rawItem.vat_rate) || 0))
-            : defaultVatRate;
-        const totalVal =
-          rawItem?.amount_total !== undefined && Number(rawItem.amount_total) > 0
-            ? Math.round(Number(rawItem.amount_total) * 100) / 100
-            : Math.round(netVal * (1 + vatRate / 100) * 100) / 100;
-
-        const itemId = UUID_RE.test(String(rawItem?.id ?? "")) ? String(rawItem.id) : crypto.randomUUID();
-        normalizedIncoming.push({
-          id: itemId,
-          subcontractor_id: subId,
-          service_description: String(rawItem?.service_description ?? "").trim().slice(0, 500) || null,
-          amount_before_vat: netVal,
-          vat_rate: vatRate,
-          amount_total: totalVal,
-          notes: String(rawItem?.notes ?? "").trim().slice(0, 1000) || null,
-        });
-      }
-
-      const incomingIds = new Set(normalizedIncoming.map((x) => x.id));
-      for (const oldRow of existingSubs) {
-        if (oldRow.payment_status === "paid" && !incomingIds.has(String(oldRow.id))) {
-          return {
-            status: 409,
-            body: {
-              ok: false,
-              message: "לא ניתן להסיר קבלן משנה שכבר סומן כשולם — יש לבטל תחילה את התשלום בלשונית קבלני משנה בהנה״ח",
-            },
-          };
-        }
-      }
-
-      const toDeleteIds = existingSubs
-        .filter((r) => r.payment_status !== "paid" && !incomingIds.has(String(r.id)))
-        .map((r) => r.id);
-
-      if (toDeleteIds.length > 0) {
-        await db.query(
-          `DELETE FROM public.quote_subcontractors WHERE quote_id = $1::uuid AND id = ANY($2::uuid[])`,
-          [quoteId, toDeleteIds],
-        );
-      }
-
-      for (const item of normalizedIncoming) {
-        const prevSub = existingById.get(item.id);
-        if (prevSub && prevSub.payment_status === "paid") {
-          // שורת קבלן שכבר שולמה — שומרים על הסכומים ושורת ההוצאה המקושרת ומאפשרים עדכון תיאור/הערות בלבד
-          await db.query(
-            `UPDATE public.quote_subcontractors
-             SET service_description = $1,
-                 notes = $2,
-                 event_id = COALESCE($3::uuid, event_id),
-                 updated_by = $4,
-                 updated_by_name = $5,
-                 updated_at = now()
-             WHERE id = $6::uuid AND quote_id = $7::uuid`,
-            [
-              item.service_description,
-              item.notes,
-              quoteRow.event_id || null,
-              caller.userId,
-              caller.fullName,
-              item.id,
-              quoteId,
-            ],
-          );
-        } else if (prevSub) {
-          await db.query(
-            `UPDATE public.quote_subcontractors
-             SET subcontractor_id = $1::uuid,
-                 event_id = $2::uuid,
-                 service_description = $3,
-                 amount_before_vat = $4,
-                 vat_rate = $5,
-                 amount_total = $6,
-                 notes = $7,
-                 updated_by = $8,
-                 updated_by_name = $9,
-                 updated_at = now()
-             WHERE id = $10::uuid AND quote_id = $11::uuid`,
-            [
-              item.subcontractor_id,
-              quoteRow.event_id || null,
-              item.service_description,
-              item.amount_before_vat,
-              item.vat_rate,
-              item.amount_total,
-              item.notes,
-              caller.userId,
-              caller.fullName,
-              item.id,
-              quoteId,
-            ],
-          );
-        } else {
-          await db.query(
-            `INSERT INTO public.quote_subcontractors (
-               id, quote_id, event_id, subcontractor_id,
-               service_description, amount_before_vat, vat_rate, amount_total,
-               payment_status, notes,
-               created_by, created_by_name, updated_by, updated_by_name,
-               created_at, updated_at
-             )
-             VALUES (
-               $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-               $5, $6, $7, $8,
-               'unpaid', $9,
-               $10, $11, $10, $11,
-               now(), now()
-             )`,
-            [
-              item.id,
-              quoteId,
-              quoteRow.event_id || null,
-              item.subcontractor_id,
-              item.service_description,
-              item.amount_before_vat,
-              item.vat_rate,
-              item.amount_total,
-              item.notes,
-              caller.userId,
-              caller.fullName,
-            ],
-          );
-        }
-      }
-
-      if (existingSubs.length !== normalizedIncoming.length || normalizedIncoming.length > 0) {
-        const totalSubsNet = normalizedIncoming.reduce((s, x) => s + x.amount_before_vat, 0);
-        subAuditNote =
-          normalizedIncoming.length > 0
-            ? `עודכנו קבלני משנה בהצעה (${normalizedIncoming.length} קבלנים, סה״כ ${formatMoneyIl(totalSubsNet)} לפני מע״מ)`
-            : "הוסרו קבלני המשנה מההצעה";
-      }
+    // סנכרון קבלני משנה אם נשלח מערך subcontractors מהחלונית
+    let subSyncResult = { assignments: null, changed: false, auditNote: "" };
+    if (!paymentOnly && Array.isArray(body.subcontractors) && caller.canEditAgreement) {
+      subSyncResult = await syncQuoteSubcontractorsForQuote({
+        db,
+        quoteRow,
+        incomingList: body.subcontractors,
+        caller,
+      });
+    } else {
+      subSyncResult.assignments = await fetchAssignmentsQuery(db, `WHERE qs.quote_id = $1::uuid`, [quoteId]);
     }
 
-    const updatedSubRows = await fetchQuoteSubcontractors(db, [quoteId]);
-
-    if (!prevRow && !hasProducer && !internalNotes && !updatedSubRows.length && !subAuditNote) {
+    if (!prevRow && !hasProducer && !internalNotes && !subSyncResult.changed) {
       return {
         status: 200,
         body: {
           ok: true,
           record: null,
-          subcontractors: [],
+          quoteSubcontractors: subSyncResult.assignments,
           audit: [],
           permissions: { canEditAgreement: caller.canEditAgreement, canEditPayment: caller.canEditPayment },
         },
@@ -941,12 +1386,9 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
       payment_status: paymentStatus,
       producer_invoice_number: producerInvoiceNumber ?? "",
       paid_at: paidAt ?? "",
-      subcontractors_count: updatedSubRows.length,
     };
 
-    const summary = buildAuditSummary(prevNorm, nextCandidate, subAuditNote);
-
-    let savedConfRow = prevRow;
+    let upsertedRow = prevRow;
     if (prevRow || hasProducer || internalNotes) {
       const upsertedRows = await db.query(
         `INSERT INTO public.quote_confidential (
@@ -1000,10 +1442,13 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
           caller.fullName,
         ],
       );
-      savedConfRow = upsertedRows[0] || null;
+      upsertedRow = upsertedRows[0];
     }
 
-    if (summary) {
+    const baseSummary = buildAuditSummary(prevNorm, nextCandidate);
+    const fullSummary = [baseSummary, subSyncResult.auditNote].filter(Boolean).join(" · ");
+
+    if (fullSummary) {
       await db.query(
         `INSERT INTO public.quote_confidential_audit (
            id, quote_id, actor_id, actor_name, actor_role, action_summary, snapshot
@@ -1014,27 +1459,46 @@ export async function handleQuoteConfidentialApi({ method, path, headers, json, 
           caller.userId,
           caller.fullName,
           caller.roleLabel,
-          summary,
-          JSON.stringify(nextCandidate),
+          fullSummary,
+          JSON.stringify({
+            ...nextCandidate,
+            subcontractors_count: subSyncResult.assignments?.length ?? 0,
+          }),
         ],
       );
     }
 
-    const auditRows = await db.query(
-      `SELECT id, quote_id, actor_id, actor_name, actor_role, action_summary, created_at
-       FROM public.quote_confidential_audit
-       WHERE quote_id = $1::uuid
-       ORDER BY created_at DESC LIMIT 30`,
-      [quoteId],
-    );
+    const [auditRows, directoryRows] = await Promise.all([
+      db.query(
+        `SELECT id, quote_id, actor_id, actor_name, actor_role, action_summary, created_at
+         FROM public.quote_confidential_audit
+         WHERE quote_id = $1::uuid
+         ORDER BY created_at DESC LIMIT 30`,
+        [quoteId],
+      ),
+      db.query(
+        `SELECT id, name, contact_name, phone, tax_id, specialty, is_active
+         FROM public.subcontractors
+         ORDER BY is_active DESC, name ASC`,
+      ),
+    ]);
 
     return {
       status: 200,
       headers: { "cache-control": "no-store" },
       body: {
         ok: true,
-        record: normalizeDbRecord(savedConfRow, { ...quoteRow, total_before_vat: liveQuoteNet }),
-        subcontractors: updatedSubRows,
+        record: normalizeDbRecord(upsertedRow, { ...quoteRow, total_before_vat: liveQuoteNet }),
+        quoteSubcontractors: subSyncResult.assignments,
+        subcontractorsDirectory: directoryRows.map((s) => ({
+          id: String(s.id),
+          name: s.name ?? "",
+          contact_name: s.contact_name ?? "",
+          phone: s.phone ?? "",
+          tax_id: s.tax_id ?? "",
+          specialty: s.specialty ?? "",
+          is_active: s.is_active !== false,
+        })),
         audit: auditRows,
         permissions: {
           canEditAgreement: caller.canEditAgreement,
