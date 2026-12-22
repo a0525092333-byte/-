@@ -11,6 +11,7 @@ export type Profile = {
   is_active: boolean;
   full_calendar_access?: boolean;
   hourly_rate: number | null;
+  min_daily_pay?: number | null;
   km_rate?: number | null;
   created_at: string;
   approval_status: "pending" | "approved" | "rejected";
@@ -134,6 +135,7 @@ export type CrewMember = {
   role_title: string;
   crew_roles: string[];
   hourly_rate: number | null;
+  min_daily_pay?: number | null;
   is_active: boolean;
   user_id: string | null;
   email: string | null;
