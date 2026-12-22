@@ -1,5 +1,6 @@
 import { OFFICIAL_OFFICE_EMAIL } from "./office-mail.mjs";
 import { handleExpensesHubApi } from "./expenses-hub.mjs";
+import { handleVendorReconciliationApi } from "./vendor-reconciliation.mjs";
 
 const OWNER_EMAIL = "a0525092333@gmail.com";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -154,7 +155,7 @@ function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
+    .replace(">", "&gt;")
     .replace(/"/g, "&quot;");
 }
 
@@ -290,6 +291,19 @@ export async function handleAccountingHubApi({ method, path, url, headers, json,
       caller,
     });
     if (expRes) return expRes;
+  }
+
+  // ניתוב כרטסות התחשבנות ספקים / זכיינים (בארטר וקיזוזים)
+  if (path.startsWith("/api/accounting/reconciliations")) {
+    const recRes = await handleVendorReconciliationApi({
+      method,
+      path,
+      url: parsedUrl,
+      json,
+      db,
+      caller,
+    });
+    if (recRes) return recRes;
   }
 
   // צפייה מאובטחת בתמונת קבלה משעון הנוכחות עבור הנהלת חשבונות ומנהל
