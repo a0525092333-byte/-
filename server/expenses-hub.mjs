@@ -274,6 +274,11 @@ export async function ensureExpensesHubTables(db) {
   if (expensesTablesReady || !db?.query) return;
 
   await db.query(`
+    ALTER TABLE IF EXISTS public.profiles
+      ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
+    ALTER TABLE IF EXISTS public.crew_members
+      ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
+
     CREATE TABLE IF NOT EXISTS public.accounting_expenses (
       id uuid PRIMARY KEY,
       expense_date date NOT NULL,
@@ -399,6 +404,7 @@ export async function ensureExpensesHubTables(db) {
       reported_shifts int NOT NULL DEFAULT 0,
       reported_km numeric(10, 2) NOT NULL DEFAULT 0,
       hourly_rate numeric(10, 2),
+      min_daily_pay numeric(10, 2),
       base_gross numeric(12, 2) NOT NULL DEFAULT 0,
       employer_cost numeric(12, 2) NOT NULL DEFAULT 0,
       travel_and_additions numeric(12, 2) NOT NULL DEFAULT 0,
@@ -411,6 +417,8 @@ export async function ensureExpensesHubTables(db) {
       updated_at timestamptz NOT NULL DEFAULT now(),
       UNIQUE (month_key, worker_key)
     );
+    ALTER TABLE public.accounting_employee_payrolls
+      ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
     ALTER TABLE public.accounting_employee_payrolls ENABLE ROW LEVEL SECURITY;
 
     CREATE TABLE IF NOT EXISTS public.accounting_employee_reimbursements (
@@ -466,14 +474,12 @@ export async function ensureExpensesHubTables(db) {
 }
 
 async function syncSubcontractorsAndLegacyExpenses(db) {
-  // 1. סנכרון חיובי קבלני משנה שסומנו כ"שולם" בלשונית קבלני משנה
   const hasQuoteSubs = await db
     .query(`SELECT to_regclass('public.quote_subcontractors')::text AS reg`)
     .then((r) => Boolean(r[0]?.reg))
     .catch(() => false);
 
   if (hasQuoteSubs) {
-    // הסרת הוצאות קבלן שבוטלו מלשונית קבלני משנה
     await db.query(`
       DELETE FROM public.accounting_expenses ae
       WHERE ae.subcontractor_assignment_id IS NOT NULL
@@ -597,7 +603,6 @@ async function syncSubcontractorsAndLegacyExpenses(db) {
     }
   }
 
-  // 2. ייבוא חד-פעמי של הוצאות ידניות ישנות מטבלת finance_entries שלא קושרו עדיין
   const legacyRows = await db
     .query(`
       SELECT fe.id::text AS id,
@@ -663,7 +668,6 @@ async function syncAttendanceReimbursements(db) {
     .catch(() => false);
   if (!hasAdditions) return;
 
-  // בדיקה בטוחה אם קיימת טבלת קבלות של שעון נוכחות
   let receiptsByEntry = new Map();
   const receiptTable = await db
     .query(`
@@ -867,7 +871,7 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     await Promise.all([
       db
         .query(
-          `SELECT id::text AS id, email, full_name, phone, role, is_active, hourly_rate, km_rate
+          `SELECT id::text AS id, email, full_name, phone, role, is_active, hourly_rate, min_daily_pay, km_rate
            FROM public.profiles
            WHERE approval_status = 'approved' OR role = 'admin'
            ORDER BY full_name ASC`,
@@ -875,7 +879,7 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
         .catch(() => []),
       db
         .query(
-          `SELECT id::text AS id, full_name, phone, role_title, hourly_rate, is_active, user_id::text AS user_id, email
+          `SELECT id::text AS id, full_name, phone, role_title, hourly_rate, min_daily_pay, is_active, user_id::text AS user_id, email
            FROM public.crew_members
            ORDER BY full_name ASC`,
         )
@@ -921,7 +925,7 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
         .query(
           `SELECT id::text AS id, month_key, worker_key, user_id, crew_member_id::text AS crew_member_id,
                   worker_name, employment_type, reported_hours, reported_shifts, reported_km,
-                  hourly_rate, base_gross, employer_cost, travel_and_additions, total_cost,
+                  hourly_rate, min_daily_pay, base_gross, employer_cost, travel_and_additions, total_cost,
                   invoice_number, status, expense_id::text AS expense_id, notes, updated_by_name, updated_at
            FROM public.accounting_employee_payrolls
            WHERE month_key = $1`,
@@ -971,7 +975,6 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     additionsByEntry.set(a.entry_id, list);
   }
 
-  // איחוד פרופילים ואנשי צוות לכרטיסי עובד אחידים
   const workersByKey = new Map();
   const crewMatchedIds = new Set();
 
@@ -992,6 +995,7 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       phone: p.phone || linkedCrew?.phone || null,
       is_active: p.is_active !== false,
       hourly_rate: Number(p.hourly_rate ?? linkedCrew?.hourly_rate ?? 0) || 0,
+      min_daily_pay: Number(p.min_daily_pay ?? linkedCrew?.min_daily_pay ?? 0) || 0,
       km_rate: Number(p.km_rate) > 0 ? Number(p.km_rate) : defaultKmRate,
     });
   }
@@ -1008,6 +1012,7 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       phone: c.phone || null,
       is_active: c.is_active !== false,
       hourly_rate: Number(c.hourly_rate ?? 0) || 0,
+      min_daily_pay: Number(c.min_daily_pay ?? 0) || 0,
       km_rate: defaultKmRate,
     });
   }
@@ -1022,20 +1027,40 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       : [];
     const saved = savedByWorkerKey.get(w.worker_key) || null;
 
+    const effectiveHourlyRate =
+      saved && Number(saved.hourly_rate) > 0 ? Number(saved.hourly_rate) : w.hourly_rate;
+    const effectiveMinDailyPay =
+      saved && saved.min_daily_pay !== null && saved.min_daily_pay !== undefined
+        ? Number(saved.min_daily_pay) || 0
+        : w.min_daily_pay;
+
     let totalMinutes = 0;
     let approvedShifts = 0;
     let totalKm = 0;
     let travelPay = 0;
     let wageAdditions = 0;
 
+    // קיבוץ שעות לפי תאריך עבודה כדי לחשב מינימום יומי פעם אחת ליום
+    const minutesByDay = new Map();
+
     for (const en of wEntries) {
-      totalMinutes += calcEntryMinutesServer(
+      const mins = calcEntryMinutesServer(
         en.work_date,
         en.start_time,
         en.end_time,
         en.break_minutes,
         en.note,
       );
+      totalMinutes += mins;
+      const dayKey = String(en.work_date || "").slice(0, 10);
+      if (dayKey) {
+        const prev = minutesByDay.get(dayKey) || { mins: 0, isWork: false };
+        minutesByDay.set(dayKey, {
+          mins: prev.mins + mins,
+          isWork: prev.isWork || en.day_type === "work" || mins > 0,
+        });
+      }
+
       if (en.status === "approved") approvedShifts += 1;
       const km = Number(en.travel_km || 0);
       const tAmt = Number(en.travel_amount || 0);
@@ -1044,15 +1069,30 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
 
       const eAdds = additionsByEntry.get(en.id) || [];
       for (const ad of eAdds) {
-        // אש״ל/חניה/הוצאות שטח מנוהלים בקופת החזרים כדי לא לשלם פעמיים; בונוסים ושעות נוספות נכנסים לשכר
         if (!["meal", "travel", "other"].includes(ad.add_type)) {
           wageAdditions += Number(ad.amount || 0);
         }
       }
     }
 
+    let hourlyBaseSum = 0;
+    let minimumTopupTotal = 0;
+    let minimumDaysCount = 0;
+
+    for (const dayInfo of minutesByDay.values()) {
+      const dayHours = dayInfo.mins / 60;
+      const dayHourlyPay = effectiveHourlyRate > 0 ? dayHours * effectiveHourlyRate : 0;
+      hourlyBaseSum += dayHourlyPay;
+
+      if (effectiveMinDailyPay > 0 && dayInfo.isWork && dayHourlyPay < effectiveMinDailyPay) {
+        minimumTopupTotal += effectiveMinDailyPay - dayHourlyPay;
+        minimumDaysCount += 1;
+      }
+    }
+
     const reportedHours = Math.round((totalMinutes / 60) * 100) / 100;
-    const estimatedBase = w.hourly_rate > 0 ? toMoney(reportedHours * w.hourly_rate) : 0;
+    const estimatedMinimumTopup = toMoney(minimumTopupTotal);
+    const estimatedBase = toMoney(hourlyBaseSum + minimumTopupTotal);
     const estimatedAdditions = toMoney(travelPay + wageAdditions);
 
     if (!w.is_active && wEntries.length === 0 && wDispatches.length === 0 && !saved) {
@@ -1063,17 +1103,23 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
 
     workers.push({
       ...w,
+      hourly_rate: effectiveHourlyRate,
+      min_daily_pay: effectiveMinDailyPay,
       reported_hours: reportedHours,
       reported_shifts: wEntries.length,
       approved_shifts: approvedShifts,
       dispatch_days: uniqueDispatchDays,
       dispatch_events: Array.from(new Set(wDispatches.map((d) => d.event_label))).slice(0, 6),
       reported_km: Math.round(totalKm * 10) / 10,
+      estimated_hourly_pay: toMoney(hourlyBaseSum),
+      estimated_minimum_topup: estimatedMinimumTopup,
+      minimum_days_count: minimumDaysCount,
       estimated_base_pay: estimatedBase,
       estimated_travel_and_additions: estimatedAdditions,
       payroll: saved
         ? {
             ...saved,
+            min_daily_pay: Number(saved.min_daily_pay ?? effectiveMinDailyPay) || 0,
             reported_hours: Number(saved.reported_hours ?? reportedHours),
             reported_shifts: Number(saved.reported_shifts ?? wEntries.length),
             reported_km: Number(saved.reported_km ?? totalKm),
@@ -1087,8 +1133,8 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
   }
 
   workers.sort((a, b) => {
-    const aActive = (a.reported_shifts > 0 || a.dispatch_days > 0 || a.payroll ? 1 : 0);
-    const bActive = (b.reported_shifts > 0 || b.dispatch_days > 0 || b.payroll ? 1 : 0);
+    const aActive = a.reported_shifts > 0 || a.dispatch_days > 0 || a.payroll ? 1 : 0;
+    const bActive = b.reported_shifts > 0 || b.dispatch_days > 0 || b.payroll ? 1 : 0;
     if (bActive !== aActive) return bActive - aActive;
     return a.worker_name.localeCompare(b.worker_name, "he");
   });
@@ -1109,9 +1155,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
 
   await ensureExpensesHubTables(db);
 
-  // ---------------------------------------------------------------------------
-  // 1. שליפת יומן ההוצאות + חוקי אוטומציה + רכבים
-  // ---------------------------------------------------------------------------
   if (method === "GET" && path === "/api/accounting/expenses") {
     await syncSubcontractorsAndLegacyExpenses(db);
 
@@ -1142,9 +1185,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     };
   }
 
-  // ---------------------------------------------------------------------------
-  // 2. יצירת הוצאה חדשה (כולל צירוף קובץ חשבונית אופציונלי)
-  // ---------------------------------------------------------------------------
   if (method === "POST" && path === "/api/accounting/expenses") {
     let body = {};
     try { body = json() || {}; } catch { body = {}; }
@@ -1245,9 +1285,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     return { status: 200, body: { ok: true, id: newId } };
   }
 
-  // ---------------------------------------------------------------------------
-  // 3. עדכון או מחיקה של הוצאה קיימת
-  // ---------------------------------------------------------------------------
   const expenseIdMatch = path.match(/^\/api\/accounting\/expenses\/([0-9a-fA-F-]{36})$/);
   if (expenseIdMatch && method === "PATCH") {
     const expId = expenseIdMatch[1];
@@ -1406,9 +1443,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     return { status: 200, body: { ok: true } };
   }
 
-  // ---------------------------------------------------------------------------
-  // 4. קבצי חשבוניות וקבלות המצורפים להוצאה
-  // ---------------------------------------------------------------------------
   const filesMatch = path.match(/^\/api\/accounting\/expenses\/([0-9a-fA-F-]{36})\/files$/);
   if (filesMatch && method === "GET") {
     const expId = filesMatch[1];
@@ -1459,9 +1493,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     return { status: 200, body: { ok: true } };
   }
 
-  // ---------------------------------------------------------------------------
-  // 5. חוקי סיווג אוטומטיים לתדפיסי בנק ואשראי
-  // ---------------------------------------------------------------------------
   if (path === "/api/accounting/expenses/rules" && method === "POST") {
     let body = {};
     try { body = json() || {}; } catch { body = {}; }
@@ -1506,9 +1537,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     return { status: 200, body: { ok: true } };
   }
 
-  // ---------------------------------------------------------------------------
-  // 6. הוצאות עובדים: תלושי שכר, פרילנסרים וקופת החזרים משעון הנוכחות
-  // ---------------------------------------------------------------------------
   if (path === "/api/accounting/expenses/employees" && method === "GET") {
     const rawMonth = url.searchParams.get("month") || currentMonthKey();
     const monthKey = MONTH_KEY_RE.test(rawMonth) ? rawMonth : currentMonthKey();
@@ -1538,6 +1566,42 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     const employerCost = empType === "payslip" ? Math.max(0, toMoney(body.employer_cost)) : 0;
     const travelAndAdditions = Math.max(0, toMoney(body.travel_and_additions));
     const netBeforeVat = toMoney(baseGross + employerCost + travelAndAdditions);
+
+    const parsedHourlyRate =
+      body.hourly_rate !== undefined && body.hourly_rate !== null && body.hourly_rate !== ""
+        ? Math.max(0, toMoney(body.hourly_rate))
+        : null;
+    const parsedMinDailyPay =
+      body.min_daily_pay !== undefined && body.min_daily_pay !== null && body.min_daily_pay !== ""
+        ? Math.max(0, toMoney(body.min_daily_pay))
+        : null;
+
+    if (body.save_worker_rates === true) {
+      const crewId = toUuidOrNull(body.crew_member_id);
+      const profileId = body.user_id && UUID_RE.test(String(body.user_id)) ? String(body.user_id) : null;
+      if (crewId) {
+        await db
+          .query(
+            `UPDATE public.crew_members
+             SET hourly_rate = COALESCE($1, hourly_rate),
+                 min_daily_pay = $2
+             WHERE id = $3::uuid`,
+            [parsedHourlyRate, parsedMinDailyPay, crewId],
+          )
+          .catch(() => null);
+      }
+      if (profileId) {
+        await db
+          .query(
+            `UPDATE public.profiles
+             SET hourly_rate = COALESCE($1, hourly_rate),
+                 min_daily_pay = $2
+             WHERE id = $3::uuid`,
+            [parsedHourlyRate, parsedMinDailyPay, profileId],
+          )
+          .catch(() => null);
+      }
+    }
 
     const postToExpenses = body.post_to_expenses === true;
     if (postToExpenses && netBeforeVat <= 0) {
@@ -1654,14 +1718,14 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     await db.query(
       `INSERT INTO public.accounting_employee_payrolls (
          id, month_key, worker_key, user_id, crew_member_id, worker_name,
-         employment_type, reported_hours, reported_shifts, reported_km, hourly_rate,
+         employment_type, reported_hours, reported_shifts, reported_km, hourly_rate, min_daily_pay,
          base_gross, employer_cost, travel_and_additions, total_cost,
          invoice_number, status, expense_id, notes, updated_by_name, updated_at
        ) VALUES (
          $1::uuid, $2, $3, $4, $5::uuid, $6,
-         $7, $8, $9, $10, $11,
-         $12, $13, $14, $15,
-         $16, $17, $18::uuid, $19, $20, now()
+         $7, $8, $9, $10, $11, $12,
+         $13, $14, $15, $16,
+         $17, $18, $19::uuid, $20, $21, now()
        )
        ON CONFLICT (month_key, worker_key) DO UPDATE SET
          employment_type = EXCLUDED.employment_type,
@@ -1669,6 +1733,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
          reported_shifts = EXCLUDED.reported_shifts,
          reported_km = EXCLUDED.reported_km,
          hourly_rate = EXCLUDED.hourly_rate,
+         min_daily_pay = EXCLUDED.min_daily_pay,
          base_gross = EXCLUDED.base_gross,
          employer_cost = EXCLUDED.employer_cost,
          travel_and_additions = EXCLUDED.travel_and_additions,
@@ -1690,13 +1755,14 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         Number(body.reported_hours || 0),
         Number(body.reported_shifts || 0),
         Number(body.reported_km || 0),
-        Number(body.hourly_rate || 0) || null,
+        parsedHourlyRate,
+        parsedMinDailyPay,
         baseGross,
         employerCost,
         travelAndAdditions,
         vatCalc.amountGross,
         String(body.invoice_number ?? "").trim() || null,
-        postToExpenses ? "posted" : (existing ? "draft" : "draft"),
+        postToExpenses ? "posted" : existing ? "draft" : "draft",
         expenseId,
         String(body.notes ?? "").trim() || null,
         caller.fullName,
@@ -1712,7 +1778,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
 
     const reimbId = toUuidOrNull(body.id);
     if (!reimbId) {
-      // יצירת בקשת החזר ידנית חדשה לעובד
       const empName = String(body.employee_name ?? "").trim();
       const amount = toMoney(body.amount_gross);
       if (!empName || amount <= 0) {
@@ -1747,7 +1812,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       return { status: 200, body: { ok: true, id: newId } };
     }
 
-    // עדכון סטטוס החזר קיים (הוחזר לעובד -> רישום הוצאה אוטומטי / נכלל בתלוש / ביטול)
     const rows = await db.query(
       `SELECT * FROM public.accounting_employee_reimbursements WHERE id = $1::uuid LIMIT 1`,
       [reimbId],
@@ -1839,9 +1903,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     return { status: 200, body: { ok: true, expenseId } };
   }
 
-  // ---------------------------------------------------------------------------
-  // 7. בוט ייבוא והתאמת תדפיסי בנק ואשראי (Preview + Commit)
-  // ---------------------------------------------------------------------------
   if (path === "/api/accounting/expenses/preview-import" && method === "POST") {
     await syncSubcontractorsAndLegacyExpenses(db);
 
@@ -1898,7 +1959,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         };
       }
 
-      // בדיקת שידוך לתשלום קיים (כמו העברה לקבלן משנה או חשבונית שכבר הוזנה) למניעת כפילות
       const rowTime = Date.parse(`${chargeDate}T00:00:00Z`);
       const matchedExisting = existingExpenses.find((ex) => {
         if (ex.bank_reconciled || usedMatchIds.has(ex.id)) return false;
@@ -1937,7 +1997,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         };
       }
 
-      // בדיקת חוקי סיווג אוטומטיים
       const lowerDesc = desc.toLowerCase();
       const matchedRule = rules.find((r) => lowerDesc.includes(String(r.keyword || "").toLowerCase()));
 
