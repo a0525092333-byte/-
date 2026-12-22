@@ -23,6 +23,7 @@ import {
   Printer,
   Receipt,
   RotateCcw,
+  Scale,
   Search,
   ShieldAlert,
   Trash2,
@@ -69,11 +70,12 @@ import {
 } from "@/components/finance/expenses-ledger-panel";
 import { ExpensesEmployeesPanel } from "@/components/finance/expenses-employees-panel";
 import { ExpensesImportPanel } from "@/components/finance/expenses-import-panel";
+import { VendorReconciliationPanel } from "@/components/finance/vendor-reconciliation-panel";
 import type { EventRow, Quote } from "@/lib/types";
 
 export const Route = createFileRoute("/_app/finance")({ component: AccountingHubPage });
 
-type AccountingMainTab = "income" | "expenses" | "subcontractors";
+type AccountingMainTab = "income" | "expenses" | "subcontractors" | "reconciliation";
 type ExpensesSubView = "ledger" | "employees" | "import";
 type SubcontractorSubView = "assignments" | "directory";
 type SubcontractorVatMode = "plus_vat" | "included" | "exempt";
@@ -210,7 +212,7 @@ function AccountingHubPage() {
   // חסימה מוחלטת לצוות שטח ומחסן
   const isFieldOrWarehouse =
     !isSuperAdmin && !isAdmin && (profile?.role === "crew" || profile?.role === "warehouse");
-  // גישה מלאה להכנסות והוצאות: מנהל והנהלת חשבונות בלבד
+  // גישה מלאה להכנסות, הוצאות והתחשבנות ספקים: מנהל והנהלת חשבונות בלבד
   const canAccessFullAccounting =
     !isFieldOrWarehouse && (isSuperAdmin || isAdmin || profile?.role === "accounting");
   // גישה ללשונית קבלני משנה: מנהל, הנהלת חשבונות וצוות המשרד
@@ -221,7 +223,14 @@ function AccountingHubPage() {
   const [activeTab, setActiveTab] = useState<AccountingMainTab>(() => {
     try {
       const saved = sessionStorage.getItem("accounting.activeTab");
-      if (saved === "income" || saved === "expenses" || saved === "subcontractors") return saved;
+      if (
+        saved === "income" ||
+        saved === "expenses" ||
+        saved === "subcontractors" ||
+        saved === "reconciliation"
+      ) {
+        return saved;
+      }
     } catch {
       /* ignore */
     }
@@ -282,6 +291,19 @@ function AccountingHubPage() {
         rules: (data.rules ?? []) as AccountingExpenseRule[],
         vehicles: (data.vehicles ?? []) as AccountingVehicleOption[],
       };
+    },
+  });
+
+  const reconOverviewQ = useQuery({
+    queryKey: ["accounting_reconciliations", "overview"],
+    enabled: canAccessFullAccounting,
+    staleTime: 15_000,
+    queryFn: async () => {
+      const res = await authedApiFetch("/api/accounting/reconciliations");
+      if (!res.ok) return { accountsCount: 0 };
+      const data = await res.json().catch(() => null);
+      const list = Array.isArray(data?.accounts) ? data.accounts : [];
+      return { accountsCount: list.length };
     },
   });
 
@@ -441,6 +463,7 @@ function AccountingHubPage() {
   const allAccountingExpenses = accountingExpensesQ.data?.expenses ?? [];
   const expenseRules = accountingExpensesQ.data?.rules ?? [];
   const companyVehicles = accountingExpensesQ.data?.vehicles ?? [];
+  const reconAccountsCount = reconOverviewQ.data?.accountsCount ?? 0;
 
   const subcontractors = subcontractorsQ.data?.subcontractors ?? [];
   const subAssignmentsRaw = subAssignmentsQ.data ?? [];
@@ -772,6 +795,7 @@ function AccountingHubPage() {
       ["accounting_hub_meta"],
       ["accounting_expenses"],
       ["accounting_expenses_employees"],
+      ["accounting_reconciliations"],
       ["subcontractors"],
       ["subcontractor_assignments"],
       ["wa_client_docs"],
@@ -900,7 +924,7 @@ function AccountingHubPage() {
 
   return (
     <div ref={rootRef} className={`flex flex-col gap-2.5 ${effectiveTab === "income" ? "lg:-mb-9" : "pb-6"}`}>
-      {/* סרגל הלשוניות הראשי של הנהלת חשבונות: הכנסות | הוצאות | קבלני משנה */}
+      {/* סרגל הלשוניות הראשי של הנהלת חשבונות: הכנסות | הוצאות | קבלני משנה | התחשבנות ספקים */}
       <div
         ref={tabsBarRef}
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-2xs"
@@ -994,10 +1018,34 @@ function AccountingHubPage() {
               </span>
             )}
           </button>
+
+          {canAccessFullAccounting ? (
+            <button
+              type="button"
+              onClick={() => switchMainTab("reconciliation")}
+              className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-extrabold transition-all ${
+                effectiveTab === "reconciliation"
+                  ? "border-teal-700 bg-teal-700 text-white shadow-xs"
+                  : "border-border bg-muted/35 text-foreground hover:bg-muted"
+              }`}
+            >
+              <Scale className="size-3.5" />
+              <span>התחשבנות ספקים</span>
+              <span
+                className={`num rounded-full px-1.5 py-0.2 text-[10.5px] font-black ${
+                  effectiveTab === "reconciliation"
+                    ? "bg-white/20 text-white"
+                    : "bg-background text-muted-foreground"
+                }`}
+              >
+                {num(reconAccountsCount)}
+              </span>
+            </button>
+          ) : null}
         </div>
 
         <p className="hidden text-[11px] font-semibold text-muted-foreground xl:block">
-          הכנסות, הוצאות, שכר עובדים וקבלני משנה מסונכרנים יחד · תשלום לקבלן נפתח לאחר גבייה מלקוח ונרשם אוטומטית בהוצאות
+          הכנסות, הוצאות, קבלני משנה וכרטסות התחשבנות מסונכרנים יחד
         </p>
       </div>
 
@@ -2531,6 +2579,17 @@ function AccountingHubPage() {
             </div>
           )}
         </div>
+      ) : null}
+
+      {/* ===================================================================== */}
+      {/* לשונית 4: התחשבנות ספקים (כרטסת הדדית — הזמנות ציוד מול ביצוע אירועים) */}
+      {/* ===================================================================== */}
+      {effectiveTab === "reconciliation" && canAccessFullAccounting ? (
+        <VendorReconciliationPanel
+          clients={clientsQ.data ?? []}
+          availableYears={availableYears}
+          onRefreshAll={refreshAllAccounting}
+        />
       ) : null}
 
       {/* חלון יומן תנועות ותקבולים ידניים */}
