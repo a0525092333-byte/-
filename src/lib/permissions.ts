@@ -175,6 +175,14 @@ export function canAccessPath(
   if (pathname === "/office" || pathname.startsWith("/office/")) {
     return canFn("office", "view") || canFn("crew", "view") || canFn("calendar", "view") || canFn("attendance", "view");
   }
+  if (pathname === "/vehicles" || pathname.startsWith("/vehicles/")) {
+    return (
+      canFn("office", "view") ||
+      canFn("equipment", "view") ||
+      canFn("finance", "view") ||
+      canFn("calendar", "view")
+    );
+  }
   if (pathname === "/events" || pathname.startsWith("/events/")) {
     return (["clients", "calendar", "crew", "finance", "equipment", "office"] as Module[]).some((m) => canFn(m, "view"));
   }
