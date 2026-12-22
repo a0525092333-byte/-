@@ -1,706 +1,2113 @@
-import { OFFICIAL_OFFICE_EMAIL } from "./office-mail.mjs";
-import { handleExpensesHubApi } from "./expenses-hub.mjs";
+import crypto from "node:crypto";
 
-const OWNER_EMAIL = "a0525092333@gmail.com";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
 
-let neonSessionMeta = null;
-let accountingPermsSyncedAt = 0;
+let expensesTablesReady = false;
 
-function userIdFromBearer(headers) {
-  const auth = headers.authorization || headers.Authorization || "";
-  const parts = String(auth).replace(/^Bearer\s+/i, "").trim().split(".");
-  if (parts.length < 2) return null;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-    if (typeof payload.exp === "number" && payload.exp * 1000 <= Date.now()) return null;
-    return payload.sub || payload.user_id || payload.id || null;
-  } catch {
-    return null;
-  }
+const VALID_COST_GROUPS = ["event_direct", "payroll", "overhead", "capex"];
+const VALID_VAT_MODES = ["standard", "exempt", "custom"];
+const VALID_PAYMENT_METHODS = [
+  "bank_transfer",
+  "credit_card",
+  "bit_paybox",
+  "check",
+  "direct_debit",
+  "cash",
+  "other",
+];
+const VALID_PAYMENT_STATUSES = ["paid", "pending", "scheduled"];
+
+const DEFAULT_AUTO_RULES = [
+  {
+    keyword: "פז",
+    vendor_display: "פז חברת נפט",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "דלק וטעינה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "סונול",
+    vendor_display: "סונול",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "דלק וטעינה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "דלק מנטה",
+    vendor_display: "דלק",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "דלק וטעינה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "דור אלון",
+    vendor_display: "דור אלון",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "דלק וטעינה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "טסלה",
+    vendor_display: "Tesla Supercharger",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "דלק וטעינה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "כביש 6",
+    vendor_display: "כביש 6 — דרך ארץ",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "כבישי אגרה וחניה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "פנגו",
+    vendor_display: "פנגו חניה",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "כבישי אגרה וחניה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "סלופארק",
+    vendor_display: "סלופארק",
+    cost_group: "overhead",
+    category: "vehicles",
+    subcategory: "כבישי אגרה וחניה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "וולט",
+    vendor_display: "Wolt — אוכל לצוות",
+    cost_group: "overhead",
+    category: "food",
+    subcategory: "ארוחות צוות ואש״ל",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "wolt",
+    vendor_display: "Wolt — אוכל לצוות",
+    cost_group: "overhead",
+    category: "food",
+    subcategory: "ארוחות צוות ואש״ל",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "חברת החשמל",
+    vendor_display: "חברת החשמל",
+    cost_group: "overhead",
+    category: "warehouse_office",
+    subcategory: "חשמל, מים וארנונה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "הגיחון",
+    vendor_display: "חברת הגיחון — מים",
+    cost_group: "overhead",
+    category: "warehouse_office",
+    subcategory: "חשמל, מים וארנונה",
+    vat_mode: "standard",
+    requires_invoice: true,
+  },
+  {
+    keyword: "עיריית ירושלים",
+    vendor_display: "עיריית ירושלים — ארנונה",
+    cost_group: "overhead",
+    category: "warehouse_office",
+    subcategory: "חשמל, מים וארנונה",
+    vat_mode: "exempt",
+    requires_invoice: false,
+  },
+  {
+    keyword: "ביטוח לאומי",
+    vendor_display: "המוסד לביטוח לאומי",
+    cost_group: "payroll",
+    category: "employees",
+    subcategory: "ביטוח לאומי ופנסיה",
+    vat_mode: "exempt",
+    requires_invoice: false,
+  },
+  {
+    keyword: "עמלת פעולה",
+    vendor_display: "עמלות בנק",
+    cost_group: "capex",
+    category: "finance_tax",
+    subcategory: "עמלות בנק ואשראי",
+    vat_mode: "exempt",
+    requires_invoice: false,
+  },
+  {
+    keyword: "דמי ניהול חשבון",
+    vendor_display: "עמלות בנק",
+    cost_group: "capex",
+    category: "finance_tax",
+    subcategory: "עמלות בנק ואשראי",
+    vat_mode: "exempt",
+    requires_invoice: false,
+  },
+];
+
+function toUuidOrNull(val) {
+  const clean = String(val ?? "").trim();
+  return UUID_RE.test(clean) ? clean : null;
 }
 
-function parseSessionCookies(cookieHeader) {
-  if (!cookieHeader || typeof cookieHeader !== "string") return [];
-  const out = [];
-  const seen = new Set();
-  const push = (v) => {
-    const clean = String(v || "").trim();
-    if (clean.length >= 12 && !seen.has(clean)) {
-      seen.add(clean);
-      out.push(clean);
-    }
+function toDateOrNull(val) {
+  if (!val) return null;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, "0");
+    const d = String(val.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  const s = String(val).trim().slice(0, 10);
+  return ISO_DATE_RE.test(s) ? s : null;
+}
+
+function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function currentMonthKey() {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function toMoney(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function computeVatBreakdown({
+  amountGross,
+  amountNet,
+  inputMode = "gross",
+  vatMode = "standard",
+  vatRate = 18,
+  customVatAmount = 0,
+}) {
+  const mode = VALID_VAT_MODES.includes(vatMode) ? vatMode : "standard";
+  const rate = mode === "exempt" ? 0 : Math.max(0, Number(vatRate) || 18);
+
+  if (mode === "exempt" || rate === 0) {
+    const gross = Math.max(0, toMoney(inputMode === "net" ? amountNet : amountGross));
+    return { vatMode: "exempt", vatRate: 0, amountNet: gross, vatAmount: 0, amountGross: gross };
+  }
+
+  if (mode === "custom") {
+    const gross = Math.max(0, toMoney(amountGross));
+    const vat = Math.min(gross, Math.max(0, toMoney(customVatAmount)));
+    const net = toMoney(gross - vat);
+    return { vatMode: "custom", vatRate: rate, amountNet: net, vatAmount: vat, amountGross: gross };
+  }
+
+  if (inputMode === "net") {
+    const net = Math.max(0, toMoney(amountNet));
+    const gross = toMoney(net * (1 + rate / 100));
+    const vat = toMoney(gross - net);
+    return { vatMode: "standard", vatRate: rate, amountNet: net, vatAmount: vat, amountGross: gross };
+  }
+
+  const gross = Math.max(0, toMoney(amountGross));
+  const net = toMoney(gross / (1 + rate / 100));
+  const vat = toMoney(gross - net);
+  return { vatMode: "standard", vatRate: rate, amountNet: net, vatAmount: vat, amountGross: gross };
+}
+
+function buildImportHash({ date, description, amount, reference }) {
+  const raw = [
+    String(date || "").trim(),
+    String(description || "").trim().toLowerCase().replace(/\s+/g, " "),
+    toMoney(amount).toFixed(2),
+    String(reference || "").trim().toLowerCase(),
+  ].join("|");
+  return crypto.createHash("sha1").update(raw).digest("hex");
+}
+
+function calcEntryMinutesServer(workDateStr, startTime, endTime, breakMinutes, note) {
+  if (!startTime || !endTime) return 0;
+  const parseHm = (t) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(t || "").trim());
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
   };
-  for (const part of cookieHeader.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    const name = part.slice(0, eq).trim();
-    const rawVal = part.slice(eq + 1).trim();
-    if (!rawVal || !/session/i.test(name)) continue;
-    let decoded = rawVal;
-    try {
-      decoded = decodeURIComponent(rawVal);
-    } catch {
-      decoded = rawVal;
+  const sMin = parseHm(startTime);
+  const eMin = parseHm(endTime);
+  if (sMin === null || eMin === null) return 0;
+
+  let dayDiff = 0;
+  const endTag = /\[(?:end|end_date|עד)[:=]\s*(\d{4}-\d{2}-\d{2})\]/i.exec(String(note || ""));
+  if (endTag && workDateStr && ISO_DATE_RE.test(workDateStr)) {
+    const d1 = Date.parse(`${workDateStr}T00:00:00Z`);
+    const d2 = Date.parse(`${endTag[1]}T00:00:00Z`);
+    if (Number.isFinite(d1) && Number.isFinite(d2) && d2 >= d1) {
+      dayDiff = Math.round((d2 - d1) / 86_400_000);
     }
-    decoded = decoded.replace(/^"|"$/g, "");
-    push(decoded);
-    const dot = decoded.indexOf(".");
-    if (dot > 0) push(decoded.slice(0, dot));
   }
-  return out;
+
+  let total = eMin + dayDiff * 1440 - sMin;
+  if (total < 0) total += 1440;
+  const brk = Math.max(0, Math.round(Number(breakMinutes) || 0));
+  return Math.max(0, total - brk);
 }
 
-async function userIdFromSessionCookie(headers, db) {
-  const tokens = parseSessionCookies(headers.cookie || headers.Cookie || "");
-  if (!tokens.length || !db?.query) return null;
-  try {
-    if (!neonSessionMeta) {
-      const cols = await db.query(
-        `SELECT column_name FROM information_schema.columns
-         WHERE table_schema = 'neon_auth' AND table_name = 'session'`,
-      );
-      const set = new Set(cols.map((r) => String(r.column_name)));
-      const userIdCol = set.has("userId") ? '"userId"' : set.has("user_id") ? '"user_id"' : null;
-      const expCol = set.has("expiresAt") ? '"expiresAt"' : set.has("expires_at") ? '"expires_at"' : null;
-      if (!userIdCol || !expCol || !set.has("token")) return null;
-      neonSessionMeta = { userIdCol, expCol };
-    }
-    const rows = await db.query(
-      `SELECT ${neonSessionMeta.userIdCol}::text AS uid
-       FROM neon_auth.session
-       WHERE "token"::text = ANY($1::text[])
-         AND ${neonSessionMeta.expCol} > now()
-       LIMIT 1`,
-      [tokens],
+export async function ensureExpensesHubTables(db) {
+  if (expensesTablesReady || !db?.query) return;
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS public.accounting_expenses (
+      id uuid PRIMARY KEY,
+      expense_date date NOT NULL,
+      charge_date date,
+      vendor_name text NOT NULL,
+      vendor_tax_id text,
+      description text,
+      cost_group text NOT NULL DEFAULT 'overhead',
+      category text NOT NULL DEFAULT 'general',
+      subcategory text,
+      vat_mode text NOT NULL DEFAULT 'standard',
+      vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
+      amount_net numeric(12, 2) NOT NULL DEFAULT 0,
+      vat_amount numeric(12, 2) NOT NULL DEFAULT 0,
+      amount_gross numeric(12, 2) NOT NULL DEFAULT 0,
+      payment_method text NOT NULL DEFAULT 'bank_transfer',
+      payment_ref text,
+      invoice_number text,
+      payment_status text NOT NULL DEFAULT 'paid',
+      has_invoice_file boolean NOT NULL DEFAULT false,
+      requires_invoice boolean NOT NULL DEFAULT true,
+      bank_reconciled boolean NOT NULL DEFAULT false,
+      bank_statement_ref text,
+      sent_to_cpa boolean NOT NULL DEFAULT false,
+      event_id uuid,
+      vehicle_id uuid,
+      crew_member_id uuid,
+      user_id text,
+      subcontractor_assignment_id uuid,
+      legacy_finance_entry_id uuid,
+      payroll_month text,
+      source_type text NOT NULL DEFAULT 'manual',
+      import_hash text,
+      notes text,
+      created_by text,
+      created_by_name text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
     );
-    return rows[0]?.uid ? String(rows[0].uid) : null;
-  } catch {
-    return null;
+    ALTER TABLE public.accounting_expenses
+      ADD COLUMN IF NOT EXISTS charge_date date,
+      ADD COLUMN IF NOT EXISTS vendor_tax_id text,
+      ADD COLUMN IF NOT EXISTS description text,
+      ADD COLUMN IF NOT EXISTS cost_group text NOT NULL DEFAULT 'overhead',
+      ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'general',
+      ADD COLUMN IF NOT EXISTS subcategory text,
+      ADD COLUMN IF NOT EXISTS vat_mode text NOT NULL DEFAULT 'standard',
+      ADD COLUMN IF NOT EXISTS vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
+      ADD COLUMN IF NOT EXISTS amount_net numeric(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS vat_amount numeric(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS amount_gross numeric(12, 2) NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS payment_method text NOT NULL DEFAULT 'bank_transfer',
+      ADD COLUMN IF NOT EXISTS payment_ref text,
+      ADD COLUMN IF NOT EXISTS invoice_number text,
+      ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'paid',
+      ADD COLUMN IF NOT EXISTS has_invoice_file boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS requires_invoice boolean NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS bank_reconciled boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS bank_statement_ref text,
+      ADD COLUMN IF NOT EXISTS sent_to_cpa boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS event_id uuid,
+      ADD COLUMN IF NOT EXISTS vehicle_id uuid,
+      ADD COLUMN IF NOT EXISTS crew_member_id uuid,
+      ADD COLUMN IF NOT EXISTS user_id text,
+      ADD COLUMN IF NOT EXISTS subcontractor_assignment_id uuid,
+      ADD COLUMN IF NOT EXISTS legacy_finance_entry_id uuid,
+      ADD COLUMN IF NOT EXISTS payroll_month text,
+      ADD COLUMN IF NOT EXISTS source_type text NOT NULL DEFAULT 'manual',
+      ADD COLUMN IF NOT EXISTS import_hash text,
+      ADD COLUMN IF NOT EXISTS notes text,
+      ADD COLUMN IF NOT EXISTS created_by text,
+      ADD COLUMN IF NOT EXISTS created_by_name text,
+      ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+      ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
+    CREATE INDEX IF NOT EXISTS idx_acc_expenses_date
+      ON public.accounting_expenses (expense_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_acc_expenses_sub_assign
+      ON public.accounting_expenses (subcontractor_assignment_id);
+    CREATE INDEX IF NOT EXISTS idx_acc_expenses_import_hash
+      ON public.accounting_expenses (import_hash);
+    ALTER TABLE public.accounting_expenses ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.accounting_expense_files (
+      id uuid PRIMARY KEY,
+      expense_id uuid NOT NULL REFERENCES public.accounting_expenses(id) ON DELETE CASCADE,
+      file_name text NOT NULL,
+      mime text NOT NULL,
+      size_bytes int NOT NULL DEFAULT 0,
+      data_url text NOT NULL,
+      uploaded_by text,
+      uploaded_by_name text,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_acc_expense_files_exp
+      ON public.accounting_expense_files (expense_id);
+    ALTER TABLE public.accounting_expense_files ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.accounting_expense_rules (
+      id uuid PRIMARY KEY,
+      keyword text NOT NULL,
+      vendor_display text,
+      cost_group text NOT NULL DEFAULT 'overhead',
+      category text NOT NULL DEFAULT 'general',
+      subcategory text,
+      vat_mode text NOT NULL DEFAULT 'standard',
+      requires_invoice boolean NOT NULL DEFAULT true,
+      default_vehicle_id uuid,
+      is_active boolean NOT NULL DEFAULT true,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    ALTER TABLE public.accounting_expense_rules ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.accounting_employee_payrolls (
+      id uuid PRIMARY KEY,
+      month_key text NOT NULL,
+      worker_key text NOT NULL,
+      user_id text,
+      crew_member_id uuid,
+      worker_name text NOT NULL,
+      employment_type text NOT NULL DEFAULT 'payslip',
+      reported_hours numeric(10, 2) NOT NULL DEFAULT 0,
+      reported_shifts int NOT NULL DEFAULT 0,
+      reported_km numeric(10, 2) NOT NULL DEFAULT 0,
+      hourly_rate numeric(10, 2),
+      base_gross numeric(12, 2) NOT NULL DEFAULT 0,
+      employer_cost numeric(12, 2) NOT NULL DEFAULT 0,
+      travel_and_additions numeric(12, 2) NOT NULL DEFAULT 0,
+      total_cost numeric(12, 2) NOT NULL DEFAULT 0,
+      invoice_number text,
+      status text NOT NULL DEFAULT 'draft',
+      expense_id uuid,
+      notes text,
+      updated_by_name text,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      UNIQUE (month_key, worker_key)
+    );
+    ALTER TABLE public.accounting_employee_payrolls ENABLE ROW LEVEL SECURITY;
+
+    CREATE TABLE IF NOT EXISTS public.accounting_employee_reimbursements (
+      id uuid PRIMARY KEY,
+      source_addition_id uuid UNIQUE,
+      time_entry_id uuid,
+      user_id text,
+      crew_member_id uuid,
+      employee_name text NOT NULL,
+      expense_date date NOT NULL,
+      category_label text NOT NULL DEFAULT 'אש״ל / הוצאה בשטח',
+      description text,
+      amount_gross numeric(12, 2) NOT NULL DEFAULT 0,
+      has_tax_invoice boolean NOT NULL DEFAULT false,
+      invoice_number text,
+      event_id uuid,
+      attendance_receipt_id text,
+      status text NOT NULL DEFAULT 'pending',
+      reimbursed_at date,
+      expense_id uuid,
+      notes text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    ALTER TABLE public.accounting_employee_reimbursements
+      ADD COLUMN IF NOT EXISTS invoice_number text,
+      ADD COLUMN IF NOT EXISTS attendance_receipt_id text;
+    ALTER TABLE public.accounting_employee_reimbursements ENABLE ROW LEVEL SECURITY;
+  `);
+
+  const ruleCountRows = await db.query(`SELECT count(*)::int AS cnt FROM public.accounting_expense_rules`);
+  if (Number(ruleCountRows[0]?.cnt || 0) === 0) {
+    for (const rule of DEFAULT_AUTO_RULES) {
+      await db.query(
+        `INSERT INTO public.accounting_expense_rules (
+           id, keyword, vendor_display, cost_group, category, subcategory, vat_mode, requires_invoice, is_active
+         ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, true)`,
+        [
+          crypto.randomUUID(),
+          rule.keyword,
+          rule.vendor_display,
+          rule.cost_group,
+          rule.category,
+          rule.subcategory,
+          rule.vat_mode,
+          rule.requires_invoice,
+        ],
+      );
+    }
   }
+
+  expensesTablesReady = true;
 }
 
-export async function syncAccountingRolePermissions(db) {
-  if (!db?.query) return;
-  const now = Date.now();
-  if (now - accountingPermsSyncedAt < 60_000) return;
-  accountingPermsSyncedAt = now;
-  try {
+async function syncSubcontractorsAndLegacyExpenses(db) {
+  // 1. סנכרון חיובי קבלני משנה שסומנו כ"שולם" בלשונית קבלני משנה
+  const hasQuoteSubs = await db
+    .query(`SELECT to_regclass('public.quote_subcontractors')::text AS reg`)
+    .then((r) => Boolean(r[0]?.reg))
+    .catch(() => false);
+
+  if (hasQuoteSubs) {
+    // הסרת הוצאות קבלן שבוטלו מלשונית קבלני משנה
     await db.query(`
-      INSERT INTO public.user_permissions (user_id, module, can_view, can_edit)
-      SELECT p.id, mods.m, true, true
-      FROM public.profiles p
-      CROSS JOIN (VALUES ('finance'), ('quotes'), ('clients')) AS mods(m)
-      WHERE p.role = 'accounting'
-        AND p.is_active IS DISTINCT FROM false
-        AND p.approval_status = 'approved'
-      ON CONFLICT (user_id, module) DO UPDATE
-        SET can_view = true,
-            can_edit = true
-        WHERE public.user_permissions.can_view IS DISTINCT FROM true
-           OR public.user_permissions.can_edit IS DISTINCT FROM true
+      DELETE FROM public.accounting_expenses ae
+      WHERE ae.subcontractor_assignment_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM public.quote_subcontractors qs
+          WHERE qs.id = ae.subcontractor_assignment_id
+            AND qs.payment_status = 'paid'
+        )
     `);
-  } catch (err) {
-    console.error("[accounting-hub] permission sync warning:", err?.message || err);
+
+    const paidSubs = await db.query(`
+      SELECT qs.id::text AS id,
+             qs.quote_id::text AS quote_id,
+             COALESCE(q.event_id, qs.event_id)::text AS resolved_event_id,
+             qs.service_description,
+             qs.vat_mode AS sub_vat_mode,
+             qs.amount_net,
+             qs.amount_gross,
+             qs.subcontractor_invoice_number,
+             COALESCE(qs.paid_at, e.event_date, qs.updated_at::date, CURRENT_DATE)::text AS paid_date,
+             qs.finance_entry_id::text AS finance_entry_id,
+             qs.notes,
+             s.name AS subcontractor_name,
+             s.tax_id AS subcontractor_tax_id,
+             s.specialty AS subcontractor_specialty,
+             q.quote_number,
+             q.vat_rate
+      FROM public.quote_subcontractors qs
+      JOIN public.subcontractors s ON s.id = qs.subcontractor_id
+      LEFT JOIN public.quotes q ON q.id = qs.quote_id
+      LEFT JOIN public.events e ON e.id = COALESCE(q.event_id, qs.event_id)
+      WHERE qs.payment_status = 'paid'
+    `);
+
+    for (const sub of paidSubs) {
+      const existing = await db.query(
+        `SELECT id::text AS id FROM public.accounting_expenses WHERE subcontractor_assignment_id = $1::uuid LIMIT 1`,
+        [sub.id],
+      );
+      const gross = toMoney(sub.amount_gross > 0 ? sub.amount_gross : sub.amount_net);
+      const net = toMoney(sub.amount_net > 0 ? sub.amount_net : gross);
+      const vatAmt = Math.max(0, toMoney(gross - net));
+      const vatMode = sub.sub_vat_mode === "exempt" ? "exempt" : "standard";
+      const vatRate = vatMode === "exempt" ? 0 : Number(sub.vat_rate ?? 18) || 18;
+      const desc = [
+        sub.service_description || sub.subcontractor_specialty || "שירותי קבלן משנה",
+        sub.quote_number ? `הצעה #${sub.quote_number}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const expDate = toDateOrNull(sub.paid_date) || todayIso();
+      const evId = toUuidOrNull(sub.resolved_event_id);
+      const finId = toUuidOrNull(sub.finance_entry_id);
+
+      if (existing[0]?.id) {
+        await db.query(
+          `UPDATE public.accounting_expenses
+           SET expense_date = $1::date,
+               vendor_name = $2,
+               vendor_tax_id = COALESCE(NULLIF($3, ''), vendor_tax_id),
+               description = $4,
+               vat_mode = $5,
+               vat_rate = $6,
+               amount_net = $7,
+               vat_amount = $8,
+               amount_gross = $9,
+               invoice_number = COALESCE(NULLIF($10, ''), invoice_number),
+               event_id = COALESCE($11::uuid, event_id),
+               legacy_finance_entry_id = COALESCE($12::uuid, legacy_finance_entry_id)
+           WHERE id = $13::uuid`,
+          [
+            expDate,
+            sub.subcontractor_name || "קבלן משנה",
+            sub.subcontractor_tax_id || null,
+            desc,
+            vatMode,
+            vatRate,
+            net,
+            vatAmt,
+            gross,
+            sub.subcontractor_invoice_number || null,
+            evId,
+            finId,
+            existing[0].id,
+          ],
+        );
+      } else {
+        await db.query(
+          `INSERT INTO public.accounting_expenses (
+             id, expense_date, charge_date, vendor_name, vendor_tax_id, description,
+             cost_group, category, subcategory, vat_mode, vat_rate,
+             amount_net, vat_amount, amount_gross, payment_method, invoice_number,
+             payment_status, requires_invoice, event_id, subcontractor_assignment_id,
+             legacy_finance_entry_id, source_type, notes
+           ) VALUES (
+             $1::uuid, $2::date, $2::date, $3, $4, $5,
+             'event_direct', 'subcontractors', 'קבלן משנה באירוע', $6, $7,
+             $8, $9, $10, 'bank_transfer', $11,
+             'paid', true, $12::uuid, $13::uuid,
+             $14::uuid, 'subcontractor', $15
+           )`,
+          [
+            crypto.randomUUID(),
+            expDate,
+            sub.subcontractor_name || "קבלן משנה",
+            sub.subcontractor_tax_id || null,
+            desc,
+            vatMode,
+            vatRate,
+            net,
+            vatAmt,
+            gross,
+            sub.subcontractor_invoice_number || null,
+            evId,
+            sub.id,
+            finId,
+            sub.notes || null,
+          ],
+        );
+      }
+    }
+  }
+
+  // 2. ייבוא חד-פעמי של הוצאות ידניות ישנות מטבלת finance_entries שלא קושרו עדיין
+  const legacyRows = await db
+    .query(`
+      SELECT fe.id::text AS id,
+             fe.event_id::text AS event_id,
+             fe.amount,
+             fe.status,
+             fe.doc_number,
+             COALESCE(fe.paid_at, fe.issued_at, fe.created_at::date, CURRENT_DATE)::text AS eff_date,
+             fe.notes
+      FROM public.finance_entries fe
+      WHERE fe.kind = 'הוצאה'
+        AND NOT EXISTS (
+          SELECT 1 FROM public.accounting_expenses ae
+          WHERE ae.legacy_finance_entry_id = fe.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.quote_subcontractors qs
+          WHERE qs.finance_entry_id = fe.id
+        )
+    `)
+    .catch(() => []);
+
+  for (const leg of legacyRows) {
+    const gross = toMoney(leg.amount);
+    if (gross <= 0) continue;
+    const calc = computeVatBreakdown({ amountGross: gross, vatMode: "standard", vatRate: 18 });
+    const expDate = toDateOrNull(leg.eff_date) || todayIso();
+    const evId = toUuidOrNull(leg.event_id);
+    await db.query(
+      `INSERT INTO public.accounting_expenses (
+         id, expense_date, charge_date, vendor_name, description,
+         cost_group, category, subcategory, vat_mode, vat_rate,
+         amount_net, vat_amount, amount_gross, payment_method, invoice_number,
+         payment_status, requires_invoice, event_id, legacy_finance_entry_id, source_type
+       ) VALUES (
+         $1::uuid, $2::date, $2::date, $3, $4,
+         $5, 'general', 'הוצאה כללית', 'standard', 18,
+         $6, $7, $8, 'bank_transfer', $9,
+         $10, true, $11::uuid, $12::uuid, 'manual'
+       )`,
+      [
+        crypto.randomUUID(),
+        expDate,
+        leg.notes ? String(leg.notes).split("·")[0].trim().slice(0, 120) || "הוצאה ידנית" : "הוצאה ידנית",
+        leg.notes || null,
+        evId ? "event_direct" : "overhead",
+        calc.amountNet,
+        calc.vatAmount,
+        calc.amountGross,
+        leg.doc_number || null,
+        leg.status === "ממתין" ? "pending" : "paid",
+        evId,
+        leg.id,
+      ],
+    );
   }
 }
 
-async function resolveAccountingCaller(headers, db) {
-  const userId = userIdFromBearer(headers) || (await userIdFromSessionCookie(headers, db));
-  if (!userId) return null;
+async function syncAttendanceReimbursements(db) {
+  const hasAdditions = await db
+    .query(`SELECT to_regclass('public.time_entry_additions')::text AS reg`)
+    .then((r) => Boolean(r[0]?.reg))
+    .catch(() => false);
+  if (!hasAdditions) return;
+
+  // בדיקה בטוחה אם קיימת טבלת קבלות של שעון נוכחות
+  let receiptsByEntry = new Map();
+  const receiptTable = await db
+    .query(`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('time_entry_receipts', 'attendance_receipts')
+      LIMIT 1
+    `)
+    .then((r) => r[0]?.table_name || null)
+    .catch(() => null);
+
+  if (receiptTable) {
+    const rRows = await db
+      .query(`SELECT id::text AS id, entry_id::text AS entry_id FROM public.${receiptTable} ORDER BY created_at DESC`)
+      .catch(() => []);
+    for (const r of rRows) {
+      if (r.entry_id && !receiptsByEntry.has(r.entry_id)) {
+        receiptsByEntry.set(r.entry_id, r.id);
+      }
+    }
+  }
+
+  const additions = await db
+    .query(`
+      SELECT tea.id::text AS addition_id,
+             tea.entry_id::text AS entry_id,
+             tea.add_type,
+             tea.amount,
+             tea.note,
+             te.user_id::text AS user_id,
+             te.work_date::text AS work_date,
+             te.event_id::text AS event_id,
+             p.full_name AS profile_name,
+             cm.id::text AS crew_member_id,
+             cm.full_name AS crew_name
+      FROM public.time_entry_additions tea
+      JOIN public.time_entries te ON te.id = tea.entry_id
+      LEFT JOIN public.profiles p ON p.id::text = te.user_id::text
+      LEFT JOIN public.crew_members cm ON cm.user_id::text = te.user_id::text
+      WHERE tea.add_type IN ('meal', 'travel', 'other')
+        AND tea.amount > 0
+    `)
+    .catch(() => []);
+
+  const labelByType = {
+    meal: "אש״ל / ארוחה במשמרת",
+    travel: "חניה / נסיעה באירוע",
+    other: "הוצאה בשטח (ציוד/מתכלים)",
+  };
+
+  for (const row of additions) {
+    const empName = String(row.profile_name || row.crew_name || "איש צוות").trim();
+    const expDate = toDateOrNull(row.work_date) || todayIso();
+    const receiptId = receiptsByEntry.get(row.entry_id) || null;
+
+    await db.query(
+      `INSERT INTO public.accounting_employee_reimbursements (
+         id, source_addition_id, time_entry_id, user_id, crew_member_id,
+         employee_name, expense_date, category_label, description,
+         amount_gross, has_tax_invoice, event_id, attendance_receipt_id, status
+       ) VALUES (
+         $1::uuid, $2::uuid, $3::uuid, $4, $5::uuid,
+         $6, $7::date, $8, $9,
+         $10, false, $11::uuid, $12, 'pending'
+       )
+       ON CONFLICT (source_addition_id) DO UPDATE
+         SET attendance_receipt_id = COALESCE(public.accounting_employee_reimbursements.attendance_receipt_id, EXCLUDED.attendance_receipt_id)`,
+      [
+        crypto.randomUUID(),
+        row.addition_id,
+        toUuidOrNull(row.entry_id),
+        row.user_id || null,
+        toUuidOrNull(row.crew_member_id),
+        empName,
+        expDate,
+        labelByType[row.add_type] || "הוצאה בשטח",
+        row.note || null,
+        toMoney(row.amount),
+        toUuidOrNull(row.event_id),
+        receiptId,
+      ],
+    );
+  }
+}
+
+async function fetchExpensesList(db, { year, month } = {}) {
+  const clauses = [];
+  const params = [];
+
+  if (year && year !== "all" && /^\d{4}$/.test(year)) {
+    params.push(Number(year));
+    clauses.push(`EXTRACT(YEAR FROM COALESCE(ae.charge_date, ae.expense_date)) = $${params.length}`);
+  }
+  if (month && month !== "all" && /^\d{2}$/.test(month)) {
+    params.push(Number(month));
+    clauses.push(`EXTRACT(MONTH FROM COALESCE(ae.charge_date, ae.expense_date)) = $${params.length}`);
+  }
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
 
   const rows = await db.query(
-    `SELECT id::text AS id, email, full_name, role, is_active, approval_status
-     FROM public.profiles WHERE id::text = $1 LIMIT 1`,
-    [String(userId)],
+    `SELECT ae.id::text AS id,
+            ae.expense_date::text AS expense_date,
+            COALESCE(ae.charge_date, ae.expense_date)::text AS charge_date,
+            ae.vendor_name,
+            ae.vendor_tax_id,
+            ae.description,
+            ae.cost_group,
+            ae.category,
+            ae.subcategory,
+            ae.vat_mode,
+            ae.vat_rate,
+            ae.amount_net,
+            ae.vat_amount,
+            ae.amount_gross,
+            ae.payment_method,
+            ae.payment_ref,
+            ae.invoice_number,
+            ae.payment_status,
+            ae.has_invoice_file,
+            ae.requires_invoice,
+            ae.bank_reconciled,
+            ae.bank_statement_ref,
+            ae.sent_to_cpa,
+            ae.event_id::text AS event_id,
+            ae.vehicle_id::text AS vehicle_id,
+            ae.crew_member_id::text AS crew_member_id,
+            ae.user_id,
+            ae.subcontractor_assignment_id::text AS subcontractor_assignment_id,
+            ae.payroll_month,
+            ae.source_type,
+            ae.notes,
+            ae.created_by_name,
+            ae.created_at,
+            e.title AS event_title,
+            e.venue AS event_venue,
+            e.event_date::text AS event_date,
+            cv.name AS vehicle_name,
+            COALESCE(fc.files_count, 0)::int AS files_count
+     FROM public.accounting_expenses ae
+     LEFT JOIN public.events e ON e.id = ae.event_id
+     LEFT JOIN public.company_vehicles cv ON cv.id = ae.vehicle_id
+     LEFT JOIN (
+       SELECT expense_id, count(*)::int AS files_count
+       FROM public.accounting_expense_files
+       GROUP BY expense_id
+     ) fc ON fc.expense_id = ae.id
+     ${whereSql}
+     ORDER BY COALESCE(ae.charge_date, ae.expense_date) DESC, ae.created_at DESC`,
+    params,
   );
-  const prof = rows[0];
-  if (!prof) return null;
 
-  const email = String(prof.email || "").trim().toLowerCase();
-  const isOwner = email === OWNER_EMAIL;
-  const isAdmin = isOwner || (prof.role === "admin" && prof.is_active !== false);
-  const isApproved = isAdmin || (prof.is_active !== false && prof.approval_status === "approved");
-  if (!isApproved) {
-    return { denied: true, status: 403, message: "החשבון אינו פעיל או ממתין לאישור" };
+  return rows.map((r) => ({
+    ...r,
+    vat_rate: Number(r.vat_rate ?? 0),
+    amount_net: toMoney(r.amount_net),
+    vat_amount: toMoney(r.vat_amount),
+    amount_gross: toMoney(r.amount_gross),
+    has_invoice_file: Boolean(r.has_invoice_file || Number(r.files_count) > 0),
+    files_count: Number(r.files_count || 0),
+  }));
+}
+
+async function attachFileToExpense(db, expenseId, filePayload, caller) {
+  if (!filePayload || typeof filePayload !== "object") return null;
+  const dataUrl = String(filePayload.data_url || "").trim();
+  if (!dataUrl.startsWith("data:")) return null;
+  if (dataUrl.length > 9 * 1024 * 1024) {
+    throw new Error("קובץ החשבונית גדול מדי (מקסימום כ-6MB)");
+  }
+  const fileName = String(filePayload.file_name || "invoice.pdf").trim().slice(0, 200);
+  const mime = String(filePayload.mime || "application/octet-stream").trim().slice(0, 100);
+  const approxBytes = Math.round((dataUrl.length * 3) / 4);
+  const fileId = crypto.randomUUID();
+
+  await db.query(
+    `INSERT INTO public.accounting_expense_files (
+       id, expense_id, file_name, mime, size_bytes, data_url, uploaded_by, uploaded_by_name
+     ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)`,
+    [fileId, expenseId, fileName, mime, approxBytes, dataUrl, caller.userId, caller.fullName],
+  );
+  await db.query(
+    `UPDATE public.accounting_expenses SET has_invoice_file = true, updated_at = now() WHERE id = $1::uuid`,
+    [expenseId],
+  );
+  return fileId;
+}
+
+async function buildEmployeesMonthlySnapshot(db, monthKey) {
+  await syncAttendanceReimbursements(db);
+
+  const [yearStr, monStr] = monthKey.split("-");
+  const yearNum = Number(yearStr);
+  const monNum = Number(monStr);
+  const startIso = `${monthKey}-01`;
+  const nextMonthDate = new Date(Date.UTC(yearNum, monNum, 1));
+  const endExclusiveIso = nextMonthDate.toISOString().slice(0, 10);
+
+  const [profiles, crewMembers, companySettings, entries, additions, dispatchCrew, savedPayrolls, reimbursements] =
+    await Promise.all([
+      db
+        .query(
+          `SELECT id::text AS id, email, full_name, phone, role, is_active, hourly_rate, km_rate
+           FROM public.profiles
+           WHERE approval_status = 'approved' OR role = 'admin'
+           ORDER BY full_name ASC`,
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT id::text AS id, full_name, phone, role_title, hourly_rate, is_active, user_id::text AS user_id, email
+           FROM public.crew_members
+           ORDER BY full_name ASC`,
+        )
+        .catch(() => []),
+      db
+        .query(`SELECT default_km_rate FROM public.company_settings LIMIT 1`)
+        .catch(() => []),
+      db
+        .query(
+          `SELECT id::text AS id, user_id::text AS user_id, work_date::text AS work_date,
+                  start_time::text AS start_time, end_time::text AS end_time,
+                  break_minutes, day_type, travel_km, travel_amount, event_id::text AS event_id,
+                  note, status
+           FROM public.time_entries
+           WHERE work_date >= $1::date AND work_date < $2::date`,
+          [startIso, endExclusiveIso],
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT tea.id::text AS id, tea.entry_id::text AS entry_id, tea.add_type, tea.amount, tea.note
+           FROM public.time_entry_additions tea
+           JOIN public.time_entries te ON te.id = tea.entry_id
+           WHERE te.work_date >= $1::date AND te.work_date < $2::date`,
+          [startIso, endExclusiveIso],
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT dtc.crew_member_id::text AS crew_member_id,
+                  dt.id::text AS task_id,
+                  dt.task_date::text AS task_date,
+                  dt.event_id::text AS event_id,
+                  COALESCE(dt.title_override, e.title, e.venue, 'אירוע') AS event_label
+           FROM public.dispatch_task_crew dtc
+           JOIN public.dispatch_tasks dt ON dt.id = dtc.task_id
+           LEFT JOIN public.events e ON e.id = dt.event_id
+           WHERE dt.task_date >= $1::date AND dt.task_date < $2::date`,
+          [startIso, endExclusiveIso],
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT id::text AS id, month_key, worker_key, user_id, crew_member_id::text AS crew_member_id,
+                  worker_name, employment_type, reported_hours, reported_shifts, reported_km,
+                  hourly_rate, base_gross, employer_cost, travel_and_additions, total_cost,
+                  invoice_number, status, expense_id::text AS expense_id, notes, updated_by_name, updated_at
+           FROM public.accounting_employee_payrolls
+           WHERE month_key = $1`,
+          [monthKey],
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT r.id::text AS id,
+                  r.source_addition_id::text AS source_addition_id,
+                  r.time_entry_id::text AS time_entry_id,
+                  r.user_id,
+                  r.crew_member_id::text AS crew_member_id,
+                  r.employee_name,
+                  r.expense_date::text AS expense_date,
+                  r.category_label,
+                  r.description,
+                  r.amount_gross,
+                  r.has_tax_invoice,
+                  r.invoice_number,
+                  r.event_id::text AS event_id,
+                  r.attendance_receipt_id,
+                  r.status,
+                  r.reimbursed_at::text AS reimbursed_at,
+                  r.expense_id::text AS expense_id,
+                  r.notes,
+                  e.title AS event_title,
+                  e.venue AS event_venue
+           FROM public.accounting_employee_reimbursements r
+           LEFT JOIN public.events e ON e.id = r.event_id
+           WHERE r.status = 'pending'
+              OR (r.expense_date >= $1::date AND r.expense_date < $2::date)
+           ORDER BY (r.status = 'pending') DESC, r.expense_date DESC`,
+          [startIso, endExclusiveIso],
+        )
+        .catch(() => []),
+    ]);
+
+  const defaultKmRate = Number(companySettings[0]?.default_km_rate) > 0
+    ? Number(companySettings[0].default_km_rate)
+    : 1.8;
+
+  const additionsByEntry = new Map();
+  for (const a of additions) {
+    const list = additionsByEntry.get(a.entry_id) || [];
+    list.push(a);
+    additionsByEntry.set(a.entry_id, list);
   }
 
-  const role = isAdmin ? "admin" : String(prof.role || "");
-  if (!isAdmin && role !== "accounting") {
-    return {
-      denied: true,
-      status: 403,
-      message: "הגישה ללשונית הנהלת חשבונות מותרת למנהל ולהנהלת חשבונות בלבד",
-    };
+  // איחוד פרופילים ואנשי צוות לכרטיסי עובד אחידים
+  const workersByKey = new Map();
+  const crewMatchedIds = new Set();
+
+  for (const p of profiles) {
+    const emailNorm = String(p.email || "").trim().toLowerCase();
+    const linkedCrew =
+      crewMembers.find((c) => c.user_id === p.id) ||
+      (emailNorm ? crewMembers.find((c) => String(c.email || "").trim().toLowerCase() === emailNorm) : null);
+
+    if (linkedCrew) crewMatchedIds.add(linkedCrew.id);
+    const workerKey = `user:${p.id}`;
+    workersByKey.set(workerKey, {
+      worker_key: workerKey,
+      user_id: p.id,
+      crew_member_id: linkedCrew?.id || null,
+      worker_name: String(p.full_name || linkedCrew?.full_name || p.email || "עובד").trim(),
+      role_label: linkedCrew?.role_title || p.role || "צוות",
+      phone: p.phone || linkedCrew?.phone || null,
+      is_active: p.is_active !== false,
+      hourly_rate: Number(p.hourly_rate ?? linkedCrew?.hourly_rate ?? 0) || 0,
+      km_rate: Number(p.km_rate) > 0 ? Number(p.km_rate) : defaultKmRate,
+    });
   }
+
+  for (const c of crewMembers) {
+    if (crewMatchedIds.has(c.id)) continue;
+    const workerKey = `crew:${c.id}`;
+    workersByKey.set(workerKey, {
+      worker_key: workerKey,
+      user_id: c.user_id || null,
+      crew_member_id: c.id,
+      worker_name: String(c.full_name || "איש צוות").trim(),
+      role_label: c.role_title || "טכנאי",
+      phone: c.phone || null,
+      is_active: c.is_active !== false,
+      hourly_rate: Number(c.hourly_rate ?? 0) || 0,
+      km_rate: defaultKmRate,
+    });
+  }
+
+  const savedByWorkerKey = new Map(savedPayrolls.map((sp) => [sp.worker_key, sp]));
+
+  const workers = [];
+  for (const w of workersByKey.values()) {
+    const wEntries = w.user_id ? entries.filter((e) => e.user_id === w.user_id) : [];
+    const wDispatches = w.crew_member_id
+      ? dispatchCrew.filter((d) => d.crew_member_id === w.crew_member_id)
+      : [];
+    const saved = savedByWorkerKey.get(w.worker_key) || null;
+
+    let totalMinutes = 0;
+    let approvedShifts = 0;
+    let totalKm = 0;
+    let travelPay = 0;
+    let wageAdditions = 0;
+
+    for (const en of wEntries) {
+      totalMinutes += calcEntryMinutesServer(
+        en.work_date,
+        en.start_time,
+        en.end_time,
+        en.break_minutes,
+        en.note,
+      );
+      if (en.status === "approved") approvedShifts += 1;
+      const km = Number(en.travel_km || 0);
+      const tAmt = Number(en.travel_amount || 0);
+      totalKm += km;
+      travelPay += tAmt > 0 ? tAmt : km > 0 ? km * w.km_rate : 0;
+
+      const eAdds = additionsByEntry.get(en.id) || [];
+      for (const ad of eAdds) {
+        // אש״ל/חניה/הוצאות שטח מנוהלים בקופת החזרים כדי לא לשלם פעמיים; בונוסים ושעות נוספות נכנסים לשכר
+        if (!["meal", "travel", "other"].includes(ad.add_type)) {
+          wageAdditions += Number(ad.amount || 0);
+        }
+      }
+    }
+
+    const reportedHours = Math.round((totalMinutes / 60) * 100) / 100;
+    const estimatedBase = w.hourly_rate > 0 ? toMoney(reportedHours * w.hourly_rate) : 0;
+    const estimatedAdditions = toMoney(travelPay + wageAdditions);
+
+    if (!w.is_active && wEntries.length === 0 && wDispatches.length === 0 && !saved) {
+      continue;
+    }
+
+    const uniqueDispatchDays = new Set(wDispatches.map((d) => d.task_date)).size;
+
+    workers.push({
+      ...w,
+      reported_hours: reportedHours,
+      reported_shifts: wEntries.length,
+      approved_shifts: approvedShifts,
+      dispatch_days: uniqueDispatchDays,
+      dispatch_events: Array.from(new Set(wDispatches.map((d) => d.event_label))).slice(0, 6),
+      reported_km: Math.round(totalKm * 10) / 10,
+      estimated_base_pay: estimatedBase,
+      estimated_travel_and_additions: estimatedAdditions,
+      payroll: saved
+        ? {
+            ...saved,
+            reported_hours: Number(saved.reported_hours ?? reportedHours),
+            reported_shifts: Number(saved.reported_shifts ?? wEntries.length),
+            reported_km: Number(saved.reported_km ?? totalKm),
+            base_gross: toMoney(saved.base_gross),
+            employer_cost: toMoney(saved.employer_cost),
+            travel_and_additions: toMoney(saved.travel_and_additions),
+            total_cost: toMoney(saved.total_cost),
+          }
+        : null,
+    });
+  }
+
+  workers.sort((a, b) => {
+    const aActive = (a.reported_shifts > 0 || a.dispatch_days > 0 || a.payroll ? 1 : 0);
+    const bActive = (b.reported_shifts > 0 || b.dispatch_days > 0 || b.payroll ? 1 : 0);
+    if (bActive !== aActive) return bActive - aActive;
+    return a.worker_name.localeCompare(b.worker_name, "he");
+  });
 
   return {
-    denied: false,
-    userId: prof.id,
-    email,
-    fullName: String(prof.full_name || "").trim() || email,
-    role,
-    isAdmin,
+    month: monthKey,
+    workers,
+    reimbursements: reimbursements.map((r) => ({
+      ...r,
+      amount_gross: toMoney(r.amount_gross),
+      has_tax_invoice: Boolean(r.has_tax_invoice),
+    })),
   };
 }
 
-function hasValidTaxId(taxId) {
-  const digits = String(taxId ?? "").replace(/\D/g, "");
-  return digits.length >= 5;
-}
+export async function handleExpensesHubApi({ method, path, url, json, db, caller }) {
+  if (!path.startsWith("/api/accounting/expenses")) return null;
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+  await ensureExpensesHubTables(db);
 
-function sanitizeEmailList(list, excludeEmail = "") {
-  const excluded = String(excludeEmail || "").trim().toLowerCase();
-  const seen = new Set();
-  const out = [];
-  if (!Array.isArray(list)) return out;
-  for (const raw of list) {
-    const clean = String(raw ?? "").trim().toLowerCase();
-    if (!clean || !EMAIL_RE.test(clean) || clean.length > 254) continue;
-    if ((excluded && clean === excluded) || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-    if (out.length >= 25) break;
-  }
-  return out;
-}
+  // ---------------------------------------------------------------------------
+  // 1. שליפת יומן ההוצאות + חוקי אוטומציה + רכבים
+  // ---------------------------------------------------------------------------
+  if (method === "GET" && path === "/api/accounting/expenses") {
+    await syncSubcontractorsAndLegacyExpenses(db);
 
-function buildOfficeEmailHtml({ heading, clientName, docTitle, message, fileName, externalLink }) {
-  return `<!doctype html>
-<html dir="rtl" lang="he">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:#f4f4f7;font-family:Arial,'Segoe UI',sans-serif;color:#1f2937">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:24px 12px">
-    <tr><td align="center">
-      <table role="presentation" width="100%" style="max-width:560px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb">
-        <tr><td style="background:#312e81;padding:20px 24px">
-          <p style="margin:0;color:#ffffff;font-size:18px;font-weight:bold">נס מולטימדיה</p>
-          <p style="margin:4px 0 0;color:#c7d2fe;font-size:12px">הנהלת חשבונות ומסמכי לקוחות</p>
-        </td></tr>
-        <tr><td style="padding:24px">
-          <h1 style="margin:0 0 12px;font-size:18px;color:#111827">${escapeHtml(heading)}</h1>
-          <p style="margin:0 0 12px;font-size:14px;line-height:1.7">שלום${clientName ? ` ${escapeHtml(clientName)}` : " רב"},</p>
-          <p style="margin:0 0 12px;font-size:14px;line-height:1.7">מצורף מסמך <strong>${escapeHtml(docTitle)}</strong> מטעם נס מולטימדיה.</p>
-          ${message ? `<p style="margin:0 0 14px;font-size:14px;line-height:1.7;white-space:pre-wrap">${escapeHtml(message)}</p>` : ""}
-          ${
-            externalLink
-              ? `<p style="margin:16px 0"><a href="${escapeHtml(externalLink)}" style="display:inline-block;background:#312e81;color:#ffffff;padding:11px 20px;border-radius:10px;text-decoration:none;font-size:14px;font-weight:bold">לצפייה והורדת המסמך (PDF)</a></p>`
-              : ""
-          }
-          ${fileName ? `<p style="margin:12px 0 0;font-size:12px;color:#6b7280">שם הקובץ: ${escapeHtml(fileName)}</p>` : ""}
-        </td></tr>
-        <tr><td style="padding:14px 24px;background:#f9fafb;border-top:1px solid #e5e7eb">
-          <p style="margin:0;color:#6b7280;font-size:11px">נס מולטימדיה · ${escapeHtml(OFFICIAL_OFFICE_EMAIL)}</p>
-        </td></tr>
-      </table>
-    </td></tr>
-  </table>
-</body></html>`;
-}
+    const year = url.searchParams.get("year") || "all";
+    const month = url.searchParams.get("month") || "all";
 
-export async function guardPaperlessTaxInvoice({ json, db }) {
-  let body = {};
-  try {
-    body = json() || {};
-  } catch {
-    return null;
-  }
-  const docType = String(body?.docType || "");
-  if (docType !== "invoice" && docType !== "invoice_receipt") return null;
-
-  const quoteId = String(body?.quoteId || "").trim();
-  if (!UUID_RE.test(quoteId)) return null;
-
-  const qRows = await db.query(
-    `SELECT q.id, q.client_id, q.client_name, e.client_id AS event_client_id
-     FROM public.quotes q
-     LEFT JOIN public.events e ON e.id = q.event_id
-     WHERE q.id = $1::uuid LIMIT 1`,
-    [quoteId],
-  );
-  const q = qRows[0];
-  if (!q) return null;
-
-  const clientId = q.client_id || q.event_client_id || null;
-  if (!clientId) {
-    return {
-      status: 422,
-      body: {
-        ok: false,
-        error: "missing_client_tax_id",
-        message: "חסימת הפקה: ההצעה אינה משויכת לכרטיס לקוח עם ח.פ. / ע.מ. — יש להשלים פרטי לקוח וח.פ. לפני הפקת חשבונית מס.",
-      },
-    };
-  }
-
-  const clRows = await db.query(
-    `SELECT id, name, tax_id FROM public.clients WHERE id = $1::uuid LIMIT 1`,
-    [clientId],
-  );
-  const client = clRows[0];
-  if (!client || !hasValidTaxId(client.tax_id)) {
-    return {
-      status: 422,
-      body: {
-        ok: false,
-        error: "missing_client_tax_id",
-        message: `חסימת הפקה: ללקוח "${client?.name || q.client_name || ""}" חסר מספר ח.פ. / ע.מ. תקין בכרטיס הלקוח.`,
-      },
-    };
-  }
-
-  if (!q.client_id && clientId) {
-    await db.query(`UPDATE public.quotes SET client_id = $1::uuid WHERE id = $2::uuid`, [clientId, quoteId]);
-  }
-  return null;
-}
-
-export async function handleAccountingHubApi({ method, path, url, headers, json, env, db }) {
-  if (!path.startsWith("/api/accounting/")) return null;
-
-  await syncAccountingRolePermissions(db);
-
-  const caller = await resolveAccountingCaller(headers, db);
-  if (!caller) {
-    return { status: 401, body: { ok: false, message: "פג תוקף החיבור — התחבר מחדש" } };
-  }
-  if (caller.denied) {
-    return { status: caller.status || 403, body: { ok: false, message: caller.message } };
-  }
-
-  const parsedUrl = url instanceof URL ? url : new URL(String(url || path), "http://localhost");
-
-  // ניתוב כל בקשות מרכז ההוצאות, שכר והחזרי עובדים וייבוא תדפיסי בנק/אשראי
-  if (path.startsWith("/api/accounting/expenses")) {
-    const expRes = await handleExpensesHubApi({
-      method,
-      path,
-      url: parsedUrl,
-      json,
-      db,
-      caller,
-    });
-    if (expRes) return expRes;
-  }
-
-  // צפייה מאובטחת בתמונת קבלה משעון הנוכחות עבור הנהלת חשבונות ומנהל
-  const receiptMatch = method === "GET" ? path.match(/^\/api\/accounting\/attendance-receipt\/([^/]+)$/) : null;
-  if (receiptMatch) {
-    const receiptId = decodeURIComponent(receiptMatch[1]).trim();
-    const tblRows = await db
-      .query(`
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = 'public'
-          AND table_name IN ('time_entry_receipts', 'attendance_receipts')
-        LIMIT 1
-      `)
-      .catch(() => []);
-    const tbl = tblRows[0]?.table_name;
-    if (!tbl) {
-      return { status: 404, body: { ok: false, message: "טבלת קבלות משמרת לא נמצאה" } };
-    }
-    const rows = await db
-      .query(`SELECT * FROM public.${tbl} WHERE id::text = $1 LIMIT 1`, [receiptId])
-      .catch(() => []);
-    if (!rows[0]) {
-      return { status: 404, body: { ok: false, message: "הקבלה לא נמצאה" } };
-    }
-    const r = rows[0];
-    return {
-      status: 200,
-      headers: { "cache-control": "no-store" },
-      body: {
-        ok: true,
-        receipt: {
-          id: String(r.id),
-          entry_id: r.entry_id ? String(r.entry_id) : null,
-          amount: Number(r.amount || 0),
-          description: r.description || "",
-          image_data_url: r.image_data_url || r.data_url || r.file_url || null,
-        },
-      },
-    };
-  }
-
-  if (method === "GET" && path === "/api/accounting/hub-meta") {
-    const [paperlessRows, fileCounts, docCounts] = await Promise.all([
-      db
-        .query(
-          `SELECT pd.id::text AS id,
-                  pd.quote_id::text AS quote_id,
-                  COALESCE(pd.event_id, q.event_id)::text AS event_id,
-                  COALESCE(pd.client_id, q.client_id)::text AS client_id,
-                  pd.doc_type,
-                  pd.doc_number,
-                  pd.doc_url,
-                  pd.amount,
-                  pd.status,
-                  pd.created_at
-           FROM public.paperless_documents pd
-           LEFT JOIN public.quotes q ON q.id = pd.quote_id
-           WHERE pd.status = 'issued'
-             AND (pd.doc_number IS NOT NULL OR pd.doc_url IS NOT NULL OR pd.external_id IS NOT NULL)
-           ORDER BY pd.created_at DESC`,
-        )
-        .catch(() => []),
-      db
-        .query(
-          `SELECT event_id::text AS event_id, count(*)::int AS cnt
-           FROM public.event_accounting_files
-           GROUP BY event_id`,
-        )
-        .catch(() => []),
-      db
-        .query(
-          `SELECT event_id::text AS event_id, count(*)::int AS cnt
-           FROM public.documents
-           WHERE event_id IS NOT NULL
-           GROUP BY event_id`,
-        )
-        .catch(() => []),
-    ]);
-
-    const extraFilesByEvent = {};
-    for (const r of fileCounts) {
-      if (r.event_id) extraFilesByEvent[r.event_id] = (extraFilesByEvent[r.event_id] || 0) + Number(r.cnt || 0);
-    }
-    for (const r of docCounts) {
-      if (r.event_id) extraFilesByEvent[r.event_id] = (extraFilesByEvent[r.event_id] || 0) + Number(r.cnt || 0);
-    }
-
-    return {
-      status: 200,
-      headers: { "cache-control": "no-store" },
-      body: {
-        ok: true,
-        paperlessDocuments: paperlessRows,
-        extraFilesByEvent,
-      },
-    };
-  }
-
-  const previewMatch = method === "GET" ? path.match(/^\/api\/accounting\/quote-preview\/([^/]+)$/) : null;
-  if (previewMatch) {
-    const quoteId = previewMatch[1];
-    if (!UUID_RE.test(quoteId)) {
-      return { status: 400, body: { ok: false, message: "מזהה הצעת מחיר לא תקין" } };
-    }
-
-    const qRows = await db.query(`SELECT * FROM public.quotes WHERE id = $1::uuid LIMIT 1`, [quoteId]);
-    const quote = qRows[0];
-    if (!quote) {
-      return { status: 404, body: { ok: false, message: "הצעת המחיר לא נמצאה" } };
-    }
-
-    const [items, evRows] = await Promise.all([
+    const [expenses, rules, vehicles] = await Promise.all([
+      fetchExpensesList(db, { year, month }),
       db.query(
-        `SELECT id, section_id, sort_order, name, description, qty, quantity, unit, unit_price, line_total, is_optional
-         FROM public.quote_items
-         WHERE quote_id = $1::uuid
-         ORDER BY sort_order ASC, created_at ASC`,
-        [quoteId],
+        `SELECT id::text AS id, keyword, vendor_display, cost_group, category, subcategory,
+                vat_mode, requires_invoice, default_vehicle_id::text AS default_vehicle_id, is_active
+         FROM public.accounting_expense_rules
+         ORDER BY keyword ASC`,
       ),
-      quote.event_id
-        ? db.query(`SELECT * FROM public.events WHERE id = $1::uuid LIMIT 1`, [quote.event_id])
-        : Promise.resolve([]),
+      db
+        .query(
+          `SELECT id::text AS id, name, vehicle_type, is_active
+           FROM public.company_vehicles
+           ORDER BY sort_order ASC, name ASC`,
+        )
+        .catch(() => []),
     ]);
-
-    const event = evRows[0] || null;
-    const effClientId = quote.client_id || event?.client_id || null;
-    const clRows = effClientId
-      ? await db.query(`SELECT * FROM public.clients WHERE id = $1::uuid LIMIT 1`, [effClientId])
-      : [];
 
     return {
       status: 200,
       headers: { "cache-control": "no-store" },
-      body: {
-        ok: true,
-        quote,
-        items,
-        event,
-        client: clRows[0] || null,
-      },
+      body: { ok: true, expenses, rules, vehicles },
     };
   }
 
-  if (method === "POST" && path === "/api/accounting/prepare-issue") {
+  // ---------------------------------------------------------------------------
+  // 2. יצירת הוצאה חדשה (כולל צירוף קובץ חשבונית אופציונלי)
+  // ---------------------------------------------------------------------------
+  if (method === "POST" && path === "/api/accounting/expenses") {
     let body = {};
-    try {
-      body = json() || {};
-    } catch {
-      body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const vendorName = String(body.vendor_name ?? "").trim().slice(0, 160);
+    if (!vendorName) {
+      return { status: 400, body: { ok: false, message: "נא להזין שם ספק / מוטב להוצאה" } };
     }
 
-    const quoteId = String(body.quoteId || "").trim();
-    const docType = String(body.docType || "").trim();
-    const verified = body.verified === true;
+    const expenseDate = toDateOrNull(body.expense_date) || todayIso();
+    const chargeDate = toDateOrNull(body.charge_date) || expenseDate;
+    const costGroup = VALID_COST_GROUPS.includes(body.cost_group) ? body.cost_group : "overhead";
+    const category = String(body.category || "general").trim().slice(0, 60);
+    const subcategory = String(body.subcategory ?? "").trim().slice(0, 100) || null;
+    const paymentMethod = VALID_PAYMENT_METHODS.includes(body.payment_method)
+      ? body.payment_method
+      : "bank_transfer";
+    const paymentStatus = VALID_PAYMENT_STATUSES.includes(body.payment_status)
+      ? body.payment_status
+      : "paid";
 
-    if (!UUID_RE.test(quoteId)) {
-      return { status: 400, body: { ok: false, message: "מזהה הצעה לא תקין" } };
-    }
-    if (!verified) {
-      return { status: 400, body: { ok: false, message: "חובה לבדוק ולאשר את המסמך לפני ביצוע ההפקה" } };
+    const calc = computeVatBreakdown({
+      amountGross: body.amount_gross,
+      amountNet: body.amount_net,
+      inputMode: body.input_mode === "net" ? "net" : "gross",
+      vatMode: body.vat_mode,
+      vatRate: body.vat_rate,
+      customVatAmount: body.vat_amount,
+    });
+
+    if (calc.amountGross <= 0) {
+      return { status: 400, body: { ok: false, message: "נא להזין סכום הוצאה גדול מאפס" } };
     }
 
-    const qRows = await db.query(
-      `SELECT q.id, q.status, q.client_id, q.client_name, e.client_id AS event_client_id
-       FROM public.quotes q
-       LEFT JOIN public.events e ON e.id = q.event_id
-       WHERE q.id = $1::uuid LIMIT 1`,
-      [quoteId],
+    const requiresInvoice =
+      body.requires_invoice !== undefined
+        ? Boolean(body.requires_invoice)
+        : calc.vatMode !== "exempt" || category !== "employees";
+
+    const newId = crypto.randomUUID();
+    await db.query(
+      `INSERT INTO public.accounting_expenses (
+         id, expense_date, charge_date, vendor_name, vendor_tax_id, description,
+         cost_group, category, subcategory, vat_mode, vat_rate,
+         amount_net, vat_amount, amount_gross, payment_method, payment_ref,
+         invoice_number, payment_status, requires_invoice, bank_reconciled,
+         sent_to_cpa, event_id, vehicle_id, crew_member_id, user_id,
+         source_type, notes, created_by, created_by_name
+       ) VALUES (
+         $1::uuid, $2::date, $3::date, $4, $5, $6,
+         $7, $8, $9, $10, $11,
+         $12, $13, $14, $15, $16,
+         $17, $18, $19, $20,
+         $21, $22::uuid, $23::uuid, $24::uuid, $25,
+         $26, $27, $28, $29
+       )`,
+      [
+        newId,
+        expenseDate,
+        chargeDate,
+        vendorName,
+        String(body.vendor_tax_id ?? "").trim().slice(0, 40) || null,
+        String(body.description ?? "").trim().slice(0, 500) || null,
+        costGroup,
+        category,
+        subcategory,
+        calc.vatMode,
+        calc.vatRate,
+        calc.amountNet,
+        calc.vatAmount,
+        calc.amountGross,
+        paymentMethod,
+        String(body.payment_ref ?? "").trim().slice(0, 80) || null,
+        String(body.invoice_number ?? "").trim().slice(0, 80) || null,
+        paymentStatus,
+        requiresInvoice,
+        Boolean(body.bank_reconciled),
+        Boolean(body.sent_to_cpa),
+        toUuidOrNull(body.event_id),
+        toUuidOrNull(body.vehicle_id),
+        toUuidOrNull(body.crew_member_id),
+        body.user_id ? String(body.user_id).trim() : null,
+        String(body.source_type || "manual").slice(0, 40),
+        String(body.notes ?? "").trim().slice(0, 2000) || null,
+        caller.userId,
+        caller.fullName,
+      ],
     );
-    const q = qRows[0];
-    if (!q) {
-      return { status: 404, body: { ok: false, message: "הצעת המחיר לא נמצאה" } };
-    }
 
-    const clientId = q.client_id || q.event_client_id || null;
-
-    if (docType === "invoice" || docType === "invoice_receipt") {
-      if (!clientId) {
-        return {
-          status: 422,
-          body: {
-            ok: false,
-            error: "missing_client_tax_id",
-            message: "חסימת הפקה: חסר כרטיס לקוח וח.פ. / ע.מ. — יש להשלים את פרטי הלקוח לפני הפקת חשבונית מס.",
-          },
-        };
-      }
-      const clRows = await db.query(`SELECT id, name, tax_id FROM public.clients WHERE id = $1::uuid LIMIT 1`, [clientId]);
-      const cl = clRows[0];
-      if (!cl || !hasValidTaxId(cl.tax_id)) {
-        return {
-          status: 422,
-          body: {
-            ok: false,
-            error: "missing_client_tax_id",
-            message: `חסימת הפקה: ללקוח "${cl?.name || q.client_name || ""}" חסר ח.פ. / ע.מ. תקין בכרטיס הלקוח.`,
-          },
-        };
+    if (body.file?.data_url) {
+      try {
+        await attachFileToExpense(db, newId, body.file, caller);
+      } catch (err) {
+        return { status: 422, body: { ok: false, message: err.message || "שגיאה בשמירת קובץ החשבונית" } };
       }
     }
 
-    if (q.status !== "approved" || (!q.client_id && clientId)) {
-      await db.query(
-        `UPDATE public.quotes
-         SET status = 'approved',
-             client_id = COALESCE(client_id, $1::uuid),
-             updated_at = now()
-         WHERE id = $2::uuid`,
-        [clientId, quoteId],
-      );
+    return { status: 200, body: { ok: true, id: newId } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. עדכון או מחיקה של הוצאה קיימת
+  // ---------------------------------------------------------------------------
+  const expenseIdMatch = path.match(/^\/api\/accounting\/expenses\/([0-9a-fA-F-]{36})$/);
+  if (expenseIdMatch && method === "PATCH") {
+    const expId = expenseIdMatch[1];
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const prevRows = await db.query(`SELECT * FROM public.accounting_expenses WHERE id = $1::uuid LIMIT 1`, [expId]);
+    const prev = prevRows[0];
+    if (!prev) {
+      return { status: 404, body: { ok: false, message: "שורת ההוצאה לא נמצאה" } };
+    }
+
+    const vendorName = body.vendor_name !== undefined
+      ? String(body.vendor_name).trim().slice(0, 160) || prev.vendor_name
+      : prev.vendor_name;
+    const expenseDate = toDateOrNull(body.expense_date) || toDateOrNull(prev.expense_date) || todayIso();
+    const chargeDate =
+      body.charge_date !== undefined
+        ? toDateOrNull(body.charge_date) || expenseDate
+        : toDateOrNull(prev.charge_date) || expenseDate;
+
+    const costGroup = VALID_COST_GROUPS.includes(body.cost_group) ? body.cost_group : prev.cost_group;
+    const category = body.category !== undefined ? String(body.category).trim().slice(0, 60) : prev.category;
+    const subcategory =
+      body.subcategory !== undefined ? String(body.subcategory ?? "").trim().slice(0, 100) || null : prev.subcategory;
+
+    let amountNet = toMoney(prev.amount_net);
+    let vatAmount = toMoney(prev.vat_amount);
+    let amountGross = toMoney(prev.amount_gross);
+    let vatMode = prev.vat_mode;
+    let vatRate = Number(prev.vat_rate ?? 18);
+
+    if (
+      body.amount_gross !== undefined ||
+      body.amount_net !== undefined ||
+      body.vat_mode !== undefined ||
+      body.vat_rate !== undefined ||
+      body.vat_amount !== undefined
+    ) {
+      const calc = computeVatBreakdown({
+        amountGross: body.amount_gross ?? prev.amount_gross,
+        amountNet: body.amount_net ?? prev.amount_net,
+        inputMode: body.input_mode === "net" ? "net" : "gross",
+        vatMode: body.vat_mode ?? prev.vat_mode,
+        vatRate: body.vat_rate ?? prev.vat_rate,
+        customVatAmount: body.vat_amount ?? prev.vat_amount,
+      });
+      amountNet = calc.amountNet;
+      vatAmount = calc.vatAmount;
+      amountGross = calc.amountGross;
+      vatMode = calc.vatMode;
+      vatRate = calc.vatRate;
+    }
+
+    await db.query(
+      `UPDATE public.accounting_expenses
+       SET expense_date = $1::date,
+           charge_date = $2::date,
+           vendor_name = $3,
+           vendor_tax_id = $4,
+           description = $5,
+           cost_group = $6,
+           category = $7,
+           subcategory = $8,
+           vat_mode = $9,
+           vat_rate = $10,
+           amount_net = $11,
+           vat_amount = $12,
+           amount_gross = $13,
+           payment_method = $14,
+           payment_ref = $15,
+           invoice_number = $16,
+           payment_status = $17,
+           requires_invoice = $18,
+           bank_reconciled = $19,
+           sent_to_cpa = $20,
+           event_id = $21::uuid,
+           vehicle_id = $22::uuid,
+           crew_member_id = $23::uuid,
+           notes = $24,
+           updated_at = now()
+       WHERE id = $25::uuid`,
+      [
+        expenseDate,
+        chargeDate,
+        vendorName,
+        body.vendor_tax_id !== undefined ? String(body.vendor_tax_id ?? "").trim().slice(0, 40) || null : prev.vendor_tax_id,
+        body.description !== undefined ? String(body.description ?? "").trim().slice(0, 500) || null : prev.description,
+        costGroup,
+        category,
+        subcategory,
+        vatMode,
+        vatRate,
+        amountNet,
+        vatAmount,
+        amountGross,
+        VALID_PAYMENT_METHODS.includes(body.payment_method) ? body.payment_method : prev.payment_method,
+        body.payment_ref !== undefined ? String(body.payment_ref ?? "").trim().slice(0, 80) || null : prev.payment_ref,
+        body.invoice_number !== undefined ? String(body.invoice_number ?? "").trim().slice(0, 80) || null : prev.invoice_number,
+        VALID_PAYMENT_STATUSES.includes(body.payment_status) ? body.payment_status : prev.payment_status,
+        body.requires_invoice !== undefined ? Boolean(body.requires_invoice) : prev.requires_invoice,
+        body.bank_reconciled !== undefined ? Boolean(body.bank_reconciled) : prev.bank_reconciled,
+        body.sent_to_cpa !== undefined ? Boolean(body.sent_to_cpa) : prev.sent_to_cpa,
+        body.event_id !== undefined ? toUuidOrNull(body.event_id) : prev.event_id,
+        body.vehicle_id !== undefined ? toUuidOrNull(body.vehicle_id) : prev.vehicle_id,
+        body.crew_member_id !== undefined ? toUuidOrNull(body.crew_member_id) : prev.crew_member_id,
+        body.notes !== undefined ? String(body.notes ?? "").trim().slice(0, 2000) || null : prev.notes,
+        expId,
+      ],
+    );
+
+    if (body.file?.data_url) {
+      await attachFileToExpense(db, expId, body.file, caller);
     }
 
     return { status: 200, body: { ok: true } };
   }
 
-  if (method === "POST" && path === "/api/accounting/send-document-email") {
-    const resendKey = env.RESEND_API_KEY;
-    if (!resendKey) {
-      return {
-        status: 503,
-        body: { ok: false, message: "שליחת דוא״ל אינה מוגדרת בשרת (חסר RESEND_API_KEY)" },
-      };
-    }
-
-    let body = {};
-    try {
-      body = json() || {};
-    } catch {
-      body = {};
-    }
-
-    const to = String(body.to || "").trim().toLowerCase();
-    if (!EMAIL_RE.test(to)) {
-      return { status: 400, body: { ok: false, message: "נא להזין כתובת אימייל תקינה ללקוח" } };
-    }
-    if (body.verified !== true) {
-      return { status: 400, body: { ok: false, message: "חובה לבדוק ולאשר את המסמך בתצוגה המקדימה לפני השליחה" } };
-    }
-
-    const sourceType = String(body.sourceType || "");
-    const sourceId = String(body.sourceId || "");
-    const docTitle = String(body.docTitle || "מסמך").trim();
-    const clientName = String(body.clientName || "").trim();
-    const message = String(body.message || "").trim();
-    const rawFileName = String(body.fileName || "document.pdf").trim();
-    const shareUrl = String(body.shareUrl || "").trim();
-    const externalUrl = String(body.externalUrl || "").trim();
-
-    const replyAgentEmail =
-      body.replyAgent?.email && EMAIL_RE.test(String(body.replyAgent.email).trim().toLowerCase())
-        ? String(body.replyAgent.email).trim().toLowerCase()
-        : null;
-
-    const replyTo = Array.from(new Set([OFFICIAL_OFFICE_EMAIL, ...(replyAgentEmail ? [replyAgentEmail] : [])]));
-    const ccEmails = sanitizeEmailList(
-      [OFFICIAL_OFFICE_EMAIL, ...(replyAgentEmail ? [replyAgentEmail] : []), ...(Array.isArray(body.cc) ? body.cc : [])],
-      to,
+  if (expenseIdMatch && method === "DELETE") {
+    const expId = expenseIdMatch[1];
+    const rows = await db.query(
+      `SELECT id, subcontractor_assignment_id, legacy_finance_entry_id
+       FROM public.accounting_expenses WHERE id = $1::uuid LIMIT 1`,
+      [expId],
     );
-
-    const attachments = [];
-    let fallbackLink = null;
-
-    try {
-      if (sourceType === "accounting_file" && UUID_RE.test(sourceId)) {
-        const rows = await db.query(
-          `SELECT file_name, mime, encode(original, 'base64') AS b64
-           FROM public.event_accounting_files WHERE id = $1::uuid LIMIT 1`,
-          [sourceId],
-        );
-        if (rows[0]?.b64) {
-          attachments.push({
-            filename: rows[0].file_name || rawFileName,
-            content: String(rows[0].b64).replace(/\s/g, ""),
-          });
-        }
-      } else {
-        let candidateUrl = "";
-        if (sourceType === "paperless") {
-          if (UUID_RE.test(sourceId)) {
-            const pdRows = await db.query(
-              `SELECT doc_url FROM public.paperless_documents WHERE id = $1::uuid LIMIT 1`,
-              [sourceId],
-            );
-            candidateUrl = pdRows[0]?.doc_url || "";
-            if (!candidateUrl) {
-              const qRows = await db.query(`SELECT paperless_url FROM public.quotes WHERE id = $1::uuid LIMIT 1`, [sourceId]);
-              candidateUrl = qRows[0]?.paperless_url || "";
-            }
-          }
-          if (!candidateUrl) candidateUrl = shareUrl || externalUrl;
-        } else if (sourceType === "document_url") {
-          if (UUID_RE.test(sourceId)) {
-            const dRows = await db.query(`SELECT url, name FROM public.documents WHERE id = $1::uuid LIMIT 1`, [sourceId]);
-            candidateUrl = dRows[0]?.url || "";
-          }
-          if (!candidateUrl) candidateUrl = shareUrl || externalUrl;
-        } else {
-          candidateUrl = shareUrl || externalUrl;
-        }
-
-        if (candidateUrl.startsWith("data:")) {
-          const m = /^data:([^;]+);base64,(.+)$/i.exec(candidateUrl);
-          if (m) {
-            attachments.push({
-              filename: rawFileName,
-              content: m[2].replace(/\s/g, ""),
-            });
-          }
-        } else if (candidateUrl) {
-          const fullFetchUrl = candidateUrl.startsWith("/") ? `${parsedUrl.origin}${candidateUrl}` : candidateUrl;
-          const tryUrls = Array.from(
-            new Set(
-              [
-                shareUrl ? (shareUrl.startsWith("/") ? `${parsedUrl.origin}${shareUrl}` : shareUrl) : "",
-                fullFetchUrl,
-              ].filter(Boolean),
-            ),
-          );
-
-          for (const targetU of tryUrls) {
-            try {
-              const fRes = await fetch(targetU, { signal: AbortSignal.timeout(15_000) });
-              if (!fRes.ok) continue;
-              const ct = (fRes.headers.get("content-type") || "").toLowerCase();
-              const buf = Buffer.from(await fRes.arrayBuffer());
-              const isPdfMagic = buf.length > 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
-              const isBinaryDoc = isPdfMagic || ct.includes("application/pdf") || ct.startsWith("image/");
-              if (isBinaryDoc && buf.length > 0 && buf.length <= 15 * 1024 * 1024) {
-                const safeName = isPdfMagic && !/\.pdf$/i.test(rawFileName) ? `${rawFileName}.pdf` : rawFileName;
-                attachments.push({
-                  filename: safeName,
-                  content: buf.toString("base64"),
-                });
-                break;
-              }
-            } catch {
-              /* fallback to link */
-            }
-          }
-
-          if (!attachments.length) {
-            fallbackLink = shareUrl
-              ? shareUrl.startsWith("/")
-                ? `${parsedUrl.origin}${shareUrl}`
-                : shareUrl
-              : fullFetchUrl;
-          }
-        }
-      }
-    } catch (err) {
-      console.error("[accounting-hub] attachment prepare warning:", err?.message || err);
+    const row = rows[0];
+    if (!row) {
+      return { status: 404, body: { ok: false, message: "ההוצאה לא נמצאה" } };
     }
-
-    if (!attachments.length && !fallbackLink) {
+    if (row.subcontractor_assignment_id) {
       return {
-        status: 422,
-        body: { ok: false, message: "לא הצלחנו לטעון את קובץ המסמך לשליחה — בדוק שהמסמך תקין ונסה שוב" },
-      };
-    }
-
-    const subject = String(body.subject || "").trim() || `${docTitle} — נס מולטימדיה`;
-    const html = buildOfficeEmailHtml({
-      heading: docTitle,
-      clientName,
-      docTitle,
-      message,
-      fileName: attachments[0]?.filename || null,
-      externalLink: fallbackLink,
-    });
-
-    try {
-      const sendRes = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${resendKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          from: "נס מולטימדיה <no-reply@nsmm.work>",
-          to: [to],
-          ...(ccEmails.length > 0 ? { cc: ccEmails } : {}),
-          reply_to: replyTo,
-          subject,
-          html,
-          ...(attachments.length > 0 ? { attachments } : {}),
-        }),
-      });
-      const rawText = await sendRes.text();
-      if (!sendRes.ok) {
-        let errJson = null;
-        try { errJson = rawText ? JSON.parse(rawText) : null; } catch { errJson = null; }
-        const reason = String(errJson?.message || errJson?.error || `HTTP ${sendRes.status}`).slice(0, 250);
-        return { status: 503, body: { ok: false, message: `שליחת המייל נכשלה: ${reason}` } };
-      }
-      return {
-        status: 200,
+        status: 409,
         body: {
-          ok: true,
-          to,
-          cc: ccEmails,
-          replyTo,
-          attached: attachments.length > 0,
+          ok: false,
+          message: "הוצאה זו מקושרת לתשלום לקבלן משנה — כדי לבטל אותה, לחץ על ״בטל תשלום״ בלשונית קבלני משנה",
         },
       };
+    }
+
+    await db.query(
+      `UPDATE public.accounting_employee_payrolls
+       SET status = 'draft', expense_id = NULL, updated_at = now()
+       WHERE expense_id = $1::uuid`,
+      [expId],
+    );
+    await db.query(
+      `UPDATE public.accounting_employee_reimbursements
+       SET status = 'pending', reimbursed_at = NULL, expense_id = NULL, updated_at = now()
+       WHERE expense_id = $1::uuid`,
+      [expId],
+    );
+    if (row.legacy_finance_entry_id) {
+      await db.query(`DELETE FROM public.finance_entries WHERE id = $1::uuid`, [row.legacy_finance_entry_id]).catch(() => null);
+    }
+    await db.query(`DELETE FROM public.accounting_expenses WHERE id = $1::uuid`, [expId]);
+    return { status: 200, body: { ok: true } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. קבצי חשבוניות וקבלות המצורפים להוצאה
+  // ---------------------------------------------------------------------------
+  const filesMatch = path.match(/^\/api\/accounting\/expenses\/([0-9a-fA-F-]{36})\/files$/);
+  if (filesMatch && method === "GET") {
+    const expId = filesMatch[1];
+    const files = await db.query(
+      `SELECT id::text AS id, expense_id::text AS expense_id, file_name, mime, size_bytes,
+              data_url, uploaded_by_name, created_at
+       FROM public.accounting_expense_files
+       WHERE expense_id = $1::uuid
+       ORDER BY created_at DESC`,
+      [expId],
+    );
+    return { status: 200, headers: { "cache-control": "no-store" }, body: { ok: true, files } };
+  }
+
+  if (filesMatch && method === "POST") {
+    const expId = filesMatch[1];
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+    try {
+      const fileId = await attachFileToExpense(db, expId, body, caller);
+      if (!fileId) {
+        return { status: 400, body: { ok: false, message: "לא התקבל קובץ תקין להעלאה" } };
+      }
+      return { status: 200, body: { ok: true, fileId } };
     } catch (err) {
-      console.error("[accounting-hub] resend error:", err?.message || err);
-      return { status: 503, body: { ok: false, message: "שגיאת תקשורת בשליחת המייל — נסה שוב" } };
+      return { status: 422, body: { ok: false, message: err.message || "העלאת הקובץ נכשלה" } };
     }
   }
 
-  return { status: 404, body: { ok: false, message: "נתיב הנה״ח לא נמצא" } };
+  const deleteFileMatch = path.match(/^\/api\/accounting\/expenses\/files\/([0-9a-fA-F-]{36})$/);
+  if (deleteFileMatch && method === "DELETE") {
+    const fileId = deleteFileMatch[1];
+    const deleted = await db.query(
+      `DELETE FROM public.accounting_expense_files WHERE id = $1::uuid RETURNING expense_id::text AS expense_id`,
+      [fileId],
+    );
+    const expId = deleted[0]?.expense_id;
+    if (expId) {
+      const rem = await db.query(
+        `SELECT count(*)::int AS cnt FROM public.accounting_expense_files WHERE expense_id = $1::uuid`,
+        [expId],
+      );
+      await db.query(
+        `UPDATE public.accounting_expenses SET has_invoice_file = $1 WHERE id = $2::uuid`,
+        [Number(rem[0]?.cnt || 0) > 0, expId],
+      );
+    }
+    return { status: 200, body: { ok: true } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. חוקי סיווג אוטומטיים לתדפיסי בנק ואשראי
+  // ---------------------------------------------------------------------------
+  if (path === "/api/accounting/expenses/rules" && method === "POST") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+    const keyword = String(body.keyword ?? "").trim().slice(0, 120);
+    if (!keyword) {
+      return { status: 400, body: { ok: false, message: "נא להזין מילת מפתח לזיהוי בתדפיס הבנק/אשראי" } };
+    }
+    const ruleId = toUuidOrNull(body.id) || crypto.randomUUID();
+    await db.query(
+      `INSERT INTO public.accounting_expense_rules (
+         id, keyword, vendor_display, cost_group, category, subcategory,
+         vat_mode, requires_invoice, default_vehicle_id, is_active
+       ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid, true)
+       ON CONFLICT (id) DO UPDATE SET
+         keyword = EXCLUDED.keyword,
+         vendor_display = EXCLUDED.vendor_display,
+         cost_group = EXCLUDED.cost_group,
+         category = EXCLUDED.category,
+         subcategory = EXCLUDED.subcategory,
+         vat_mode = EXCLUDED.vat_mode,
+         requires_invoice = EXCLUDED.requires_invoice,
+         default_vehicle_id = EXCLUDED.default_vehicle_id,
+         is_active = true`,
+      [
+        ruleId,
+        keyword,
+        String(body.vendor_display ?? "").trim().slice(0, 140) || keyword,
+        VALID_COST_GROUPS.includes(body.cost_group) ? body.cost_group : "overhead",
+        String(body.category || "general").trim().slice(0, 60),
+        String(body.subcategory ?? "").trim().slice(0, 100) || null,
+        VALID_VAT_MODES.includes(body.vat_mode) ? body.vat_mode : "standard",
+        body.requires_invoice !== undefined ? Boolean(body.requires_invoice) : true,
+        toUuidOrNull(body.default_vehicle_id),
+      ],
+    );
+    return { status: 200, body: { ok: true, id: ruleId } };
+  }
+
+  const ruleDeleteMatch = path.match(/^\/api\/accounting\/expenses\/rules\/([0-9a-fA-F-]{36})$/);
+  if (ruleDeleteMatch && method === "DELETE") {
+    await db.query(`DELETE FROM public.accounting_expense_rules WHERE id = $1::uuid`, [ruleDeleteMatch[1]]);
+    return { status: 200, body: { ok: true } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. הוצאות עובדים: תלושי שכר, פרילנסרים וקופת החזרים משעון הנוכחות
+  // ---------------------------------------------------------------------------
+  if (path === "/api/accounting/expenses/employees" && method === "GET") {
+    const rawMonth = url.searchParams.get("month") || currentMonthKey();
+    const monthKey = MONTH_KEY_RE.test(rawMonth) ? rawMonth : currentMonthKey();
+    const snapshot = await buildEmployeesMonthlySnapshot(db, monthKey);
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: { ok: true, ...snapshot },
+    };
+  }
+
+  if (path === "/api/accounting/expenses/employees/payroll" && method === "POST") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const monthKey = MONTH_KEY_RE.test(String(body.month_key || "")) ? String(body.month_key) : currentMonthKey();
+    const workerKey = String(body.worker_key || "").trim();
+    const workerName = String(body.worker_name || "").trim();
+    if (!workerKey || !workerName) {
+      return { status: 400, body: { ok: false, message: "חסרים פרטי עובד לשמירת השכר" } };
+    }
+
+    const empType = ["payslip", "freelancer_vat", "freelancer_exempt"].includes(body.employment_type)
+      ? body.employment_type
+      : "payslip";
+    const baseGross = Math.max(0, toMoney(body.base_gross));
+    const employerCost = empType === "payslip" ? Math.max(0, toMoney(body.employer_cost)) : 0;
+    const travelAndAdditions = Math.max(0, toMoney(body.travel_and_additions));
+    const netBeforeVat = toMoney(baseGross + employerCost + travelAndAdditions);
+
+    const postToExpenses = body.post_to_expenses === true;
+    if (postToExpenses && netBeforeVat <= 0) {
+      return { status: 400, body: { ok: false, message: "נא להזין סכום שכר / חשבונית גדול מאפס לפני רישום בהוצאות" } };
+    }
+
+    const existingRows = await db.query(
+      `SELECT id::text AS id, expense_id::text AS expense_id
+       FROM public.accounting_employee_payrolls
+       WHERE month_key = $1 AND worker_key = $2 LIMIT 1`,
+      [monthKey, workerKey],
+    );
+    const existing = existingRows[0] || null;
+    let expenseId = toUuidOrNull(existing?.expense_id);
+
+    const isFreelancer = empType !== "payslip";
+    const vatCalc = computeVatBreakdown({
+      amountNet: netBeforeVat,
+      inputMode: "net",
+      vatMode: empType === "freelancer_vat" ? "standard" : "exempt",
+      vatRate: empType === "freelancer_vat" ? 18 : 0,
+    });
+
+    if (postToExpenses) {
+      const expDate = toDateOrNull(body.expense_date) || `${monthKey}-28`;
+      const desc = isFreelancer
+        ? `חשבונית טכנאי/פרילנסר לחודש ${monthKey}`
+        : `שכר תלוש ועלות מעסיק לחודש ${monthKey} (${Number(body.reported_hours || 0)} שעות)`;
+      const subcat = isFreelancer ? "פרילנסר טכנאי (חשבונית)" : "שכר תלוש ועלות מעסיק";
+      const costGrp = isFreelancer ? "event_direct" : "payroll";
+
+      const existsInLedger = expenseId
+        ? await db.query(`SELECT id FROM public.accounting_expenses WHERE id = $1::uuid`, [expenseId]).then((r) => Boolean(r[0]))
+        : false;
+
+      if (existsInLedger) {
+        await db.query(
+          `UPDATE public.accounting_expenses
+           SET expense_date = $1::date,
+               charge_date = $1::date,
+               vendor_name = $2,
+               description = $3,
+               cost_group = $4,
+               category = 'employees',
+               subcategory = $5,
+               vat_mode = $6,
+               vat_rate = $7,
+               amount_net = $8,
+               vat_amount = $9,
+               amount_gross = $10,
+               invoice_number = $11,
+               requires_invoice = $12,
+               updated_at = now()
+           WHERE id = $13::uuid`,
+          [
+            expDate,
+            workerName,
+            desc,
+            costGrp,
+            subcat,
+            vatCalc.vatMode,
+            vatCalc.vatRate,
+            vatCalc.amountNet,
+            vatCalc.vatAmount,
+            vatCalc.amountGross,
+            String(body.invoice_number ?? "").trim() || null,
+            isFreelancer,
+            expenseId,
+          ],
+        );
+      } else {
+        expenseId = crypto.randomUUID();
+        await db.query(
+          `INSERT INTO public.accounting_expenses (
+             id, expense_date, charge_date, vendor_name, description,
+             cost_group, category, subcategory, vat_mode, vat_rate,
+             amount_net, vat_amount, amount_gross, payment_method, invoice_number,
+             payment_status, requires_invoice, crew_member_id, user_id,
+             payroll_month, source_type, notes, created_by, created_by_name
+           ) VALUES (
+             $1::uuid, $2::date, $2::date, $3, $4,
+             $5, 'employees', $6, $7, $8,
+             $9, $10, $11, 'bank_transfer', $12,
+             'paid', $13, $14::uuid, $15,
+             $16, $17, $18, $19, $20
+           )`,
+          [
+            expenseId,
+            expDate,
+            workerName,
+            desc,
+            costGrp,
+            subcat,
+            vatCalc.vatMode,
+            vatCalc.vatRate,
+            vatCalc.amountNet,
+            vatCalc.vatAmount,
+            vatCalc.amountGross,
+            String(body.invoice_number ?? "").trim() || null,
+            isFreelancer,
+            toUuidOrNull(body.crew_member_id),
+            body.user_id ? String(body.user_id) : null,
+            monthKey,
+            isFreelancer ? "freelancer" : "payroll",
+            String(body.notes ?? "").trim() || null,
+            caller.userId,
+            caller.fullName,
+          ],
+        );
+      }
+    }
+
+    const payrollId = existing?.id || crypto.randomUUID();
+    await db.query(
+      `INSERT INTO public.accounting_employee_payrolls (
+         id, month_key, worker_key, user_id, crew_member_id, worker_name,
+         employment_type, reported_hours, reported_shifts, reported_km, hourly_rate,
+         base_gross, employer_cost, travel_and_additions, total_cost,
+         invoice_number, status, expense_id, notes, updated_by_name, updated_at
+       ) VALUES (
+         $1::uuid, $2, $3, $4, $5::uuid, $6,
+         $7, $8, $9, $10, $11,
+         $12, $13, $14, $15,
+         $16, $17, $18::uuid, $19, $20, now()
+       )
+       ON CONFLICT (month_key, worker_key) DO UPDATE SET
+         employment_type = EXCLUDED.employment_type,
+         reported_hours = EXCLUDED.reported_hours,
+         reported_shifts = EXCLUDED.reported_shifts,
+         reported_km = EXCLUDED.reported_km,
+         hourly_rate = EXCLUDED.hourly_rate,
+         base_gross = EXCLUDED.base_gross,
+         employer_cost = EXCLUDED.employer_cost,
+         travel_and_additions = EXCLUDED.travel_and_additions,
+         total_cost = EXCLUDED.total_cost,
+         invoice_number = EXCLUDED.invoice_number,
+         status = EXCLUDED.status,
+         expense_id = COALESCE(EXCLUDED.expense_id, public.accounting_employee_payrolls.expense_id),
+         notes = EXCLUDED.notes,
+         updated_by_name = EXCLUDED.updated_by_name,
+         updated_at = now()`,
+      [
+        payrollId,
+        monthKey,
+        workerKey,
+        body.user_id ? String(body.user_id) : null,
+        toUuidOrNull(body.crew_member_id),
+        workerName,
+        empType,
+        Number(body.reported_hours || 0),
+        Number(body.reported_shifts || 0),
+        Number(body.reported_km || 0),
+        Number(body.hourly_rate || 0) || null,
+        baseGross,
+        employerCost,
+        travelAndAdditions,
+        vatCalc.amountGross,
+        String(body.invoice_number ?? "").trim() || null,
+        postToExpenses ? "posted" : (existing ? "draft" : "draft"),
+        expenseId,
+        String(body.notes ?? "").trim() || null,
+        caller.fullName,
+      ],
+    );
+
+    return { status: 200, body: { ok: true, payrollId, expenseId } };
+  }
+
+  if (path === "/api/accounting/expenses/employees/reimbursements" && method === "POST") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const reimbId = toUuidOrNull(body.id);
+    if (!reimbId) {
+      // יצירת בקשת החזר ידנית חדשה לעובד
+      const empName = String(body.employee_name ?? "").trim();
+      const amount = toMoney(body.amount_gross);
+      if (!empName || amount <= 0) {
+        return { status: 400, body: { ok: false, message: "נא להזין שם עובד וסכום החזר גדול מאפס" } };
+      }
+      const newId = crypto.randomUUID();
+      await db.query(
+        `INSERT INTO public.accounting_employee_reimbursements (
+           id, user_id, crew_member_id, employee_name, expense_date,
+           category_label, description, amount_gross, has_tax_invoice,
+           invoice_number, event_id, status, notes
+         ) VALUES (
+           $1::uuid, $2, $3::uuid, $4, $5::date,
+           $6, $7, $8, $9,
+           $10, $11::uuid, 'pending', $12
+         )`,
+        [
+          newId,
+          body.user_id ? String(body.user_id) : null,
+          toUuidOrNull(body.crew_member_id),
+          empName,
+          toDateOrNull(body.expense_date) || todayIso(),
+          String(body.category_label || "החזר הוצאות עובד").trim(),
+          String(body.description ?? "").trim() || null,
+          amount,
+          Boolean(body.has_tax_invoice),
+          String(body.invoice_number ?? "").trim() || null,
+          toUuidOrNull(body.event_id),
+          String(body.notes ?? "").trim() || null,
+        ],
+      );
+      return { status: 200, body: { ok: true, id: newId } };
+    }
+
+    // עדכון סטטוס החזר קיים (הוחזר לעובד -> רישום הוצאה אוטומטי / נכלל בתלוש / ביטול)
+    const rows = await db.query(
+      `SELECT * FROM public.accounting_employee_reimbursements WHERE id = $1::uuid LIMIT 1`,
+      [reimbId],
+    );
+    const current = rows[0];
+    if (!current) {
+      return { status: 404, body: { ok: false, message: "רשומת ההחזר לעובד לא נמצאה" } };
+    }
+
+    const nextStatus = ["pending", "reimbursed", "included_in_payroll", "dismissed"].includes(body.status)
+      ? body.status
+      : "reimbursed";
+    const hasTaxInv = body.has_tax_invoice !== undefined ? Boolean(body.has_tax_invoice) : Boolean(current.has_tax_invoice);
+    const invNum = body.invoice_number !== undefined
+      ? String(body.invoice_number ?? "").trim() || null
+      : current.invoice_number;
+
+    let expenseId = toUuidOrNull(current.expense_id);
+    let reimbursedAt = toDateOrNull(body.reimbursed_at) || todayIso();
+
+    if (nextStatus === "reimbursed") {
+      const calc = computeVatBreakdown({
+        amountGross: current.amount_gross,
+        inputMode: "gross",
+        vatMode: hasTaxInv ? "standard" : "exempt",
+        vatRate: hasTaxInv ? 18 : 0,
+      });
+      const desc = `החזר לעובד (${current.employee_name}): ${current.category_label}${current.description ? ` — ${current.description}` : ""}`;
+
+      if (!expenseId) {
+        expenseId = crypto.randomUUID();
+        await db.query(
+          `INSERT INTO public.accounting_expenses (
+             id, expense_date, charge_date, vendor_name, description,
+             cost_group, category, subcategory, vat_mode, vat_rate,
+             amount_net, vat_amount, amount_gross, payment_method, invoice_number,
+             payment_status, requires_invoice, event_id, crew_member_id, user_id,
+             source_type, created_by, created_by_name
+           ) VALUES (
+             $1::uuid, $2::date, $3::date, $4, $5,
+             $6, 'employees', 'החזר הוצאות עובד בשטח', $7, $8,
+             $9, $10, $11, $12, $13,
+             'paid', $14, $15::uuid, $16::uuid, $17,
+             'reimbursement', $18, $19
+           )`,
+          [
+            expenseId,
+            toDateOrNull(current.expense_date) || reimbursedAt,
+            reimbursedAt,
+            current.employee_name,
+            desc,
+            current.event_id ? "event_direct" : "payroll",
+            calc.vatMode,
+            calc.vatRate,
+            calc.amountNet,
+            calc.vatAmount,
+            calc.amountGross,
+            VALID_PAYMENT_METHODS.includes(body.payment_method) ? body.payment_method : "bit_paybox",
+            invNum,
+            hasTaxInv,
+            toUuidOrNull(current.event_id),
+            toUuidOrNull(current.crew_member_id),
+            current.user_id || null,
+            caller.userId,
+            caller.fullName,
+          ],
+        );
+      }
+    } else {
+      reimbursedAt = null;
+      if (expenseId) {
+        await db.query(`DELETE FROM public.accounting_expenses WHERE id = $1::uuid`, [expenseId]);
+        expenseId = null;
+      }
+    }
+
+    await db.query(
+      `UPDATE public.accounting_employee_reimbursements
+       SET status = $1,
+           has_tax_invoice = $2,
+           invoice_number = $3,
+           reimbursed_at = $4::date,
+           expense_id = $5::uuid,
+           updated_at = now()
+       WHERE id = $6::uuid`,
+      [nextStatus, hasTaxInv, invNum, reimbursedAt, expenseId, reimbId],
+    );
+
+    return { status: 200, body: { ok: true, expenseId } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. בוט ייבוא והתאמת תדפיסי בנק ואשראי (Preview + Commit)
+  // ---------------------------------------------------------------------------
+  if (path === "/api/accounting/expenses/preview-import" && method === "POST") {
+    await syncSubcontractorsAndLegacyExpenses(db);
+
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+    const rawRows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+
+    const [rules, existingExpenses] = await Promise.all([
+      db.query(
+        `SELECT id::text AS id, keyword, vendor_display, cost_group, category, subcategory,
+                vat_mode, requires_invoice, default_vehicle_id::text AS default_vehicle_id
+         FROM public.accounting_expense_rules
+         WHERE is_active = true`,
+      ),
+      db.query(
+        `SELECT id::text AS id, expense_date::text AS expense_date,
+                COALESCE(charge_date, expense_date)::text AS charge_date,
+                vendor_name, description, amount_gross, bank_reconciled, import_hash, source_type
+         FROM public.accounting_expenses
+         ORDER BY expense_date DESC
+         LIMIT 2000`,
+      ),
+    ]);
+
+    const importedHashes = new Set(existingExpenses.map((e) => e.import_hash).filter(Boolean));
+    const usedMatchIds = new Set();
+
+    const preview = rawRows.map((row, idx) => {
+      const date = toDateOrNull(row.date) || todayIso();
+      const chargeDate = toDateOrNull(row.charge_date) || date;
+      const desc = String(row.description ?? "").trim();
+      const amount = Math.abs(toMoney(row.amount));
+      const ref = String(row.reference ?? "").trim();
+      const hash = buildImportHash({ date, description: desc, amount, reference: ref });
+
+      if (importedHashes.has(hash)) {
+        return {
+          row_index: idx,
+          expense_date: date,
+          charge_date: chargeDate,
+          raw_description: desc,
+          amount_gross: amount,
+          reference: ref,
+          import_hash: hash,
+          match_status: "already_imported",
+          matched_expense: null,
+          vendor_name: desc,
+          cost_group: "overhead",
+          category: "general",
+          subcategory: "",
+          vat_mode: "standard",
+          requires_invoice: true,
+          vehicle_id: null,
+        };
+      }
+
+      // בדיקת שידוך לתשלום קיים (כמו העברה לקבלן משנה או חשבונית שכבר הוזנה) למניעת כפילות
+      const rowTime = Date.parse(`${chargeDate}T00:00:00Z`);
+      const matchedExisting = existingExpenses.find((ex) => {
+        if (ex.bank_reconciled || usedMatchIds.has(ex.id)) return false;
+        if (Math.abs(toMoney(ex.amount_gross) - amount) > 1) return false;
+        const exTime = Date.parse(`${ex.charge_date || ex.expense_date}T00:00:00Z`);
+        if (!Number.isFinite(rowTime) || !Number.isFinite(exTime)) return false;
+        const diffDays = Math.abs(rowTime - exTime) / 86_400_000;
+        return diffDays <= 16;
+      });
+
+      if (matchedExisting) {
+        usedMatchIds.add(matchedExisting.id);
+        return {
+          row_index: idx,
+          expense_date: date,
+          charge_date: chargeDate,
+          raw_description: desc,
+          amount_gross: amount,
+          reference: ref,
+          import_hash: hash,
+          match_status: "match_existing",
+          matched_expense: {
+            id: matchedExisting.id,
+            vendor_name: matchedExisting.vendor_name,
+            expense_date: matchedExisting.expense_date,
+            amount_gross: toMoney(matchedExisting.amount_gross),
+            source_type: matchedExisting.source_type,
+          },
+          vendor_name: matchedExisting.vendor_name,
+          cost_group: "event_direct",
+          category: "subcontractors",
+          subcategory: "",
+          vat_mode: "standard",
+          requires_invoice: true,
+          vehicle_id: null,
+        };
+      }
+
+      // בדיקת חוקי סיווג אוטומטיים
+      const lowerDesc = desc.toLowerCase();
+      const matchedRule = rules.find((r) => lowerDesc.includes(String(r.keyword || "").toLowerCase()));
+
+      if (matchedRule) {
+        return {
+          row_index: idx,
+          expense_date: date,
+          charge_date: chargeDate,
+          raw_description: desc,
+          amount_gross: amount,
+          reference: ref,
+          import_hash: hash,
+          match_status: "rule_matched",
+          rule_keyword: matchedRule.keyword,
+          matched_expense: null,
+          vendor_name: matchedRule.vendor_display || desc,
+          cost_group: matchedRule.cost_group,
+          category: matchedRule.category,
+          subcategory: matchedRule.subcategory || "",
+          vat_mode: matchedRule.vat_mode,
+          requires_invoice: matchedRule.requires_invoice,
+          vehicle_id: matchedRule.default_vehicle_id || null,
+        };
+      }
+
+      return {
+        row_index: idx,
+        expense_date: date,
+        charge_date: chargeDate,
+        raw_description: desc,
+        amount_gross: amount,
+        reference: ref,
+        import_hash: hash,
+        match_status: "needs_classification",
+        matched_expense: null,
+        vendor_name: desc.slice(0, 120) || "ספק מתדפיס",
+        cost_group: "overhead",
+        category: "general",
+        subcategory: "",
+        vat_mode: "standard",
+        requires_invoice: true,
+        vehicle_id: null,
+      };
+    });
+
+    return { status: 200, body: { ok: true, rows: preview } };
+  }
+
+  if (path === "/api/accounting/expenses/commit-import" && method === "POST") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+    const items = Array.isArray(body.items) ? body.items.slice(0, 500) : [];
+    const paymentMethod = VALID_PAYMENT_METHODS.includes(body.payment_method)
+      ? body.payment_method
+      : "credit_card";
+    const cardOrAccountRef = String(body.account_ref ?? "").trim().slice(0, 60);
+
+    let reconciledCount = 0;
+    let createdCount = 0;
+    let rulesCreatedCount = 0;
+
+    for (const item of items) {
+      if (!item || item.skip) continue;
+
+      if (item.action === "reconcile" && toUuidOrNull(item.matched_expense_id)) {
+        await db.query(
+          `UPDATE public.accounting_expenses
+           SET bank_reconciled = true,
+               bank_statement_ref = $1,
+               import_hash = COALESCE(import_hash, $2),
+               updated_at = now()
+           WHERE id = $3::uuid`,
+          [
+            `${item.expense_date || ""} · ${item.raw_description || ""}`.slice(0, 180),
+            item.import_hash || null,
+            item.matched_expense_id,
+          ],
+        );
+        reconciledCount += 1;
+        continue;
+      }
+
+      const amountGross = Math.abs(toMoney(item.amount_gross));
+      if (amountGross <= 0) continue;
+
+      const calc = computeVatBreakdown({
+        amountGross,
+        inputMode: "gross",
+        vatMode: item.vat_mode,
+        vatRate: item.vat_mode === "exempt" ? 0 : 18,
+      });
+
+      const expDate = toDateOrNull(item.expense_date) || todayIso();
+      const chgDate = toDateOrNull(item.charge_date) || expDate;
+      const vendorName = String(item.vendor_name || item.raw_description || "הוצאה מיובאת").trim().slice(0, 160);
+      const costGroup = VALID_COST_GROUPS.includes(item.cost_group) ? item.cost_group : "overhead";
+      const category = String(item.category || "general").trim().slice(0, 60);
+      const subcategory = String(item.subcategory ?? "").trim().slice(0, 100) || null;
+      const requiresInvoice = item.requires_invoice !== undefined ? Boolean(item.requires_invoice) : calc.vatMode !== "exempt";
+
+      await db.query(
+        `INSERT INTO public.accounting_expenses (
+           id, expense_date, charge_date, vendor_name, description,
+           cost_group, category, subcategory, vat_mode, vat_rate,
+           amount_net, vat_amount, amount_gross, payment_method, payment_ref,
+           payment_status, requires_invoice, bank_reconciled, bank_statement_ref,
+           event_id, vehicle_id, source_type, import_hash, created_by, created_by_name
+         ) VALUES (
+           $1::uuid, $2::date, $3::date, $4, $5,
+           $6, $7, $8, $9, $10,
+           $11, $12, $13, $14, $15,
+           'paid', $16, true, $17,
+           $18::uuid, $19::uuid, 'bank_import', $20, $21, $22
+         )`,
+        [
+          crypto.randomUUID(),
+          expDate,
+          chgDate,
+          vendorName,
+          String(item.raw_description ?? "").trim().slice(0, 400) || null,
+          costGroup,
+          category,
+          subcategory,
+          calc.vatMode,
+          calc.vatRate,
+          calc.amountNet,
+          calc.vatAmount,
+          calc.amountGross,
+          paymentMethod,
+          cardOrAccountRef || String(item.reference ?? "").trim().slice(0, 60) || null,
+          requiresInvoice,
+          String(item.raw_description ?? "").trim().slice(0, 180) || null,
+          toUuidOrNull(item.event_id),
+          toUuidOrNull(item.vehicle_id),
+          item.import_hash || null,
+          caller.userId,
+          caller.fullName,
+        ],
+      );
+      createdCount += 1;
+
+      if (item.save_as_rule && String(item.rule_keyword || item.raw_description || "").trim()) {
+        const kw = String(item.rule_keyword || item.raw_description).trim().slice(0, 80);
+        await db.query(
+          `INSERT INTO public.accounting_expense_rules (
+             id, keyword, vendor_display, cost_group, category, subcategory,
+             vat_mode, requires_invoice, default_vehicle_id, is_active
+           ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid, true)`,
+          [
+            crypto.randomUUID(),
+            kw,
+            vendorName,
+            costGroup,
+            category,
+            subcategory,
+            calc.vatMode,
+            requiresInvoice,
+            toUuidOrNull(item.vehicle_id),
+          ],
+        );
+        rulesCreatedCount += 1;
+      }
+    }
+
+    return {
+      status: 200,
+      body: { ok: true, createdCount, reconciledCount, rulesCreatedCount },
+    };
+  }
+
+  return { status: 404, body: { ok: false, message: "נתיב הוצאות לא נמצא" } };
 }
-// END OF FILE - server/accounting-hub.mjs
+// END OF FILE - server/expenses-hub.mjs
