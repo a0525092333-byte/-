@@ -22,6 +22,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Truck,
   Users,
   Wallet,
   type LucideIcon,
@@ -53,11 +54,19 @@ const ICONS: Record<string, LucideIcon> = {
   finance: Wallet,
   crew: HardHat,
   equipment: Boxes,
+  vehicles: Truck,
   users: ShieldCheck,
   settings: Settings,
 };
 
-type NavEntry = (typeof site.nav)[number];
+type VehiclesNavEntry = {
+  readonly to: "/vehicles";
+  readonly label: string;
+  readonly icon: string;
+  readonly module: Module;
+};
+
+type NavEntry = (typeof site.nav)[number] | VehiclesNavEntry;
 
 const RESTRICTED_LABELS: Record<string, string> = {
   "/": "הסיכום שלי",
@@ -75,6 +84,7 @@ const DEPARTMENT_MANAGER_ALLOWED_ROUTES = new Set([
   "/events",
   "/crew",
   "/equipment",
+  "/vehicles",
   "/quotes",
   "/office",
   "/attendance",
@@ -94,13 +104,26 @@ function useVisibleNav(
   const isDepartmentManager = (role as string) === "department_manager";
 
   return React.useMemo(() => {
-    const unifiedBase = site.nav
+    const unifiedBase: NavEntry[] = site.nav
       .filter((item) => item.to !== "/events" || isDepartmentManager)
       .map((item) =>
         item.to === "/finance"
           ? ({ ...item, label: "הנהלת חשבונות" } as unknown as NavEntry)
-          : item,
+          : (item as NavEntry),
       );
+
+    if (!unifiedBase.some((item) => item.to === "/vehicles")) {
+      const vehiclesEntry: VehiclesNavEntry = {
+        to: "/vehicles",
+        label: "רכבים",
+        icon: "vehicles",
+        module: "office",
+      };
+      const eqIdx = unifiedBase.findIndex((item) => item.to === "/equipment");
+      const officeIdx = unifiedBase.findIndex((item) => item.to === "/office");
+      const insertAt = eqIdx !== -1 ? eqIdx + 1 : officeIdx !== -1 ? officeIdx + 1 : unifiedBase.length;
+      unifiedBase.splice(insertAt, 0, vehiclesEntry);
+    }
 
     if (isSuperAdmin) return unifiedBase;
 
@@ -127,6 +150,9 @@ function useVisibleNav(
       return unifiedBase
         .filter((item) => {
           if (item.to === "/finance") return false;
+          if (item.to === "/vehicles") {
+            return role === "warehouse" || can("office", "edit") || can("equipment", "edit");
+          }
           return allowed.has(item.to) || (item.to === "/equipment" && can("equipment", "view"));
         })
         .map((item) => ({
@@ -140,6 +166,9 @@ function useVisibleNav(
 
     return unifiedBase.filter((item) => {
       if (item.module === "dashboard" || item.module === "settings") return true;
+      if (item.to === "/vehicles") {
+        return isAccountingManager || can("office", "view") || can("equipment", "view") || can("finance", "view");
+      }
       if (item.to === "/finance") return isAccountingManager || can("finance", "view");
       if (item.module === "users") return can("users", "view");
       return can(item.module as Module, "view");
