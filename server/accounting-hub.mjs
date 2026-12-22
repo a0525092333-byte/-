@@ -1,4 +1,5 @@
 import { OFFICIAL_OFFICE_EMAIL } from "./office-mail.mjs";
+import { handleExpensesHubApi } from "./expenses-hub.mjs";
 
 const OWNER_EMAIL = "a0525092333@gmail.com";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -276,6 +277,61 @@ export async function handleAccountingHubApi({ method, path, url, headers, json,
     return { status: caller.status || 403, body: { ok: false, message: caller.message } };
   }
 
+  const parsedUrl = url instanceof URL ? url : new URL(String(url || path), "http://localhost");
+
+  // ניתוב כל בקשות מרכז ההוצאות, שכר והחזרי עובדים וייבוא תדפיסי בנק/אשראי
+  if (path.startsWith("/api/accounting/expenses")) {
+    const expRes = await handleExpensesHubApi({
+      method,
+      path,
+      url: parsedUrl,
+      json,
+      db,
+      caller,
+    });
+    if (expRes) return expRes;
+  }
+
+  // צפייה מאובטחת בתמונת קבלה משעון הנוכחות עבור הנהלת חשבונות ומנהל
+  const receiptMatch = method === "GET" ? path.match(/^\/api\/accounting\/attendance-receipt\/([^/]+)$/) : null;
+  if (receiptMatch) {
+    const receiptId = decodeURIComponent(receiptMatch[1]).trim();
+    const tblRows = await db
+      .query(`
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name IN ('time_entry_receipts', 'attendance_receipts')
+        LIMIT 1
+      `)
+      .catch(() => []);
+    const tbl = tblRows[0]?.table_name;
+    if (!tbl) {
+      return { status: 404, body: { ok: false, message: "טבלת קבלות משמרת לא נמצאה" } };
+    }
+    const rows = await db
+      .query(`SELECT * FROM public.${tbl} WHERE id::text = $1 LIMIT 1`, [receiptId])
+      .catch(() => []);
+    if (!rows[0]) {
+      return { status: 404, body: { ok: false, message: "הקבלה לא נמצאה" } };
+    }
+    const r = rows[0];
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: {
+        ok: true,
+        receipt: {
+          id: String(r.id),
+          entry_id: r.entry_id ? String(r.entry_id) : null,
+          amount: Number(r.amount || 0),
+          description: r.description || "",
+          image_data_url: r.image_data_url || r.data_url || r.file_url || null,
+        },
+      },
+    };
+  }
+
   if (method === "GET" && path === "/api/accounting/hub-meta") {
     const [paperlessRows, fileCounts, docCounts] = await Promise.all([
       db
@@ -544,11 +600,11 @@ export async function handleAccountingHubApi({ method, path, url, headers, json,
             });
           }
         } else if (candidateUrl) {
-          const fullFetchUrl = candidateUrl.startsWith("/") ? `${url.origin}${candidateUrl}` : candidateUrl;
+          const fullFetchUrl = candidateUrl.startsWith("/") ? `${parsedUrl.origin}${candidateUrl}` : candidateUrl;
           const tryUrls = Array.from(
             new Set(
               [
-                shareUrl ? (shareUrl.startsWith("/") ? `${url.origin}${shareUrl}` : shareUrl) : "",
+                shareUrl ? (shareUrl.startsWith("/") ? `${parsedUrl.origin}${shareUrl}` : shareUrl) : "",
                 fullFetchUrl,
               ].filter(Boolean),
             ),
@@ -578,7 +634,7 @@ export async function handleAccountingHubApi({ method, path, url, headers, json,
           if (!attachments.length) {
             fallbackLink = shareUrl
               ? shareUrl.startsWith("/")
-                ? `${url.origin}${shareUrl}`
+                ? `${parsedUrl.origin}${shareUrl}`
                 : shareUrl
               : fullFetchUrl;
           }
