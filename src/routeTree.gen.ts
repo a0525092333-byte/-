@@ -13,6 +13,7 @@ import { Route as SetPasswordRouteImport } from './routes/set-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app.index'
+import { Route as AppVehiclesRouteImport } from './routes/_app.vehicles'
 import { Route as AppUsersRouteImport } from './routes/_app.users'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as AppSearchRouteImport } from './routes/_app.search'
@@ -55,6 +56,11 @@ const AppRoute = AppRouteImport.update({
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppVehiclesRoute = AppVehiclesRouteImport.update({
+  id: '/vehicles',
+  path: '/vehicles',
   getParentRoute: () => AppRoute,
 } as any)
 const AppUsersRoute = AppUsersRouteImport.update({
@@ -197,6 +203,7 @@ export interface FileRoutesByFullPath {
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRoute
   '/users': typeof AppUsersRoute
+  '/vehicles': typeof AppVehiclesRoute
   '/events/$id': typeof AppEventsIdRoute
   '/events/new': typeof AppEventsNewRoute
   '/quotes/$id': typeof AppQuotesIdRoute
@@ -223,6 +230,7 @@ export interface FileRoutesByTo {
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRoute
   '/users': typeof AppUsersRoute
+  '/vehicles': typeof AppVehiclesRoute
   '/': typeof AppIndexRoute
   '/events/$id': typeof AppEventsIdRoute
   '/events/new': typeof AppEventsNewRoute
@@ -254,6 +262,7 @@ export interface FileRoutesById {
   '/_app/search': typeof AppSearchRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/users': typeof AppUsersRoute
+  '/_app/vehicles': typeof AppVehiclesRoute
   '/_app/': typeof AppIndexRoute
   '/_app/events/$id': typeof AppEventsIdRoute
   '/_app/events/new': typeof AppEventsNewRoute
@@ -286,6 +295,7 @@ export interface FileRouteTypes {
     | '/search'
     | '/settings'
     | '/users'
+    | '/vehicles'
     | '/events/$id'
     | '/events/new'
     | '/quotes/$id'
@@ -312,6 +322,7 @@ export interface FileRouteTypes {
     | '/search'
     | '/settings'
     | '/users'
+    | '/vehicles'
     | '/'
     | '/events/$id'
     | '/events/new'
@@ -342,6 +353,7 @@ export interface FileRouteTypes {
     | '/_app/search'
     | '/_app/settings'
     | '/_app/users'
+    | '/_app/vehicles'
     | '/_app/'
     | '/_app/events/$id'
     | '/_app/events/new'
@@ -388,6 +400,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/vehicles': {
+      id: '/_app/vehicles'
+      path: '/vehicles'
+      fullPath: '/vehicles'
+      preLoaderRoute: typeof AppVehiclesRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/users': {
@@ -615,6 +634,7 @@ interface AppRouteChildren {
   AppSearchRoute: typeof AppSearchRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppUsersRoute: typeof AppUsersRoute
+  AppVehiclesRoute: typeof AppVehiclesRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
@@ -634,6 +654,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSearchRoute: AppSearchRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppUsersRoute: AppUsersRoute,
+  AppVehiclesRoute: AppVehiclesRoute,
   AppIndexRoute: AppIndexRoute,
 }
 
