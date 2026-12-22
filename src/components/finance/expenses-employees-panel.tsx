@@ -52,6 +52,7 @@ export type SavedWorkerPayroll = {
   reported_shifts: number;
   reported_km: number;
   hourly_rate: number | null;
+  min_daily_pay?: number | null;
   base_gross: number;
   employer_cost: number;
   travel_and_additions: number;
@@ -73,6 +74,7 @@ export type EmployeeMonthlyRow = {
   phone: string | null;
   is_active: boolean;
   hourly_rate: number;
+  min_daily_pay: number;
   km_rate: number;
   reported_hours: number;
   reported_shifts: number;
@@ -80,6 +82,9 @@ export type EmployeeMonthlyRow = {
   dispatch_days: number;
   dispatch_events: string[];
   reported_km: number;
+  estimated_hourly_pay?: number;
+  estimated_minimum_topup?: number;
+  minimum_days_count?: number;
   estimated_base_pay: number;
   estimated_travel_and_additions: number;
   payroll: SavedWorkerPayroll | null;
@@ -206,11 +211,13 @@ export function ExpensesEmployeesPanel({
     let totalShifts = 0;
     let totalKm = 0;
     let waitingClosureCount = 0;
+    let totalMinimumTopup = 0;
 
     for (const w of workers) {
       totalHours += w.reported_hours;
       totalShifts += w.reported_shifts;
       totalKm += w.reported_km;
+      totalMinimumTopup += Number(w.estimated_minimum_topup || 0);
 
       if (w.payroll?.status === "posted") {
         postedPayrollTotal += w.payroll.total_cost;
@@ -240,6 +247,7 @@ export function ExpensesEmployeesPanel({
       totalShifts,
       totalKm: Math.round(totalKm * 10) / 10,
       waitingClosureCount,
+      totalMinimumTopup: Math.round(totalMinimumTopup * 100) / 100,
       pendingReimbSum,
       pendingReimbCount,
       paidReimbSum,
@@ -300,6 +308,8 @@ export function ExpensesEmployeesPanel({
   function refreshAll() {
     void qc.invalidateQueries({ queryKey: ["accounting_expenses_employees"] });
     void qc.invalidateQueries({ queryKey: ["accounting_expenses"] });
+    void qc.invalidateQueries({ queryKey: ["crew_members"] });
+    void qc.invalidateQueries({ queryKey: ["profiles"] });
     notifyDataChanged("finance");
     onRefreshExpenses();
   }
@@ -397,8 +407,10 @@ export function ExpensesEmployeesPanel({
           >
             {kpis.waitingClosureCount > 0 ? `${num(kpis.waitingClosureCount)} עובדים` : "הכל סגור ✓"}
           </p>
-          <p className="mt-1 text-[11px] font-semibold text-muted-foreground">
-            עובדים עם שעות או שיבוץ שטרם נרשמו בהוצאות
+          <p className="num mt-1 text-[11px] font-semibold text-muted-foreground">
+            {kpis.totalMinimumTopup > 0
+              ? `כולל השלמות מינימום יומי: ${money(kpis.totalMinimumTopup)}`
+              : "עובדים עם שעות או שיבוץ שטרם נרשמו בהוצאות"}
           </p>
         </button>
 
@@ -653,6 +665,9 @@ export function ExpensesEmployeesPanel({
                     const p = w.payroll;
                     const empType = p?.employment_type || "payslip";
                     const estimatedTotal = w.estimated_base_pay + w.estimated_travel_and_additions;
+                    const minTopup = Number(w.estimated_minimum_topup || 0);
+                    const minDays = Number(w.minimum_days_count || 0);
+
                     return (
                       <tr key={w.worker_key} className="transition-colors hover:bg-muted/35">
                         {/* שם עובד ומסלול */}
@@ -672,7 +687,8 @@ export function ExpensesEmployeesPanel({
                           </div>
                           <p className="mt-0.5 text-[11px] text-muted-foreground">
                             {w.role_label}
-                            {w.hourly_rate > 0 ? ` · תעריף: ${money(w.hourly_rate)}/שעה` : ""}
+                            {w.hourly_rate > 0 ? ` · ${money(w.hourly_rate)}/שעה` : ""}
+                            {w.min_daily_pay > 0 ? ` · מינימום ${money(w.min_daily_pay)}/יום` : ""}
                           </p>
                         </td>
 
@@ -734,7 +750,13 @@ export function ExpensesEmployeesPanel({
                           ) : estimatedTotal > 0 ? (
                             <div>
                               <p className="num font-bold text-slate-800">~ {money(estimatedTotal)}</p>
-                              <p className="text-[10px] text-muted-foreground">הערכה משעות וק״מ (לפני עלות מעסיק)</p>
+                              {minTopup > 0 ? (
+                                <p className="num text-[10px] font-extrabold text-amber-800">
+                                  כולל {money(minTopup)} השלמת מינימום ({minDays} ימים)
+                                </p>
+                              ) : (
+                                <p className="text-[10px] text-muted-foreground">הערכה משעות וק״מ (לפני עלות מעסיק)</p>
+                              )}
                             </div>
                           ) : (
                             <span className="text-[11px] text-muted-foreground">ממתין להזנת סכום</span>
@@ -1035,6 +1057,9 @@ function WorkerPayrollDialog({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [employmentType, setEmploymentType] = useState<WorkerEmploymentType>("payslip");
+  const [hourlyRateInput, setHourlyRateInput] = useState("");
+  const [minDailyPayInput, setMinDailyPayInput] = useState("");
+  const [saveWorkerRates, setSaveWorkerRates] = useState(true);
   const [baseGross, setBaseGross] = useState("");
   const [employerCost, setEmployerCost] = useState("");
   const [travelAndAdditions, setTravelAndAdditions] = useState("");
@@ -1055,7 +1080,17 @@ function WorkerPayrollDialog({
     setError(null);
     setPendingFile(null);
     const p = worker.payroll;
+    const initRate = p?.hourly_rate && p.hourly_rate > 0 ? p.hourly_rate : worker.hourly_rate;
+    const initMin =
+      p?.min_daily_pay !== undefined && p?.min_daily_pay !== null
+        ? Number(p.min_daily_pay)
+        : Number(worker.min_daily_pay || 0);
+
     setEmploymentType(p?.employment_type || "payslip");
+    setHourlyRateInput(initRate > 0 ? String(initRate) : "");
+    setMinDailyPayInput(initMin > 0 ? String(initMin) : "");
+    setSaveWorkerRates(true);
+
     setBaseGross(
       p
         ? String(p.base_gross)
@@ -1075,6 +1110,29 @@ function WorkerPayrollDialog({
     setExpenseDate(todayISO().startsWith(monthKey) ? todayISO() : `${monthKey}-28`);
     setNotes(p?.notes ?? "");
   }, [worker, monthKey]);
+
+  function recalculateFromRates() {
+    if (!worker) return;
+    const r = Math.max(0, Number(hourlyRateInput) || 0);
+    const minDay = Math.max(0, Number(minDailyPayInput) || 0);
+    const hrs = Number(worker.reported_hours || 0);
+    const shifts = Math.max(1, Number(worker.reported_shifts || 0));
+
+    const hourlyTotal = r > 0 ? hrs * r : 0;
+    const avgHoursPerShift = shifts > 0 ? hrs / shifts : 0;
+    const avgHourlyPayPerShift = avgHoursPerShift * r;
+    const topup =
+      minDay > 0 && shifts > 0 && avgHourlyPayPerShift < minDay
+        ? (minDay - avgHourlyPayPerShift) * shifts
+        : 0;
+    const calcBase = Math.round((hourlyTotal + topup) * 100) / 100;
+    setBaseGross(String(calcBase));
+    toast.success(
+      topup > 0
+        ? `חושב ${money(calcBase)} (כולל ~${money(topup)} השלמת מינימום יומי)`
+        : `חושב ${money(calcBase)} לפי ${hrs} שעות × ${money(r)}`,
+    );
+  }
 
   const totals = useMemo(() => {
     const base = Math.max(0, Number(baseGross) || 0);
@@ -1122,7 +1180,9 @@ function WorkerPayrollDialog({
         reported_hours: worker.reported_hours,
         reported_shifts: worker.reported_shifts,
         reported_km: worker.reported_km,
-        hourly_rate: worker.hourly_rate,
+        hourly_rate: hourlyRateInput !== "" ? Number(hourlyRateInput) : worker.hourly_rate,
+        min_daily_pay: minDailyPayInput !== "" ? Number(minDailyPayInput) : 0,
+        save_worker_rates: saveWorkerRates,
         base_gross: Number(baseGross) || 0,
         employer_cost: employmentType === "payslip" ? Number(employerCost) || 0 : 0,
         travel_and_additions: Number(travelAndAdditions) || 0,
@@ -1202,11 +1262,71 @@ function WorkerPayrollDialog({
                 {worker.reported_hours} שעות · {worker.reported_shifts} משמרות · {worker.reported_km} ק״מ
               </span>
             </div>
+            {worker.estimated_minimum_topup && worker.estimated_minimum_topup > 0 ? (
+              <p className="num mt-1 font-extrabold text-amber-900">
+                ⚡ זוהו {worker.minimum_days_count || 1} ימים מתחת למינימום היומי — השלמה אוטומטית: {money(worker.estimated_minimum_topup)}
+              </p>
+            ) : null}
             {worker.dispatch_days > 0 ? (
               <p className="mt-1 text-[11px] font-semibold text-indigo-900">
                 ימי שיבוץ בלוח התפעול ({worker.dispatch_days}): {worker.dispatch_events.join(" · ")}
               </p>
             ) : null}
+          </div>
+
+          {/* הסכם שכר: תעריף שעתי + מינימום ליום עבודה */}
+          <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-black text-amber-950">הסכם שכר לעובד (תעריף שעתי ומינימום יומי)</span>
+              {worker.reported_hours > 0 ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 bg-white text-[11px] font-extrabold"
+                  onClick={recalculateFromRates}
+                >
+                  חשב מחדש משעות החודש
+                </Button>
+              ) : null}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="תעריף שעתי (₪)" htmlFor="wp-rate">
+                <Input
+                  id="wp-rate"
+                  type="number"
+                  min="0"
+                  step="any"
+                  inputMode="decimal"
+                  value={hourlyRateInput}
+                  onChange={(e) => setHourlyRateInput(e.target.value)}
+                  placeholder="לדוגמה: 50"
+                  className="num h-9 bg-white font-bold"
+                />
+              </Field>
+              <Field label="מינימום ליום עבודה (₪)" htmlFor="wp-min-day" hint="0 = ללא מינימום יומי">
+                <Input
+                  id="wp-min-day"
+                  type="number"
+                  min="0"
+                  step="any"
+                  inputMode="decimal"
+                  value={minDailyPayInput}
+                  onChange={(e) => setMinDailyPayInput(e.target.value)}
+                  placeholder="לדוגמה: 300"
+                  className="num h-9 bg-white font-bold"
+                />
+              </Field>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-amber-950">
+              <input
+                type="checkbox"
+                checked={saveWorkerRates}
+                onChange={(e) => setSaveWorkerRates(e.target.checked)}
+                className="size-3.5 rounded accent-indigo-600"
+              />
+              <span>שמור הסכם זה בכרטיס העובד לחודשים הבאים</span>
+            </label>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -1242,7 +1362,7 @@ function WorkerPayrollDialog({
                 htmlFor="wp-base"
                 hint={
                   worker.estimated_base_pay > 0
-                    ? `לפי שעון: ${money(worker.estimated_base_pay)}`
+                    ? `לפי שעון ומינימום: ${money(worker.estimated_base_pay)}`
                     : undefined
                 }
               >
