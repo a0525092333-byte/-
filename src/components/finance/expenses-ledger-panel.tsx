@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -306,6 +307,9 @@ export const GREGORIAN_MONTHS_LIST = [
   { num: "12", label: "דצמבר" },
 ] as const;
 
+const ALL_DOCUMENT_ACCEPT =
+  "application/pdf,image/*,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.bmp,.tif,.tiff,.xlsx,.xls,.csv,.docx,.doc,.txt,.html,.htm,.xml,.eml";
+
 export function categoryLabelHe(key: string): string {
   return EXPENSE_CATEGORIES_TREE.find((c) => c.key === key)?.label || key || "כללי";
 }
@@ -346,7 +350,33 @@ export async function authedExpensesFetch(url: string, init?: RequestInit): Prom
   });
 }
 
-function readRawFileAsDataUrl(file: File, forcedMime?: string): Promise<{ file_name: string; mime: string; data_url: string } | { error: string }> {
+function guessMimeFromFilename(fileName: string, fallbackType?: string): string {
+  const lower = (fileName || "").toLowerCase();
+  if (lower.endsWith(".pdf")) return "application/pdf";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".heic")) return "image/heic";
+  if (lower.endsWith(".heif")) return "image/heif";
+  if (lower.endsWith(".xlsx")) {
+    return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  }
+  if (lower.endsWith(".xls")) return "application/vnd.ms-excel";
+  if (lower.endsWith(".csv")) return "text/csv";
+  if (lower.endsWith(".docx")) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (lower.endsWith(".doc")) return "application/msword";
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+  if (lower.endsWith(".xml")) return "application/xml";
+  if (lower.endsWith(".txt") || lower.endsWith(".eml")) return "text/plain";
+  return fallbackType || "application/octet-stream";
+}
+
+function readRawFileAsDataUrl(
+  file: File,
+  forcedMime?: string,
+): Promise<{ file_name: string; mime: string; data_url: string } | { error: string }> {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -355,11 +385,11 @@ function readRawFileAsDataUrl(file: File, forcedMime?: string): Promise<{ file_n
         resolve({ error: "קריאת הקובץ נכשלה" });
         return;
       }
-      const mime = forcedMime || file.type || "application/pdf";
+      const mime = forcedMime || guessMimeFromFilename(file.name, file.type);
       let normalizedDataUrl = res;
       const commaIdx = res.indexOf(",");
-      if (forcedMime && commaIdx > 0) {
-        normalizedDataUrl = `data:${forcedMime};base64,${res.slice(commaIdx + 1)}`;
+      if (commaIdx > 0) {
+        normalizedDataUrl = `data:${mime};base64,${res.slice(commaIdx + 1)}`;
       }
       resolve({
         file_name: file.name || "invoice.pdf",
@@ -379,70 +409,325 @@ export async function prepareExpenseFilePayload(
   const isPdf = file.type === "application/pdf" || lowerName.endsWith(".pdf");
   const isImage =
     file.type.startsWith("image/") ||
-    /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(lowerName);
+    /\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?)$/i.test(lowerName);
 
   if (isImage && !isPdf) {
     try {
       const bmp = await createImageBitmap(file);
-      const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height, 1));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bmp.width * scale));
       canvas.height = Math.max(1, Math.round(bmp.height * scale));
       const ctx = canvas.getContext("2d");
       if (!ctx) return { error: "לא הצלחנו לעבד את תמונת החשבונית" };
+      // מילוי רקע לבן כדי שקובצי PNG שקופים לא יהפכו לשחורים בהמרה ל-JPEG
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-      let quality = 0.85;
+      let quality = 0.86;
       let dataUrl = canvas.toDataURL("image/jpeg", quality);
-      while (dataUrl.length > 2.6 * 1024 * 1024 && quality > 0.45) {
+      while (dataUrl.length > 3.2 * 1024 * 1024 && quality > 0.45) {
         quality -= 0.1;
         dataUrl = canvas.toDataURL("image/jpeg", quality);
       }
       const safeName = (file.name || "receipt").replace(/\.[^.]+$/, "") + ".jpg";
       return { file_name: safeName, mime: "image/jpeg", data_url: dataUrl };
     } catch {
-      if (file.size <= 5 * 1024 * 1024) {
-        const fallbackMime = lowerName.endsWith(".heic")
-          ? "image/heic"
-          : lowerName.endsWith(".png")
-            ? "image/png"
-            : file.type || "image/jpeg";
-        return readRawFileAsDataUrl(file, fallbackMime);
+      if (file.size <= 8 * 1024 * 1024) {
+        return readRawFileAsDataUrl(file, guessMimeFromFilename(file.name, file.type));
       }
       return { error: "קריאת התמונה נכשלה — נסה קובץ JPG או PNG" };
     }
   }
 
-  if (file.size > 5 * 1024 * 1024) {
-    return { error: "קובץ ה-PDF גדול מ-5MB — נא לבחור קובץ קטן יותר" };
+  if (file.size > 9 * 1024 * 1024) {
+    return { error: "הקובץ גדול מ-9MB — נא לבחור קובץ קטן יותר" };
   }
 
-  return readRawFileAsDataUrl(file, isPdf ? "application/pdf" : undefined);
+  return readRawFileAsDataUrl(file, guessMimeFromFilename(file.name, file.type));
 }
 
-async function extractPdfTextClientSide(file: File): Promise<string> {
-  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-  if (!isPdf) return "";
+function decodeBufferHebrewSmart(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder("windows-1255").decode(bytes);
+    } catch {
+      return new TextDecoder("iso-8859-8").decode(bytes);
+    }
+  }
+}
+
+async function extractPdfVisualAndText(
+  file: File,
+): Promise<{ aiImages: string[]; extractedText: string }> {
   try {
     const pdfjs = await import("pdfjs-dist");
     if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+      const major = Number(String(pdfjs.version || "4").split(".")[0]) || 4;
+      const ext = major >= 4 ? "mjs" : "js";
+      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.${ext}`;
     }
+
     const buf = await file.arrayBuffer();
     const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
-    const pagesToRead = Math.min(doc.numPages, 3);
-    const chunks: string[] = [];
-    for (let p = 1; p <= pagesToRead; p++) {
-      const page = await doc.getPage(p);
-      const content = await page.getTextContent();
-      const pageText = content.items
-        .map((it) => ("str" in it && typeof it.str === "string" ? it.str : ""))
-        .join(" ");
-      chunks.push(pageText);
+    const totalPages = doc.numPages;
+
+    // רינדור העמודים הראשונים + העמוד האחרון (קריטי לחשבוניות מרכזות שבהן ה״סה״כ לתשלום״ מופיע בסוף)
+    const imagePages = Array.from(
+      new Set([1, totalPages >= 2 ? 2 : 1, totalPages].filter((p) => p >= 1 && p <= totalPages)),
+    ).slice(0, 3);
+
+    const textPages = Array.from(
+      new Set(
+        [1, 2, 3, totalPages].filter((p) => p >= 1 && p <= totalPages),
+      ),
+    );
+
+    const aiImages: string[] = [];
+    for (const pNum of imagePages) {
+      try {
+        const page = await doc.getPage(pNum);
+        const baseVp = page.getViewport({ scale: 1 });
+        const scale = Math.min(
+          2.2,
+          Math.max(1.35, 1650 / Math.max(baseVp.width, baseVp.height, 1)),
+        );
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const renderParams = {
+          canvasContext: ctx,
+          viewport,
+          canvas,
+        };
+        await page.render(renderParams as Parameters<typeof page.render>[0]).promise;
+        aiImages.push(canvas.toDataURL("image/jpeg", 0.84));
+      } catch {
+        /* continue to next page */
+      }
     }
-    return chunks.join("\n").trim();
+
+    const textChunks: string[] = [];
+    for (const pNum of textPages) {
+      try {
+        const page = await doc.getPage(pNum);
+        const content = await page.getTextContent();
+        const lineBuckets = new Map<number, { x: number; str: string }[]>();
+
+        for (const item of content.items) {
+          if (!("str" in item) || typeof item.str !== "string") continue;
+          const cleanStr = item.str.trim();
+          if (!cleanStr) continue;
+          const tr = Array.isArray(item.transform) ? item.transform : [0, 0, 0, 0, 0, 0];
+          const x = Number(tr[4]) || 0;
+          const yBucket = Math.round((Number(tr[5]) || 0) / 4) * 4;
+          const bucket = lineBuckets.get(yBucket) ?? [];
+          bucket.push({ x, str: cleanStr });
+          lineBuckets.set(yBucket, bucket);
+        }
+
+        const sortedYs = Array.from(lineBuckets.keys()).sort((a, b) => b - a);
+        const pageLines = sortedYs.map((y) => {
+          const parts = lineBuckets.get(y) ?? [];
+          parts.sort((a, b) => b.x - a.x);
+          return parts.map((p) => p.str).join("  ");
+        });
+
+        textChunks.push(`--- עמוד ${pNum} מתוך ${totalPages} ---\n${pageLines.join("\n")}`);
+      } catch {
+        /* ignore text failure on single page */
+      }
+    }
+
+    return {
+      aiImages,
+      extractedText: textChunks.join("\n\n").trim(),
+    };
+  } catch {
+    return { aiImages: [], extractedText: "" };
+  }
+}
+
+async function extractSpreadsheetText(file: File): Promise<string> {
+  try {
+    const buf = await file.arrayBuffer();
+    const lower = file.name.toLowerCase();
+    let wb: XLSX.WorkBook;
+    if (lower.endsWith(".csv") || lower.endsWith(".txt")) {
+      const txt = decodeBufferHebrewSmart(buf);
+      wb = XLSX.read(txt, { type: "string" });
+    } else {
+      wb = XLSX.read(buf, { type: "array", codepage: 1255 });
+    }
+
+    const out: string[] = [];
+    for (const sheetName of wb.SheetNames.slice(0, 3)) {
+      const ws = wb.Sheets[sheetName];
+      if (!ws) continue;
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
+      const lines: string[] = [];
+      for (const r of rows.slice(0, 140)) {
+        const cells = (r ?? []).map((c) => String(c ?? "").trim()).filter(Boolean);
+        if (cells.length > 0) lines.push(cells.join(" | "));
+      }
+      if (lines.length > 0) {
+        out.push(`[גיליון: ${sheetName}]\n${lines.join("\n")}`);
+      }
+    }
+    return out.join("\n\n").slice(0, 7500);
   } catch {
     return "";
   }
+}
+
+async function extractDocxTextPureBrowser(file: File): Promise<string> {
+  try {
+    const buf = await file.arrayBuffer();
+    const view = new DataView(buf);
+    const bytes = new Uint8Array(buf);
+
+    // איתור End of Central Directory של ארכיון ה-ZIP בתוך קובץ ה-DOCX
+    let eocdOffset = -1;
+    const minSearch = Math.max(0, bytes.length - 65_557);
+    for (let i = bytes.length - 22; i >= minSearch; i--) {
+      if (view.getUint32(i, true) === 0x06054b50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset === -1) return "";
+
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    let cdPos = view.getUint32(eocdOffset + 16, true);
+    const decoder = new TextDecoder("utf-8");
+
+    for (let e = 0; e < totalEntries && cdPos + 46 <= bytes.length; e++) {
+      if (view.getUint32(cdPos, true) !== 0x02014b50) break;
+      const method = view.getUint16(cdPos + 10, true);
+      const compSize = view.getUint32(cdPos + 20, true);
+      const nameLen = view.getUint16(cdPos + 28, true);
+      const extraLen = view.getUint16(cdPos + 30, true);
+      const commentLen = view.getUint16(cdPos + 32, true);
+      const localHeaderOffset = view.getUint32(cdPos + 42, true);
+      const entryName = decoder.decode(bytes.subarray(cdPos + 46, cdPos + 46 + nameLen));
+
+      cdPos += 46 + nameLen + extraLen + commentLen;
+
+      if (entryName !== "word/document.xml") continue;
+      if (localHeaderOffset + 30 > bytes.length) return "";
+
+      const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      const compSlice = bytes.subarray(dataStart, dataStart + compSize);
+
+      let xml = "";
+      if (method === 0) {
+        xml = decoder.decode(compSlice);
+      } else if (method === 8) {
+        const DS = (
+          globalThis as unknown as {
+            DecompressionStream?: new (format: string) => {
+              writable: WritableStream<Uint8Array>;
+              readable: ReadableStream<Uint8Array>;
+            };
+          }
+        ).DecompressionStream;
+        if (!DS) return "";
+        const ds = new DS("deflate-raw");
+        const writer = ds.writable.getWriter();
+        void writer.write(compSlice);
+        void writer.close();
+        const decompressedBuf = await new Response(ds.readable).arrayBuffer();
+        xml = decoder.decode(decompressedBuf);
+      }
+
+      if (!xml) return "";
+      return xml
+        .replace(/<\/w:tc>/g, " | ")
+        .replace(/<\/w:tr>|<\/w:p>|<w:br\s*\/>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 7500);
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+async function extractHtmlOrPlainText(file: File): Promise<string> {
+  try {
+    const buf = await file.arrayBuffer();
+    const raw = decodeBufferHebrewSmart(buf);
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".html") || lower.endsWith(".htm") || /<html|<body|<table/i.test(raw)) {
+      return raw
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<\/(?:tr|p|div|li|h[1-6])>|<br\s*\/?>/gi, "\n")
+        .replace(/<\/t[dh]>/gi, " | ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 7500);
+    }
+    return raw.trim().slice(0, 7500);
+  } catch {
+    return "";
+  }
+}
+
+async function extractUniversalContentForAi(
+  file: File,
+  prepared: { file_name: string; mime: string; data_url: string },
+): Promise<{ aiImages: string[]; extractedText: string }> {
+  const lower = (file.name || "").toLowerCase();
+  const isPdf = file.type === "application/pdf" || lower.endsWith(".pdf");
+
+  if (isPdf) {
+    return extractPdfVisualAndText(file);
+  }
+
+  if (prepared.mime.startsWith("image/")) {
+    return { aiImages: [prepared.data_url], extractedText: "" };
+  }
+
+  if (/\.(xlsx|xls|csv)$/i.test(lower)) {
+    const extractedText = await extractSpreadsheetText(file);
+    return { aiImages: [], extractedText };
+  }
+
+  if (lower.endsWith(".docx")) {
+    const extractedText = await extractDocxTextPureBrowser(file);
+    return { aiImages: [], extractedText };
+  }
+
+  if (/\.(html?|xml|txt|eml|rtf)$/i.test(lower) || file.type.startsWith("text/")) {
+    const extractedText = await extractHtmlOrPlainText(file);
+    return { aiImages: [], extractedText };
+  }
+
+  return { aiImages: [], extractedText: "" };
 }
 
 export function ExpensesLedgerPanel({
@@ -1146,7 +1431,7 @@ export function ExpensesLedgerPanel({
                               title={
                                 e.has_invoice_file
                                   ? "צפה בקובץ החשבונית המצורף"
-                                  : "העלה וצרף PDF או צילום חשבונית"
+                                  : "העלה וצרף מסמך חשבונית"
                               }
                             >
                               {e.has_invoice_file ? (
@@ -1331,7 +1616,7 @@ export function ExpensesLedgerPanel({
         )}
       </div>
 
-      {/* חלון הוספת / עריכת הוצאה (עם פענוח חשבונית חכם) */}
+      {/* חלון הוספת / עריכת הוצאה (עם פענוח אוניברסלי חכם לכל סוגי הקבצים) */}
       <ExpenseFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
@@ -1425,7 +1710,8 @@ function ExpenseFormDialog({
     mime: string;
     data_url: string;
   } | null>(null);
-  const [rawPdfText, setRawPdfText] = useState("");
+  const [cachedAiImages, setCachedAiImages] = useState<string[]>([]);
+  const [cachedDocText, setCachedDocText] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
   const [aiParsing, setAiParsing] = useState(false);
   const [aiFilled, setAiFilled] = useState(false);
@@ -1442,7 +1728,8 @@ function ExpenseFormDialog({
     if (!open) return;
     setError(null);
     setPendingFile(null);
-    setRawPdfText("");
+    setCachedAiImages([]);
+    setCachedDocText("");
     setAiParsing(false);
     setAiFilled(false);
     setAiWarning(null);
@@ -1556,61 +1843,66 @@ function ExpenseFormDialog({
   function applyExtractedFields(ext: ParsedInvoiceFields, overwriteAll: boolean) {
     const shouldReplace = !expense || overwriteAll;
 
-    if (ext.vendor_name && (shouldReplace || !vendorName.trim())) {
-      setVendorName(ext.vendor_name);
-    }
-    if (ext.vendor_tax_id && (shouldReplace || !vendorTaxId.trim())) {
-      setVendorTaxId(ext.vendor_tax_id);
-    }
-    if (ext.invoice_number && (shouldReplace || !invoiceNumber.trim())) {
-      setInvoiceNumber(ext.invoice_number);
-    }
-    if (ext.expense_date && shouldReplace) {
-      setExpenseDate(ext.expense_date);
-      setChargeDate(ext.charge_date || ext.expense_date);
-    }
-    if (ext.category && shouldReplace) {
-      const validCat = EXPENSE_CATEGORIES_TREE.find((c) => c.key === ext.category);
-      if (validCat) {
-        setCategory(validCat.key);
-        setSubcategory(ext.subcategory || validCat.subcategories[0] || "");
+    if (shouldReplace) {
+      setVendorName(ext.vendor_name || "");
+      setVendorTaxId(ext.vendor_tax_id || "");
+      setInvoiceNumber(ext.invoice_number || "");
+      if (ext.expense_date) {
+        setExpenseDate(ext.expense_date);
+        setChargeDate(ext.charge_date || ext.expense_date);
       }
+      if (ext.category) {
+        const validCat = EXPENSE_CATEGORIES_TREE.find((c) => c.key === ext.category);
+        if (validCat) {
+          setCategory(validCat.key);
+          setSubcategory(ext.subcategory || validCat.subcategories[0] || "");
+        }
+      }
+      if (ext.cost_group) {
+        setCostGroup(ext.cost_group);
+      }
+      if (typeof ext.amount_gross === "number" && ext.amount_gross > 0) {
+        setInputMode("gross");
+        setAmountInput(String(ext.amount_gross));
+      } else {
+        setAmountInput("");
+      }
+      if (ext.vat_mode) {
+        setVatMode(ext.vat_mode);
+        const nextRate =
+          ext.vat_mode === "exempt" ? 0 : Number(ext.vat_rate) > 0 ? Number(ext.vat_rate) : 18;
+        setVatRate(String(nextRate));
+        setCustomVatAmount(
+          ext.vat_mode === "custom" && typeof ext.vat_amount === "number"
+            ? String(ext.vat_amount)
+            : "",
+        );
+      }
+      if (ext.payment_method) setPaymentMethod(ext.payment_method);
+      setPaymentRef(ext.payment_ref || "");
+      setVehicleId(ext.vehicle_id || "");
+      if (typeof ext.requires_invoice === "boolean") setRequiresInvoice(ext.requires_invoice);
+      setDescription(ext.description || "");
+      return;
     }
-    if (ext.cost_group && shouldReplace) {
-      setCostGroup(ext.cost_group);
-    }
-    if (typeof ext.amount_gross === "number" && ext.amount_gross > 0 && (shouldReplace || !(Number(amountInput) > 0))) {
+
+    // בעריכת הוצאה קיימת — משלים רק שדות ריקים אלא אם המשתמש ביקש דריסה מלאה
+    if (ext.vendor_name && !vendorName.trim()) setVendorName(ext.vendor_name);
+    if (ext.vendor_tax_id && !vendorTaxId.trim()) setVendorTaxId(ext.vendor_tax_id);
+    if (ext.invoice_number && !invoiceNumber.trim()) setInvoiceNumber(ext.invoice_number);
+    if (typeof ext.amount_gross === "number" && ext.amount_gross > 0 && !(Number(amountInput) > 0)) {
       setInputMode("gross");
       setAmountInput(String(ext.amount_gross));
     }
-    if (ext.vat_mode && shouldReplace) {
-      setVatMode(ext.vat_mode);
-      const nextRate = ext.vat_mode === "exempt" ? 0 : Number(ext.vat_rate) > 0 ? Number(ext.vat_rate) : 18;
-      setVatRate(String(nextRate));
-      if (ext.vat_mode === "custom" && typeof ext.vat_amount === "number") {
-        setCustomVatAmount(String(ext.vat_amount));
-      }
-    }
-    if (ext.payment_method && shouldReplace) {
-      setPaymentMethod(ext.payment_method);
-    }
-    if (ext.payment_ref && (shouldReplace || !paymentRef.trim())) {
-      setPaymentRef(ext.payment_ref);
-    }
-    if (ext.vehicle_id && (shouldReplace || !vehicleId)) {
-      setVehicleId(ext.vehicle_id);
-    }
-    if (typeof ext.requires_invoice === "boolean" && shouldReplace) {
-      setRequiresInvoice(ext.requires_invoice);
-    }
-    if (ext.description && (shouldReplace || !description.trim())) {
-      setDescription(ext.description);
-    }
+    if (ext.payment_ref && !paymentRef.trim()) setPaymentRef(ext.payment_ref);
+    if (ext.vehicle_id && !vehicleId) setVehicleId(ext.vehicle_id);
+    if (ext.description && !description.trim()) setDescription(ext.description);
   }
 
   async function runSmartExtract(
     preparedFile: { file_name: string; mime: string; data_url: string },
-    pdfText: string,
+    aiImages: string[],
+    docText: string,
     forceOverwriteAll: boolean,
   ) {
     setAiParsing(true);
@@ -1618,13 +1910,18 @@ function ExpenseFormDialog({
     setDuplicateNotice(null);
 
     try {
+      const sendRawDataUrl =
+        aiImages.length === 0 &&
+        (preparedFile.mime === "application/pdf" || preparedFile.mime.startsWith("image/"));
+
       const res = await authedExpensesFetch("/api/accounting/expenses/parse-invoice", {
         method: "POST",
         body: JSON.stringify({
           file_name: preparedFile.file_name,
           mime: preparedFile.mime,
-          data_url: preparedFile.data_url,
-          extracted_text: pdfText,
+          ...(aiImages.length > 0 ? { ai_images: aiImages } : {}),
+          ...(sendRawDataUrl ? { data_url: preparedFile.data_url } : {}),
+          extracted_text: docText,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -1654,8 +1951,8 @@ function ExpenseFormDialog({
 
       toast.success(
         summaryParts.length > 0
-          ? `החשבונית פוענחה אוטומטית: ${summaryParts.join(" · ")}`
-          : "החשבונית צורפה והנתונים שהתגלו מולאו בטופס",
+          ? `המסמך פוענח אוטומטית: ${summaryParts.join(" · ")}`
+          : "המסמך צורף והנתונים שהתגלו מולאו בטופס",
       );
     } catch {
       setAiWarning("הקובץ צורף בהצלחה — שגיאת תקשורת בפענוח האוטומטי");
@@ -1666,20 +1963,20 @@ function ExpenseFormDialog({
 
   async function processPickedFile(file: File) {
     setFileBusy(true);
-    const [prepared, pdfText] = await Promise.all([
-      prepareExpenseFilePayload(file),
-      extractPdfTextClientSide(file),
-    ]);
-    setFileBusy(false);
-
+    const prepared = await prepareExpenseFilePayload(file);
     if ("error" in prepared) {
+      setFileBusy(false);
       toast.error(prepared.error);
       return;
     }
 
+    const { aiImages, extractedText } = await extractUniversalContentForAi(file, prepared);
+    setFileBusy(false);
+
     setPendingFile(prepared);
-    setRawPdfText(pdfText);
-    await runSmartExtract(prepared, pdfText, !expense);
+    setCachedAiImages(aiImages);
+    setCachedDocText(extractedText);
+    await runSmartExtract(prepared, aiImages, extractedText, !expense);
   }
 
   async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -1772,7 +2069,7 @@ function ExpenseFormDialog({
         if (!busy && !isScanning) onOpenChange(v);
       }}
       title={expense ? "עריכת הוצאה" : "רישום הוצאה חדשה"}
-      description="סיווג קטגוריה, חילוץ מע״מ אוטומטי, שיוך לרכב או לאירוע ופענוח חכם של קובץ החשבונית"
+      description="סיווג קטגוריה, חילוץ מע״מ אוטומטי, שיוך לרכב או לאירוע ופענוח חכם של כל סוגי קובצי החשבוניות"
       size="lg"
       footer={
         <div className="flex justify-end gap-2">
@@ -1798,12 +2095,12 @@ function ExpenseFormDialog({
         <input
           ref={fileInputRef}
           type="file"
-          accept="application/pdf,image/*"
+          accept={ALL_DOCUMENT_ACCEPT}
           onChange={onPickFile}
           className="hidden"
         />
 
-        {/* תיבה חכמה בראש הטופס להעלאה/גרירה ומילוי אוטומטי של כל השדות */}
+        {/* תיבה חכמה בראש הטופס להעלאה/גרירה ומילוי אוטומטי מכל סוג קובץ */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -1829,7 +2126,11 @@ function ExpenseFormDialog({
               {isScanning ? (
                 <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-950">
                   <Loader2 className="size-4 shrink-0 animate-spin text-indigo-700" />
-                  <span>קורא ומפענח את החשבונית באמצעות AI — ממלא ספק, סכום, מע״מ, תאריך וקטגוריה…</span>
+                  <span>
+                    {fileBusy
+                      ? "מעבד את עמודי המסמך לקריאה חכמה…"
+                      : "מפענח חשבונית ב-AI — מחלץ ספק, מס׳ חשבונית, סכומים, מע״מ וקטגוריה…"}
+                  </span>
                 </div>
               ) : pendingFile ? (
                 <div className="space-y-0.5">
@@ -1838,7 +2139,7 @@ function ExpenseFormDialog({
                     <span className="truncate">{pendingFile.file_name}</span>
                     {aiFilled ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200/80 px-2 py-0.5 text-[10px] font-black text-emerald-950">
-                        <Sparkles className="size-2.5" /> פוענח אוטומטית
+                        <Sparkles className="size-2.5" /> פוענח אוטומטית ב-AI
                       </span>
                     ) : null}
                   </div>
@@ -1850,10 +2151,10 @@ function ExpenseFormDialog({
                 <div className="space-y-0.5">
                   <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
                     <Sparkles className="size-4 shrink-0 text-indigo-700" />
-                    <span>מילוי אוטומטי חכם מחשבונית (PDF או תמונה)</span>
+                    <span>מילוי אוטומטי חכם מכל קובץ (PDF, תמונה, Excel, Word, HTML)</span>
                   </p>
                   <p className="text-[11px] font-medium text-muted-foreground">
-                    בחר או גרור לכאן קובץ חשבונית / צילום קבלה — המערכת תחלץ ספק, ח.פ., מס׳ חשבונית, תאריך, סכום, מע״מ וקטגוריה
+                    בחר או גרור לכאן חשבונית מס, חשבונית מרכזת או צילום קבלה — כל השדות בטופס יתמלאו בעצמם
                   </p>
                 </div>
               )}
@@ -1921,19 +2222,34 @@ function ExpenseFormDialog({
           ) : null}
 
           {pendingFile && showDocPreview ? (
-            <div className="mt-3 overflow-hidden rounded-lg border border-border bg-white p-2">
-              {pendingFile.mime.includes("pdf") ? (
+            <div className="mt-3 max-h-80 overflow-y-auto rounded-lg border border-border bg-white p-2">
+              {cachedAiImages.length > 0 ? (
+                <div className="space-y-2">
+                  {cachedAiImages.map((imgSrc, idx) => (
+                    <img
+                      key={idx}
+                      src={imgSrc}
+                      alt={`${pendingFile.file_name} - עמוד ${idx + 1}`}
+                      className="mx-auto max-w-full rounded border border-border/60 object-contain"
+                    />
+                  ))}
+                </div>
+              ) : pendingFile.mime.includes("pdf") ? (
                 <iframe
                   src={pendingFile.data_url}
                   title={pendingFile.file_name}
                   className="h-72 w-full rounded border border-border"
                 />
-              ) : (
+              ) : pendingFile.mime.startsWith("image/") ? (
                 <img
                   src={pendingFile.data_url}
                   alt={pendingFile.file_name}
                   className="mx-auto max-h-72 w-auto rounded object-contain"
                 />
+              ) : (
+                <pre className="whitespace-pre-wrap text-[11px] leading-relaxed text-slate-800">
+                  {cachedDocText || pendingFile.file_name}
+                </pre>
               )}
             </div>
           ) : null}
@@ -1957,7 +2273,7 @@ function ExpenseFormDialog({
               id="ex-inv"
               value={invoiceNumber}
               onChange={(e) => setInvoiceNumber(e.target.value)}
-              placeholder="לדוגמה: 104892"
+              placeholder="לדוגמה: SI266020039"
               className="num h-10"
             />
           </Field>
@@ -2204,12 +2520,12 @@ function ExpenseFormDialog({
                 <Sparkles className="size-4 text-indigo-700" />
               )}
               {isScanning
-                ? "מפענח חשבונית…"
+                ? "מפענח מסמך…"
                 : pendingFile
                   ? `נבחר: ${pendingFile.file_name}`
                   : expense?.has_invoice_file
-                    ? "הוסף / סרוק חשבונית נוספת"
-                    : "צרף חשבונית (PDF או תמונה) — מילוי חכם"}
+                    ? "הוסף / סרוק מסמך נוסף"
+                    : "צרף חשבונית (PDF / תמונה / מסמך) — מילוי חכם"}
             </Button>
 
             {pendingFile && !isScanning ? (
@@ -2218,7 +2534,9 @@ function ExpenseFormDialog({
                 size="sm"
                 variant="ghost"
                 className="h-8 px-2 text-xs font-bold text-indigo-800"
-                onClick={() => void runSmartExtract(pendingFile, rawPdfText, true)}
+                onClick={() =>
+                  void runSmartExtract(pendingFile, cachedAiImages, cachedDocText, true)
+                }
                 title="הרץ שוב פענוח חכם ודרוס את כל השדות בטופס"
               >
                 <RefreshCw className="size-3.5" /> סרוק מחדש
@@ -2348,7 +2666,7 @@ function ExpenseFilesDialog({
             <input
               ref={uploadInputRef}
               type="file"
-              accept="application/pdf,image/*"
+              accept={ALL_DOCUMENT_ACCEPT}
               onChange={handleUpload}
               className="hidden"
             />
@@ -2359,7 +2677,7 @@ function ExpenseFilesDialog({
               onClick={() => uploadInputRef.current?.click()}
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
-              {uploading ? "מעלה…" : "העלה חשבונית (PDF / תמונה)"}
+              {uploading ? "מעלה…" : "העלה מסמך (PDF / תמונה / קובץ)"}
             </Button>
           </div>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -2377,7 +2695,7 @@ function ExpenseFilesDialog({
           <FileText className="mx-auto mb-2 size-7 text-muted-foreground" />
           <p className="text-sm font-bold text-foreground">טרם צורפה חשבונית להוצאה זו</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            לחץ על הכפתור למטה להעלאת קובץ PDF או צילום קבלה מהטלפון
+            לחץ על הכפתור למטה להעלאת PDF, צילום קבלה מהטלפון או קובץ מסמך
           </p>
         </div>
       ) : (
@@ -2412,12 +2730,16 @@ function ExpenseFilesDialog({
                   title={f.file_name}
                   className="h-[440px] w-full rounded-lg border border-border bg-white"
                 />
-              ) : (
+              ) : f.mime.startsWith("image/") ? (
                 <img
                   src={f.data_url}
                   alt={f.file_name}
                   className="mx-auto max-h-[440px] w-auto rounded-lg object-contain"
                 />
+              ) : (
+                <div className="rounded-lg border border-border bg-white px-4 py-6 text-center text-xs text-muted-foreground">
+                  קובץ מסמך מצורף ({f.file_name}) — לחץ על ״הורד״ לפתיחה
+                </div>
               )}
             </div>
           ))}
