@@ -8,8 +8,9 @@ import {
   Building2,
   CalendarDays,
   CheckCircle2,
+  Clock,
+  CreditCard,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   FileCheck2,
@@ -47,6 +48,9 @@ export type ReconciliationSummary = {
   excluded_count: number;
   equipment_total_net: number;
   equipment_total_gross: number;
+  paid_separately_count?: number;
+  paid_separately_net?: number;
+  paid_separately_gross?: number;
   events_total_net: number;
   events_total_gross: number;
   paid_to_vendor_net: number;
@@ -93,13 +97,19 @@ export type ReconciliationDocChip = {
   fetch_url: string | null;
 };
 
+export type ExpenseSettlementMode =
+  | "paid_separately"
+  | "open_proforma"
+  | "open_tax_invoice"
+  | "settled_by_offset";
+
 export type ReconciliationLedgerRow = {
   row_key: string;
   line_number?: number;
   source_kind: "manual" | "event" | "quote" | "expense" | "subcontractor";
   source_id: string;
   tx_date: string;
-  category_kind: "opening" | "transfer" | "equipment" | "event";
+  category_kind: "opening" | "transfer" | "equipment" | "event" | "paid_separately";
   entry_type: string;
   source_badge: string;
   title: string;
@@ -110,6 +120,13 @@ export type ReconciliationLedgerRow = {
   vendor_credit_gross: number;
   our_credit_net: number;
   our_credit_gross: number;
+  is_paid_separately?: boolean;
+  settlement_mode?: ExpenseSettlementMode | null;
+  doc_kind?: "tax_invoice" | "proforma" | null;
+  payment_status?: string | null;
+  payment_method?: string | null;
+  paid_separately_net?: number;
+  paid_separately_gross?: number;
   vat_mode: string;
   event_id: string | null;
   event_status: string | null;
@@ -138,6 +155,9 @@ type UnlinkedExpenseOption = {
   expense_date: string;
   vendor_name: string;
   description: string | null;
+  doc_kind?: "tax_invoice" | "proforma";
+  payment_status?: string;
+  payment_method?: string;
   amount_net: number;
   amount_gross: number;
   invoice_number: string | null;
@@ -173,8 +193,8 @@ const MANUAL_ENTRY_TYPE_OPTIONS: {
   },
   {
     value: "equipment_order",
-    label: "הזמנת ציוד / שירות מהספק",
-    directionHint: "לטובת הספק — מגדיל את הסכום שמגיע לספק",
+    label: "הזמנת ציוד / חשבון עסקה מהספק (לקיזוז)",
+    directionHint: "לטובת הספק — מגדיל את הסכום שמגיע לספק בהתחשבנות",
     defaultInputMode: "net",
   },
   {
@@ -238,6 +258,12 @@ function formatBalanceText(balance: number): {
 }
 
 function sourceBadgeStyle(row: ReconciliationLedgerRow): string {
+  if (row.is_paid_separately || row.category_kind === "paid_separately") {
+    return "border-slate-300 bg-slate-100 text-slate-700";
+  }
+  if (row.settlement_mode === "open_proforma") {
+    return "border-purple-300 bg-purple-50 text-purple-900";
+  }
   if (row.category_kind === "equipment") {
     return "border-rose-200 bg-rose-50 text-rose-900";
   }
@@ -270,10 +296,13 @@ export function VendorReconciliationPanel({
     }
   });
 
-  // ברירת מחדל: לפני מע״מ (בהתאם לבחירת המשתמש)
+  // ברירת מחדל: לפני מע״מ
   const [vatDisplay, setVatDisplay] = useState<"net" | "gross">("net");
   const [yearFilter, setYearFilter] = useState<string>("all");
-  const [kindFilter, setKindFilter] = useState<"all" | "equipment" | "event" | "transfer">("all");
+  const [kindFilter, setKindFilter] = useState<
+    "all" | "equipment" | "event" | "transfer" | "paid_separately"
+  >("all");
+  const [showPaidSeparately, setShowPaidSeparately] = useState<boolean>(true);
   const [search, setSearch] = useState("");
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -365,10 +394,18 @@ export function VendorReconciliationPanel({
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allRows.filter((r) => {
+      if (!showPaidSeparately && r.is_paid_separately && kindFilter !== "paid_separately") {
+        return false;
+      }
       if (yearFilter !== "all" && !String(r.tx_date || "").startsWith(yearFilter)) {
         return false;
       }
-      if (kindFilter === "equipment" && r.category_kind !== "equipment") return false;
+      if (kindFilter === "equipment" && (r.category_kind !== "equipment" || r.is_paid_separately)) {
+        return false;
+      }
+      if (kindFilter === "paid_separately" && !r.is_paid_separately) {
+        return false;
+      }
       if (kindFilter === "event" && r.category_kind !== "event") return false;
       if (
         kindFilter === "transfer" &&
@@ -392,7 +429,7 @@ export function VendorReconciliationPanel({
       }
       return true;
     });
-  }, [allRows, yearFilter, kindFilter, search]);
+  }, [allRows, showPaidSeparately, yearFilter, kindFilter, search]);
 
   function handleDocChipClick(doc: ReconciliationDocChip) {
     if (doc.fetch_url) {
@@ -413,6 +450,41 @@ export function VendorReconciliationPanel({
     if (doc.url) {
       window.open(doc.url, "_blank", "noopener,noreferrer");
     }
+  }
+
+  async function handleChangeExpenseSettlementMode(
+    row: ReconciliationLedgerRow,
+    nextMode: ExpenseSettlementMode,
+  ) {
+    if (!row.expense_id) return;
+    setRowBusyKey(row.row_key);
+    const res = await authedExpensesFetch(
+      "/api/accounting/reconciliations/expense-settlement",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          expense_id: row.expense_id,
+          mode: nextMode,
+        }),
+      },
+    );
+    const data = await res.json().catch(() => null);
+    setRowBusyKey(null);
+
+    if (!res.ok || !data?.ok) {
+      toast.error(data?.message || "עדכון מצב ההתחשבנות של השורה נכשל");
+      return;
+    }
+
+    const modeMessages: Record<ExpenseSettlementMode, string> = {
+      paid_separately: "סומן כ״שולם בנפרד״ — השורה אינה מקזזת את יתרת החוב בכרטסת",
+      open_proforma: "סומן כ״חשבון עסקה (טרם שולם)״ — נכנס לקיזוז בכרטסת",
+      open_tax_invoice: "סומן כ״חשבונית מס (טרם שולם)״ — נכנס לקיזוז בכרטסת",
+      settled_by_offset: "סומן כ״חשבונית מס שקוזזה בהתחשבנות״",
+    };
+    toast.success(modeMessages[nextMode]);
+    notifyDataChanged("finance");
+    refreshReconciliation();
   }
 
   async function handleQuickExpenseFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -524,21 +596,23 @@ export function VendorReconciliationPanel({
     const header = [
       "#",
       "תאריך",
-      "סוג תנועה",
+      "סוג תנועה ומצב תשלום",
       "פירוט",
       "אסמכתא / מסמך",
-      `לטובת הספק - הזמנת ציוד (${modeTitle})`,
-      `לטובתנו - ביצוע אירוע / תשלום (${modeTitle})`,
+      `לטובת הספק - לקיזוז (${modeTitle})`,
+      `לטובתנו - אירוע / תשלום (${modeTitle})`,
       `יתרה מצטברת (${modeTitle})`,
       "כיוון יתרה",
+      "שולם בנפרד (ללא קיזוז)",
     ];
     const lines = filteredRows.map((r, idx) => {
       const vAmt = isNet ? r.vendor_credit_net : r.vendor_credit_gross;
       const oAmt = isNet ? r.our_credit_net : r.our_credit_gross;
+      const sepAmt = isNet ? (r.paid_separately_net ?? 0) : (r.paid_separately_gross ?? 0);
       const bal = isNet ? r.running_balance_net : r.running_balance_gross;
       const balMeta = formatBalanceText(bal);
       return [
-        r.line_number ?? idx + 1,
+        idx + 1,
         dateShort(r.tx_date),
         r.source_badge,
         [r.title, r.subtitle].filter(Boolean).join(" - "),
@@ -547,6 +621,7 @@ export function VendorReconciliationPanel({
         oAmt > 0 ? oAmt : "",
         bal,
         balMeta.shortTag,
+        r.is_paid_separately && sepAmt > 0 ? sepAmt : "",
       ];
     });
     const csv = [header, ...lines]
@@ -572,15 +647,21 @@ export function VendorReconciliationPanel({
     const finalBal = isNet ? summary.balance_net : summary.balance_gross;
     const balMeta = formatBalanceText(finalBal);
 
-    const rowsHtml = filteredRows
+    // בהדפסת כרטסת להתחשבנות מול הספק מציגים רק תנועות שמשפיעות על היתרה (או מה שמוצג כרגע אם בחר במפורש)
+    const rowsForPrint = showPaidSeparately
+      ? filteredRows
+      : filteredRows.filter((r) => !r.is_paid_separately);
+
+    const rowsHtml = rowsForPrint
       .map((r, idx) => {
         const vAmt = isNet ? r.vendor_credit_net : r.vendor_credit_gross;
         const oAmt = isNet ? r.our_credit_net : r.our_credit_gross;
+        const sepAmt = isNet ? (r.paid_separately_net ?? 0) : (r.paid_separately_gross ?? 0);
         const bal = isNet ? r.running_balance_net : r.running_balance_gross;
         const rowBalMeta = formatBalanceText(bal);
         const docText = r.documents.map((d) => d.label).join(", ") || r.reference_number || "—";
-        return `<tr>
-          <td>${r.line_number ?? idx + 1}</td>
+        return `<tr style="${r.is_paid_separately ? "background:#f8fafc;color:#64748b" : ""}">
+          <td>${idx + 1}</td>
           <td>${escapePrintHtml(dateShort(r.tx_date))}</td>
           <td>${escapePrintHtml(r.source_badge)}</td>
           <td>
@@ -588,7 +669,15 @@ export function VendorReconciliationPanel({
             ${r.subtitle ? `<div style="font-size:11px;color:#64748b">${escapePrintHtml(r.subtitle)}</div>` : ""}
           </td>
           <td style="font-size:11px">${escapePrintHtml(docText)}</td>
-          <td style="color:#be123c;font-weight:700">${vAmt > 0 ? escapePrintHtml(money(vAmt)) : "—"}</td>
+          <td style="color:${r.is_paid_separately ? "#64748b" : "#be123c"};font-weight:700">
+            ${
+              r.is_paid_separately
+                ? `₪0 <div style="font-size:10px;font-weight:600">(שולם בנפרד: ${escapePrintHtml(money(sepAmt))})</div>`
+                : vAmt > 0
+                  ? escapePrintHtml(money(vAmt))
+                  : "—"
+            }
+          </td>
           <td style="color:#047857;font-weight:700">${oAmt > 0 ? escapePrintHtml(money(oAmt)) : "—"}</td>
           <td style="font-weight:800;color:${bal < 0 ? "#be123c" : "#047857"}">
             ${escapePrintHtml(money(Math.abs(bal)))}
@@ -631,11 +720,11 @@ export function VendorReconciliationPanel({
   </div>
   <div class="cards">
     <div class="card">
-      <div class="card-label">סה״כ הזמנות ציוד מהספק (${modeTitle})</div>
+      <div class="card-label">הזמנות ציוד לקיזוז (${modeTitle})</div>
       <div class="card-val" style="color:#be123c">${escapePrintHtml(money(eqSum))}</div>
     </div>
     <div class="card">
-      <div class="card-label">סה״כ ביצוע אירועים עבורו (${modeTitle})</div>
+      <div class="card-label">ביצוע אירועים עבורו (${modeTitle})</div>
       <div class="card-val" style="color:#1d4ed8">${escapePrintHtml(money(evSum))}</div>
     </div>
     <div class="card">
@@ -652,10 +741,10 @@ export function VendorReconciliationPanel({
       <tr>
         <th>#</th>
         <th>תאריך</th>
-        <th>מקור / סוג</th>
+        <th>מקור / מצב</th>
         <th>פירוט</th>
         <th>מסמך / אסמכתא</th>
-        <th>לטובת הספק (ציוד)</th>
+        <th>לטובת הספק (לקיזוז)</th>
         <th>לטובתנו (אירוע/תשלום)</th>
         <th>יתרה מצטברת</th>
       </tr>
@@ -698,6 +787,12 @@ export function VendorReconciliationPanel({
       ? summary.equipment_total_net
       : summary.equipment_total_gross
     : 0;
+  const paidSeparatelyCount = summary?.paid_separately_count ?? 0;
+  const paidSeparatelySum = summary
+    ? isNet
+      ? (summary.paid_separately_net ?? 0)
+      : (summary.paid_separately_gross ?? 0)
+    : 0;
   const eventsSum = summary
     ? isNet
       ? summary.events_total_net
@@ -722,7 +817,6 @@ export function VendorReconciliationPanel({
 
   return (
     <div className="space-y-3">
-      {/* קלט נסתר להעלאה מהירה של חשבונית חסרה לשורת הוצאה */}
       <input
         ref={quickInvoiceUploadRef}
         type="file"
@@ -826,7 +920,7 @@ export function VendorReconciliationPanel({
           <EmptyState
             icon={ArrowLeftRight}
             title="עדיין לא הוגדר תיק התחשבנות ספק / זכיין"
-            description="פתח תיק התחשבנות (למשל עבור הזכיין במלון אדרת), קשר אותו לכרטיס הלקוח שלו ביומן ולשם הספק בהוצאות — והמערכת תבנה אוטומטית כרטסת מפורטת עם כל האירועים, הזמנות הציוד והמסמכים המצורפים."
+            description="פתח תיק התחשבנות, קשר אותו לכרטיס הלקוח שלו ביומן ולשם הספק בהוצאות — והמערכת תבנה אוטומטית כרטסת מפורטת שמפרידה בין חשבונות עסקה לקיזוז לבין חשבוניות שכבר שולמו באשראי."
             action={
               <Button
                 type="button"
@@ -835,7 +929,7 @@ export function VendorReconciliationPanel({
                   setAccountModalOpen(true);
                 }}
               >
-                <Plus className="size-4" /> הקם תיק התחשבנות ראשון (למשל: מלון אדרת)
+                <Plus className="size-4" /> הקם תיק התחשבנות ראשון
               </Button>
             }
           />
@@ -855,13 +949,15 @@ export function VendorReconciliationPanel({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-rose-950">
-                  הזמנות ציוד מהספק ({isNet ? "לפני מע״מ" : "כולל מע״מ"})
+                  הזמנות ציוד לקיזוז — טרם שולם ({isNet ? "לפני מע״מ" : "כולל"})
                 </span>
                 <Building2 className="size-4 text-rose-600" />
               </div>
               <p className="num mt-1 text-xl font-black text-rose-700">{money(equipmentSum)}</p>
-              <p className="mt-1 text-[11px] font-semibold text-muted-foreground">
-                לטובת הספק — נמשך מחלון ההוצאות וקבלני משנה
+              <p className="num mt-1 text-[11px] font-semibold text-muted-foreground">
+                {paidSeparatelyCount > 0
+                  ? `בנוסף שולם בנפרד (ללא קיזוז): ${money(paidSeparatelySum)} (${num(paidSeparatelyCount)})`
+                  : "חשבונות עסקה וחשבוניות שפתוחות לקיזוז"}
               </p>
             </button>
 
@@ -950,12 +1046,25 @@ export function VendorReconciliationPanel({
                   >
                     רשום העברה לסגירה
                   </button>
+                ) : currentBalance > 0.01 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingManualRow(null);
+                      setEntryDefaultType("payment_from_vendor");
+                      setEntryDefaultAmount(String(currentBalance));
+                      setEntryModalOpen(true);
+                    }}
+                    className="rounded bg-emerald-700 px-2 py-0.5 text-[10.5px] font-extrabold text-white hover:bg-emerald-800"
+                  >
+                    רשום תקבול מהספק
+                  </button>
                 ) : null}
               </div>
             </div>
           </div>
 
-          {/* סרגל כלים, קישורים ופעולות על הכרטסת */}
+          {/* סרגל כלים, סינון ופעולות על הכרטסת */}
           <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -988,16 +1097,46 @@ export function VendorReconciliationPanel({
                   value={kindFilter}
                   onChange={(e) =>
                     setKindFilter(
-                      e.target.value as "all" | "equipment" | "event" | "transfer",
+                      e.target.value as
+                        | "all"
+                        | "equipment"
+                        | "event"
+                        | "transfer"
+                        | "paid_separately",
                     )
                   }
                   className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-bold text-foreground"
                 >
-                  <option value="all">כל התנועות ({allRows.length})</option>
-                  <option value="equipment">הזמנות ציוד מהספק בלבד</option>
+                  <option value="all">כל התנועות ({num(allRows.length)})</option>
+                  <option value="equipment">הזמנות ציוד לקיזוז (טרם שולם)</option>
                   <option value="event">ביצוע אירועים בלבד</option>
                   <option value="transfer">העברות ויתרות פתיחה</option>
+                  {paidSeparatelyCount > 0 ? (
+                    <option value="paid_separately">
+                      חשבוניות ששולמו בנפרד ({num(paidSeparatelyCount)})
+                    </option>
+                  ) : null}
                 </select>
+
+                {paidSeparatelyCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowPaidSeparately((v) => !v)}
+                    title="הצג או הסתר מהכרטסת ומההדפסה חשבוניות שכבר שולמו באשראי/בנק ואינן מקזזות חוב"
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors ${
+                      showPaidSeparately
+                        ? "border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200"
+                        : "border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100"
+                    }`}
+                  >
+                    <CreditCard className="size-3.5" />
+                    <span>
+                      {showPaidSeparately
+                        ? `הסתר שולם בנפרד (${num(paidSeparatelyCount)})`
+                        : `הצג שולם בנפרד (${num(paidSeparatelyCount)})`}
+                    </span>
+                  </button>
+                ) : null}
 
                 {yearFilter !== "all" || kindFilter !== "all" || Boolean(search.trim()) ? (
                   <button
@@ -1019,7 +1158,7 @@ export function VendorReconciliationPanel({
                     onClick={() => setExcludedModalOpen(true)}
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
                   >
-                    <EyeOff className="size-3.5" /> {excludedRows.length} שורות מוסתרות
+                    <EyeOff className="size-3.5" /> {num(excludedRows.length)} שורות מוסתרות
                   </button>
                 ) : null}
               </div>
@@ -1031,7 +1170,7 @@ export function VendorReconciliationPanel({
                   variant="outline"
                   className="h-8 px-2.5 text-xs font-bold"
                   onClick={() => setLinkExpenseOpen(true)}
-                  title="משיכת שורת הוצאה קיימת מחלון ההוצאות לכרטסת זו"
+                  title="משיכת שורת הוצאה או חשבון עסקה מחלון ההוצאות לכרטסת זו"
                 >
                   <Link2 className="size-3.5 text-rose-700" /> משוך מחלון ההוצאות
                 </Button>
@@ -1075,12 +1214,12 @@ export function VendorReconciliationPanel({
                   className="h-8 bg-indigo-700 px-3 text-xs font-extrabold text-white hover:bg-indigo-800"
                   onClick={() => {
                     setEditingManualRow(null);
-                    setEntryDefaultType("payment_to_vendor");
+                    setEntryDefaultType("equipment_order");
                     setEntryDefaultAmount("");
                     setEntryModalOpen(true);
                   }}
                 >
-                  <Plus className="size-3.5" /> תנועה / העברה / יתרת פתיחה
+                  <Plus className="size-3.5" /> תנועה / עסקה / העברה
                 </Button>
               </div>
             </div>
@@ -1122,7 +1261,7 @@ export function VendorReconciliationPanel({
                 <EmptyState
                   icon={Scale}
                   title="אין תנועות להצגה בכרטסת זו"
-                  description="ברגע שיופיעו אירועים של הלקוח המקושר ביומן או הזמנות ציוד שלו בחלון ההוצאות — הם יימשכו לכאן אוטומטית. ניתן גם להזין יתרת פתיחה או תנועה ידנית."
+                  description="אירועים של הלקוח ביומן וחשבונות עסקה / חשבוניות פתוחות שלו בחלון ההוצאות יימשכו לכאן אוטומטית."
                   action={
                     <div className="flex flex-wrap justify-center gap-2">
                       <Button
@@ -1143,7 +1282,7 @@ export function VendorReconciliationPanel({
                           setEntryModalOpen(true);
                         }}
                       >
-                        <Plus className="size-4" /> הוסף שורה / יתרת פתיחה
+                        <Plus className="size-4" /> הוסף הזמנת ציוד / יתרת פתיחה
                       </Button>
                     </div>
                   }
@@ -1151,15 +1290,15 @@ export function VendorReconciliationPanel({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-xs">
+                <table className="w-full min-w-[1140px] border-separate border-spacing-0 text-xs">
                   <thead>
                     <tr className="bg-slate-900 text-[11.5px] font-extrabold text-white">
-                      <th className="w-11 border-b-2 border-slate-800 px-2.5 py-2.5 text-center">#</th>
+                      <th className="w-10 border-b-2 border-slate-800 px-2 py-2.5 text-center">#</th>
                       <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">תאריך</th>
-                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">סוג ומקור</th>
+                      <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">סוג ומצב תשלום</th>
                       <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">פירוט ההתחשבנות</th>
                       <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">
-                        לטובת הספק — ציוד ({isNet ? "לפני מע״מ" : "כולל"})
+                        לטובת הספק — לקיזוז ({isNet ? "לפני מע״מ" : "כולל"})
                       </th>
                       <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">
                         לטובתנו — אירוע / העברה ({isNet ? "לפני מע״מ" : "כולל"})
@@ -1177,6 +1316,9 @@ export function VendorReconciliationPanel({
                     {filteredRows.map((row, idx) => {
                       const vendorAmt = isNet ? row.vendor_credit_net : row.vendor_credit_gross;
                       const ourAmt = isNet ? row.our_credit_net : row.our_credit_gross;
+                      const paidSepAmt = isNet
+                        ? (row.paid_separately_net ?? 0)
+                        : (row.paid_separately_gross ?? 0);
                       const runningBal = isNet
                         ? row.running_balance_net
                         : row.running_balance_gross;
@@ -1184,11 +1326,19 @@ export function VendorReconciliationPanel({
                       const isZeroAmountEvent =
                         row.source_kind === "event" && vendorAmt === 0 && ourAmt === 0;
                       const isBusy = rowBusyKey === row.row_key;
+                      const isPaidSep = Boolean(row.is_paid_separately);
 
                       return (
-                        <tr key={row.row_key} className="transition-colors hover:bg-muted/35">
-                          <td className="num border-b border-border/70 px-2.5 py-2.5 text-center font-bold text-muted-foreground">
-                            {row.line_number ?? idx + 1}
+                        <tr
+                          key={row.row_key}
+                          className={`transition-colors ${
+                            isPaidSep
+                              ? "bg-slate-50/75 text-slate-600 hover:bg-slate-100/75"
+                              : "hover:bg-muted/35"
+                          }`}
+                        >
+                          <td className="num border-b border-border/70 px-2 py-2.5 text-center font-bold text-muted-foreground">
+                            {idx + 1}
                           </td>
 
                           <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5 font-extrabold text-foreground">
@@ -1196,11 +1346,45 @@ export function VendorReconciliationPanel({
                           </td>
 
                           <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5">
-                            <span
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${sourceBadgeStyle(row)}`}
-                            >
-                              {row.source_badge}
-                            </span>
+                            {row.source_kind === "expense" && row.expense_id ? (
+                              <div className="flex flex-col items-start gap-1">
+                                <select
+                                  aria-label="שינוי מצב התחשבנות של ההוצאה"
+                                  disabled={isBusy}
+                                  value={row.settlement_mode || "open_tax_invoice"}
+                                  onChange={(e) =>
+                                    void handleChangeExpenseSettlementMode(
+                                      row,
+                                      e.target.value as ExpenseSettlementMode,
+                                    )
+                                  }
+                                  title="בחר אם מסמך זה שולם בנפרד (ללא קיזוז) או שהוא פתוח לקיזוז מהחוב"
+                                  className={`h-7 cursor-pointer rounded-full border px-2.5 text-[10.5px] font-extrabold focus:outline-none focus:ring-2 focus:ring-indigo-500/30 ${sourceBadgeStyle(row)}`}
+                                >
+                                  <option value="paid_separately" className="bg-white text-slate-800">
+                                    ✓ שולם בנפרד (ללא קיזוז)
+                                  </option>
+                                  <option value="open_proforma" className="bg-white text-purple-950">
+                                    ⏳ חשבון עסקה — טרם שולם (לקיזוז)
+                                  </option>
+                                  <option value="open_tax_invoice" className="bg-white text-rose-950">
+                                    ⏳ חשבונית מס — טרם שולם (לקיזוז)
+                                  </option>
+                                  <option value="settled_by_offset" className="bg-white text-indigo-950">
+                                    ⚖️ חשבונית מס — קוזז בהתחשבנות
+                                  </option>
+                                </select>
+                              </div>
+                            ) : (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-extrabold ${sourceBadgeStyle(row)}`}
+                              >
+                                {row.settlement_mode === "open_proforma" ? (
+                                  <Clock className="size-3" />
+                                ) : null}
+                                {row.source_badge}
+                              </span>
+                            )}
                           </td>
 
                           <td className="max-w-[270px] border-b border-border/70 px-3 py-2.5">
@@ -1214,7 +1398,13 @@ export function VendorReconciliationPanel({
                                   {row.title}
                                 </Link>
                               ) : (
-                                <span className="font-extrabold text-foreground">{row.title}</span>
+                                <span
+                                  className={`font-extrabold ${
+                                    isPaidSep ? "text-slate-700" : "text-foreground"
+                                  }`}
+                                >
+                                  {row.title}
+                                </span>
                               )}
 
                               {row.has_override ? (
@@ -1254,14 +1444,33 @@ export function VendorReconciliationPanel({
                             ) : null}
                           </td>
 
-                          {/* לטובת הספק (הזמנת ציוד) */}
-                          <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5 font-black text-rose-700">
-                            {vendorAmt > 0 ? money(vendorAmt) : <span className="font-normal text-muted-foreground">—</span>}
+                          {/* לטובת הספק (רק מה שפתוח לקיזוז!) */}
+                          <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5">
+                            {isPaidSep ? (
+                              <div>
+                                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-extrabold text-emerald-800">
+                                  <CheckCircle2 className="size-3" /> ₪0 (ללא קיזוז)
+                                </span>
+                                {paidSepAmt > 0 ? (
+                                  <p className="num mt-0.5 text-[10.5px] font-semibold text-slate-500 line-through">
+                                    {money(paidSepAmt)}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : vendorAmt > 0 ? (
+                              <span className="font-black text-rose-700">{money(vendorAmt)}</span>
+                            ) : (
+                              <span className="font-normal text-muted-foreground">—</span>
+                            )}
                           </td>
 
                           {/* לטובתנו (ביצוע אירוע / העברה לספק) */}
                           <td className="num whitespace-nowrap border-b border-border/70 px-3 py-2.5 font-black text-emerald-700">
-                            {ourAmt > 0 ? money(ourAmt) : <span className="font-normal text-muted-foreground">—</span>}
+                            {ourAmt > 0 ? (
+                              money(ourAmt)
+                            ) : (
+                              <span className="font-normal text-muted-foreground">—</span>
+                            )}
                           </td>
 
                           {/* יתרה מצטברת */}
@@ -1274,7 +1483,7 @@ export function VendorReconciliationPanel({
                             </p>
                           </td>
 
-                          {/* מסמכים מצורפים שנמשכו אוטומטית */}
+                          {/* מסמכים מצורפים */}
                           <td className="border-b border-border/70 px-3 py-2.5">
                             <div className="flex flex-wrap items-center gap-1">
                               {row.documents.map((doc) =>
@@ -1294,9 +1503,13 @@ export function VendorReconciliationPanel({
                                     key={doc.id}
                                     type="button"
                                     onClick={() => handleDocChipClick(doc)}
-                                    className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 text-[10.5px] font-extrabold text-emerald-900 hover:bg-emerald-100"
+                                    className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-extrabold ${
+                                      row.settlement_mode === "open_proforma"
+                                        ? "border-purple-300 bg-purple-50 text-purple-900 hover:bg-purple-100"
+                                        : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                                    }`}
                                   >
-                                    <Eye className="size-3 text-emerald-700" />
+                                    <Eye className="size-3" />
                                     <span>{doc.label}</span>
                                   </button>
                                 ),
@@ -1312,13 +1525,15 @@ export function VendorReconciliationPanel({
                                   }}
                                   className="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-rose-300 bg-rose-50/70 px-2 text-[10.5px] font-bold text-rose-900 hover:bg-rose-100"
                                 >
-                                  <Upload className="size-3" /> צרף חשבונית
+                                  <Upload className="size-3" /> צרף מסמך
                                 </button>
                               ) : null}
 
                               {row.documents.length === 0 && !row.expense_id ? (
                                 <span className="text-[11px] text-muted-foreground">
-                                  {row.reference_number ? `אסמכתא: ${row.reference_number}` : "ללא מסמך"}
+                                  {row.reference_number
+                                    ? `אסמכתא: ${row.reference_number}`
+                                    : "ללא מסמך"}
                                 </span>
                               ) : null}
                             </div>
@@ -1409,7 +1624,7 @@ export function VendorReconciliationPanel({
                         colSpan={3}
                         className={`num border-t-2 border-slate-300 px-3 py-2.5 ${currentBalanceMeta.toneClass}`}
                       >
-                        יתרה סופית: {currentBalanceMeta.label}
+                        יתרה סופית להתחשבנות: {currentBalanceMeta.label}
                       </td>
                     </tr>
                   </tfoot>
@@ -1473,8 +1688,8 @@ export function VendorReconciliationPanel({
       <Dialog
         open={excludedModalOpen}
         onOpenChange={setExcludedModalOpen}
-        title={`שורות שהוסתרו מהכרטסת (${excludedRows.length})`}
-        description="לחיצה על שחזר תחזיר את האירוע או ההוצאה לחישוב היתרה של כרטסת זו"
+        title={`שורות שהוסתרו מהכרטסת (${num(excludedRows.length)})`}
+        description="לחיצה על שחזר תחזיר את האירוע או ההוצאה לכרטסת זו"
         footer={
           <div className="flex justify-end">
             <Button type="button" variant="outline" onClick={() => setExcludedModalOpen(false)}>
@@ -1505,7 +1720,7 @@ export function VendorReconciliationPanel({
         </div>
       </Dialog>
 
-      {/* חלון צפייה מקדימה במסמכים שנמשכו מהוצאות / אירועים / העברות */}
+      {/* חלון צפייה מקדימה במסמכים */}
       <DocumentPreviewDialog
         target={previewDocTarget}
         onOpenChange={(v) => {
@@ -1605,7 +1820,7 @@ function ReconciliationAccountDialog({
     e.preventDefault();
     setError(null);
     if (!displayName.trim()) {
-      setError("נא להזין שם לתיק ההתחשבנות (למשל: מלון אדרת — זכיין)");
+      setError("נא להזין שם לתיק ההתחשבנות");
       return;
     }
 
@@ -1682,7 +1897,7 @@ function ReconciliationAccountDialog({
               id="ra-name"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="לדוגמה: מלון אדרת — זכיין"
+              placeholder="לדוגמה: אבי אוליאל / מלון אדרת"
               className="h-10 font-bold"
             />
           </Field>
@@ -1692,7 +1907,7 @@ function ReconciliationAccountDialog({
           <Field
             label="קישור לקבלן משנה במאגר (אופציונלי)"
             htmlFor="ra-sub"
-            hint="אם הזכיין מופיע גם במאגר קבלני המשנה"
+            hint="אם הספק מופיע גם במאגר קבלני המשנה"
           >
             <Select
               id="ra-sub"
@@ -1711,13 +1926,13 @@ function ReconciliationAccountDialog({
           <Field
             label="שמות נוספים לזיהוי בחלון ההוצאות (מופרדים בפסיק)"
             htmlFor="ra-aliases"
-            hint="למשיכה אוטומטית של חשבוניות ציוד מחלון ההוצאות"
+            hint="למשיכה אוטומטית של חשבונות עסקה וחשבוניות מחלון ההוצאות"
           >
             <Input
               id="ra-aliases"
               value={vendorAliases}
               onChange={(e) => setVendorAliases(e.target.value)}
-              placeholder="לדוגמה: מלון אדרת, אדרת הגברה"
+              placeholder="לדוגמה: אבי אוליאל, מלון אדרת"
               className="h-10"
             />
           </Field>
@@ -1811,6 +2026,7 @@ function ManualReconciliationEntryDialog({
   const [referenceNumber, setReferenceNumber] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("העברה בנקאית");
   const [alsoRecordInExpenses, setAlsoRecordInExpenses] = useState(true);
+  const [equipmentDocKind, setEquipmentDocKind] = useState<"proforma" | "tax_invoice">("proforma");
   const [notes, setNotes] = useState("");
   const [pendingFile, setPendingFile] = useState<{
     file_name: string;
@@ -1840,6 +2056,7 @@ function ManualReconciliationEntryDialog({
       setReferenceNumber(editingRow.reference_number ?? "");
       setPaymentMethod("העברה בנקאית");
       setAlsoRecordInExpenses(false);
+      setEquipmentDocKind("proforma");
       setNotes(editingRow.notes ?? "");
     } else {
       const opt =
@@ -1850,15 +2067,18 @@ function ManualReconciliationEntryDialog({
       setTitle(
         opt.value === "payment_to_vendor"
           ? "העברה בנקאית לספק על החשבון"
-          : opt.value === "opening_vendor_credit" || opt.value === "opening_our_credit"
-            ? "יתרת פתיחה להתחשבנות"
-            : "",
+          : opt.value === "payment_from_vendor"
+            ? "העברה / תקבול מהספק לסגירת יתרה"
+            : opt.value === "opening_vendor_credit" || opt.value === "opening_our_credit"
+              ? "יתרת פתיחה להתחשבנות"
+              : "",
       );
       setAmount(defaultAmount || "");
       setInputMode(opt.defaultInputMode);
       setReferenceNumber("");
       setPaymentMethod("העברה בנקאית");
       setAlsoRecordInExpenses(true);
+      setEquipmentDocKind("proforma");
       setNotes("");
     }
   }, [open, editingRow, defaultType, defaultAmount]);
@@ -1914,6 +2134,7 @@ function ManualReconciliationEntryDialog({
             : "",
         also_record_in_expenses:
           !editingRow && entryType === "equipment_order" && alsoRecordInExpenses,
+        doc_kind: equipmentDocKind,
         notes: notes.trim(),
         ...(pendingFile ? { file: pendingFile } : {}),
       }),
@@ -2003,7 +2224,7 @@ function ManualReconciliationEntryDialog({
             </Field>
           </div>
 
-          <Field label="מס׳ חשבונית / אסמכתא" htmlFor="mre-ref">
+          <Field label="מס׳ חשבון עסקה / חשבונית" htmlFor="mre-ref">
             <Input
               id="mre-ref"
               value={referenceNumber}
@@ -2044,17 +2265,46 @@ function ManualReconciliationEntryDialog({
         </div>
 
         {!editingRow && entryType === "equipment_order" ? (
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-extrabold text-indigo-950">
-            <input
-              type="checkbox"
-              checked={alsoRecordInExpenses}
-              onChange={(e) => setAlsoRecordInExpenses(e.target.checked)}
-              className="size-4 rounded accent-indigo-600"
-            />
-            <span>
-              רשום הזמנת ציוד זו במקביל גם ביומן ההוצאות הכללי (ללא הקלדה כפולה)
-            </span>
-          </label>
+          <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-extrabold text-indigo-950">
+              <input
+                type="checkbox"
+                checked={alsoRecordInExpenses}
+                onChange={(e) => setAlsoRecordInExpenses(e.target.checked)}
+                className="size-4 rounded accent-indigo-600"
+              />
+              <span>
+                רשום הזמנת ציוד זו במקביל גם ביומן ההוצאות כפתוחה לקיזוז (ללא הקלדה כפולה)
+              </span>
+            </label>
+
+            {alsoRecordInExpenses ? (
+              <div className="grid gap-2 pt-1 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setEquipmentDocKind("proforma")}
+                  className={`rounded-lg border p-2 text-start text-xs font-bold transition-all ${
+                    equipmentDocKind === "proforma"
+                      ? "border-purple-600 bg-purple-50 text-purple-950 ring-2 ring-purple-500/20"
+                      : "border-border bg-white text-muted-foreground"
+                  }`}
+                >
+                  חשבון עסקה / תעודת משלוח (טרם הופקה חשבונית מס)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEquipmentDocKind("tax_invoice")}
+                  className={`rounded-lg border p-2 text-start text-xs font-bold transition-all ${
+                    equipmentDocKind === "tax_invoice"
+                      ? "border-amber-500 bg-amber-50 text-amber-950 ring-2 ring-amber-500/20"
+                      : "border-border bg-white text-muted-foreground"
+                  }`}
+                >
+                  חשבונית מס (טרם שולמה — פתוחה לקיזוז)
+                </button>
+              </div>
+            ) : null}
+          </div>
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2080,7 +2330,7 @@ function ManualReconciliationEntryDialog({
               )}
               {pendingFile
                 ? `נבחר: ${pendingFile.file_name}`
-                : "צרף מסמך / חשבונית / אישור העברה (PDF או תמונה)"}
+                : "צרף מסמך / חשבון עסקה / אישור העברה (PDF או תמונה)"}
             </Button>
           </div>
         </div>
@@ -2130,13 +2380,14 @@ function LinkExistingExpenseDialog({
     );
   }, [unlinkedExpenses, query]);
 
-  async function linkExpense(expenseId: string) {
+  async function linkExpense(expenseId: string, markForOffset: boolean) {
     setBusyId(expenseId);
     const res = await authedExpensesFetch("/api/accounting/reconciliations/link-expense", {
       method: "POST",
       body: JSON.stringify({
         expense_id: expenseId,
         account_id: account.id,
+        mark_for_offset: markForOffset,
       }),
     });
     setBusyId(null);
@@ -2144,7 +2395,11 @@ function LinkExistingExpenseDialog({
       toast.error("שיוך ההוצאה נכשל");
       return;
     }
-    toast.success("ההוצאה והמסמך שלה צורפו לכרטסת ההתחשבנות");
+    toast.success(
+      markForOffset
+        ? "המסמך צורף לכרטסת כפתוח לקיזוז יתרה"
+        : "החשבונית צורפה לכרטסת כמשולמת בנפרד (ללא קיזוז)",
+    );
     onLinked();
     onOpenChange(false);
   }
@@ -2153,8 +2408,8 @@ function LinkExistingExpenseDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={`משיכת הוצאה קיימת לכרטסת — ${account.display_name}`}
-      description="בחר הוצאה מחלון ההוצאות כדי לצרף אותה ואת קובץ החשבונית שלה לכרטסת זו"
+      title={`משיכת מסמך מחלון ההוצאות — ${account.display_name}`}
+      description="בחר אם לשייך את המסמך לקיזוז מהחוב או לתיעוד בלבד (שולם בנפרד)"
       size="lg"
       footer={
         <div className="flex justify-end">
@@ -2168,7 +2423,7 @@ function LinkExistingExpenseDialog({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="חפש לפי שם ספק, פירוט או מס׳ חשבונית…"
+          placeholder="חפש לפי שם ספק, פירוט או מס׳ חשבונית / עסקה…"
           className="h-9 text-xs"
         />
         <div className="max-h-[55vh] divide-y divide-border overflow-y-auto">
@@ -2177,40 +2432,72 @@ function LinkExistingExpenseDialog({
               לא נמצאו הוצאות נוספות לשיוך.
             </p>
           ) : (
-            filtered.map((ex) => (
-              <div
-                key={ex.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
-              >
-                <div>
-                  <p className="font-extrabold text-foreground">
-                    {dateShort(ex.expense_date)} · {ex.vendor_name}
-                    {ex.has_invoice_file ? (
-                      <span className="ms-1.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                        📄 כולל מסמך
+            filtered.map((ex) => {
+              const isProforma = ex.doc_kind === "proforma";
+              const isCurrentlyUnpaid = isProforma || ex.payment_status !== "paid" || ex.payment_method === "offset";
+
+              return (
+                <div
+                  key={ex.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-extrabold text-foreground">
+                        {dateShort(ex.expense_date)} · {ex.vendor_name}
                       </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.2 text-[10px] font-bold ${
+                          isProforma
+                            ? "border-purple-300 bg-purple-50 text-purple-900"
+                            : isCurrentlyUnpaid
+                              ? "border-amber-300 bg-amber-50 text-amber-950"
+                              : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                        }`}
+                      >
+                        {isProforma ? "חשבון עסקה" : isCurrentlyUnpaid ? "טרם שולם" : "שולם"}
+                      </span>
+                      {ex.has_invoice_file ? (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                          📄 כולל מסמך
+                        </span>
+                      ) : null}
+                    </div>
+                    {ex.description ? (
+                      <p className="truncate text-muted-foreground">{ex.description}</p>
                     ) : null}
-                  </p>
-                  {ex.description ? (
-                    <p className="text-muted-foreground">{ex.description}</p>
-                  ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="num pe-1 font-black text-rose-700">
+                      {money(ex.amount_net)} לפני מע״מ
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busyId === ex.id}
+                      onClick={() => void linkExpense(ex.id, true)}
+                      className="h-7 bg-rose-700 px-2.5 text-[11px] font-extrabold text-white hover:bg-rose-800"
+                    >
+                      שייך לקיזוז
+                    </Button>
+                    {!isCurrentlyUnpaid ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId === ex.id}
+                        onClick={() => void linkExpense(ex.id, false)}
+                        className="h-7 px-2 text-[11px] font-bold"
+                        title="שייך לכרטסת כחשבונית שכבר שולמה בנפרד (ללא קיזוז יתרה)"
+                      >
+                        ללא קיזוז (שולם)
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="num font-black text-rose-700">
-                    {money(ex.amount_net)} לפני מע״מ
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busyId === ex.id}
-                    onClick={() => void linkExpense(ex.id)}
-                    className="h-7 text-xs"
-                  >
-                    שייך לכרטסת
-                  </Button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -2235,8 +2522,11 @@ function OverrideRowAmountDialog({
 
   useEffect(() => {
     if (!row) return;
-    const net =
-      row.direction === "vendor_credit" ? row.vendor_credit_net : row.our_credit_net;
+    const net = row.is_paid_separately
+      ? (row.paid_separately_net ?? 0)
+      : row.direction === "vendor_credit"
+        ? row.vendor_credit_net
+        : row.our_credit_net;
     setAmountNet(net > 0 ? String(net) : "");
     setCustomNote(row.notes ?? "");
   }, [row]);
@@ -2316,7 +2606,7 @@ function OverrideRowAmountDialog({
             id="ovr-note"
             value={customNote}
             onChange={(e) => setCustomNote(e.target.value)}
-            placeholder="לדוגמה: מחיר מוסכם לזכיין אדרת"
+            placeholder="לדוגמה: מחיר מוסכם להתחשבנות"
             className="h-10"
           />
         </Field>
