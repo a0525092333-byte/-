@@ -10,6 +10,7 @@ import {
   Camera,
   Car,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   Eye,
@@ -42,6 +43,7 @@ import type { CrewMember, EventRow } from "@/lib/types";
 
 export type ExpenseCostGroup = "event_direct" | "payroll" | "overhead" | "capex";
 export type ExpenseVatMode = "standard" | "exempt" | "custom";
+export type ExpenseDocKind = "tax_invoice" | "proforma";
 export type ExpensePaymentMethod =
   | "bank_transfer"
   | "credit_card"
@@ -49,6 +51,7 @@ export type ExpensePaymentMethod =
   | "check"
   | "direct_debit"
   | "cash"
+  | "offset"
   | "other";
 export type ExpensePaymentStatus = "paid" | "pending" | "scheduled";
 
@@ -62,6 +65,7 @@ export type AccountingExpenseRow = {
   cost_group: ExpenseCostGroup;
   category: string;
   subcategory: string | null;
+  doc_kind?: ExpenseDocKind;
   vat_mode: ExpenseVatMode;
   vat_rate: number;
   amount_net: number;
@@ -125,6 +129,8 @@ type ExpenseAttachedFileRow = {
 };
 
 type ParsedInvoiceFields = {
+  doc_kind?: ExpenseDocKind;
+  payment_status?: ExpensePaymentStatus;
   vendor_name?: string;
   vendor_tax_id?: string;
   invoice_number?: string;
@@ -290,6 +296,7 @@ export const PAYMENT_METHOD_LABELS: Record<ExpensePaymentMethod, string> = {
   direct_debit: "הוראת קבע",
   check: "צ׳ק",
   cash: "מזומן",
+  offset: "קיזוז / התחשבנות ספק",
   other: "אחר",
 };
 
@@ -930,7 +937,6 @@ export function InlineCameraScanner({
             audio: false,
           });
         } catch {
-          // ניסיון גיבוי ללא אילוץ רזולוציה או מזהה ישן שהתנתק
           stream = await navigator.mediaDevices.getUserMedia({
             video: targetId ? { deviceId: { ideal: targetId } } : true,
             audio: false,
@@ -944,7 +950,6 @@ export function InlineCameraScanner({
         const activeTrack = stream.getVideoTracks()[0];
         const currentOpenedId = activeTrack?.getSettings?.().deviceId || targetId || "";
 
-        // אם לא נבחר סורק ידנית והמחשב פתח מצלמת רשת רגילה בזמן שמחובר סורק מסמכים ייעודי — נעבור אוטומטית לסורק!
         if (!requestedDeviceId && !savedPref && postVideos.length > 1) {
           const bestScanner = [...postVideos].sort(
             (a, b) =>
@@ -1025,7 +1030,6 @@ export function InlineCameraScanner({
       const list = await mediaDevices.enumerateDevices().catch(() => []);
       const vids = list.filter((d) => d.kind === "videoinput");
       setDevices(vids);
-      // אם חובר הרגע סורק מסמכים ייעודי חדש — עבור אליו אוטומטית
       const dedicated = vids.find(
         (d) => scoreVideoInputDevice(d.label, "", d.deviceId) >= 120,
       );
@@ -1144,7 +1148,6 @@ export function InlineCameraScanner({
     toast.success(`עמוד ${capturedPages.length + 1} צולם — הפוך לעמוד הבא ולחץ צלם`);
   }
 
-  // קיצור מקלדת: לחיצה על מקש רווח (Space) מצלמת ומפענחת מיד
   useEffect(() => {
     if (!videoReady || finishing || connecting) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1193,7 +1196,6 @@ export function InlineCameraScanner({
 
   return (
     <div className="overflow-hidden rounded-xl border-2 border-indigo-500 bg-slate-950 text-white shadow-md">
-      {/* סרגל עליון: בחירת סורק מצלמה ורזולוציה חיה */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2">
         <div className="flex items-center gap-2">
           <Camera className="size-4 text-emerald-400" />
@@ -1243,7 +1245,6 @@ export function InlineCameraScanner({
         </div>
       </div>
 
-      {/* חלון תצוגה חיה של המשטח / המסמך */}
       <div className="relative flex h-[320px] items-center justify-center overflow-hidden bg-slate-950 sm:h-[400px]">
         {connecting ? (
           <div className="flex flex-col items-center gap-2 text-xs font-bold text-slate-300">
@@ -1290,18 +1291,15 @@ export function InlineCameraScanner({
           } object-contain`}
         />
 
-        {/* מסגרת עזר עדינה ליישור החשבונית מתחת לסורק */}
         {videoReady && !cameraError ? (
           <div className="pointer-events-none absolute inset-4 rounded-lg border border-dashed border-white/25" />
         ) : null}
 
-        {/* הבזק צילום */}
         {shutterFlash ? (
           <div className="pointer-events-none absolute inset-0 bg-white/80 transition-opacity" />
         ) : null}
       </div>
 
-      {/* פס תמונות ממוזערות כשמצלמים חשבונית בת מספר עמודים */}
       {capturedPages.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/90 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -1341,7 +1339,6 @@ export function InlineCameraScanner({
         </div>
       ) : null}
 
-      {/* סרגל כפתורי כיוון וצילום */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-900 px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -1450,6 +1447,9 @@ export function ExpensesLedgerPanel({
   const [quickFilter, setQuickFilter] = useState<
     "all" | "direct_and_payroll" | "overhead" | "capex" | "missing_invoice"
   >("all");
+  const [statusDocFilter, setStatusDocFilter] = useState<
+    "all" | "paid" | "unpaid" | "proforma"
+  >("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [vehicleFilter, setVehicleFilter] = useState<string>("all");
   const [eventFilter, setEventFilter] = useState<string>("all");
@@ -1464,7 +1464,11 @@ export function ExpensesLedgerPanel({
   const kpis = useMemo(() => {
     let totalGross = 0;
     let totalNet = 0;
-    let totalVat = 0;
+    let recognizedVat = 0;
+    let proformaVat = 0;
+    let unpaidCount = 0;
+    let unpaidGross = 0;
+    let proformaCount = 0;
     let directAndPayrollGross = 0;
     let directAndPayrollCount = 0;
     let overheadGross = 0;
@@ -1474,9 +1478,24 @@ export function ExpensesLedgerPanel({
     let missingInvoiceGross = 0;
 
     for (const e of expenses) {
+      const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
+      const isUnpaid = isProforma || e.payment_status !== "paid";
+
       totalGross += e.amount_gross;
       totalNet += e.amount_net;
-      totalVat += e.vat_amount;
+
+      // מע״מ תשומות מוכר לקיזוז רק בחשבונית מס (לא בחשבון עסקה)
+      if (isProforma) {
+        proformaVat += e.vat_amount;
+        proformaCount += 1;
+      } else {
+        recognizedVat += e.vat_amount;
+      }
+
+      if (isUnpaid) {
+        unpaidCount += 1;
+        unpaidGross += e.amount_gross;
+      }
 
       if (e.cost_group === "event_direct" || e.cost_group === "payroll") {
         directAndPayrollGross += e.amount_gross;
@@ -1488,7 +1507,7 @@ export function ExpensesLedgerPanel({
         capexGross += e.amount_gross;
       }
 
-      if (e.requires_invoice && !e.has_invoice_file) {
+      if ((e.requires_invoice && !e.has_invoice_file) || isProforma) {
         missingInvoiceCount += 1;
         missingInvoiceGross += e.amount_gross;
       }
@@ -1497,7 +1516,11 @@ export function ExpensesLedgerPanel({
     return {
       totalGross,
       totalNet,
-      totalVat,
+      recognizedVat,
+      proformaVat,
+      unpaidCount,
+      unpaidGross,
+      proformaCount,
       directAndPayrollGross,
       directAndPayrollCount,
       overheadGross,
@@ -1511,12 +1534,21 @@ export function ExpensesLedgerPanel({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return expenses.filter((e) => {
+      const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
+      const isUnpaid = isProforma || e.payment_status !== "paid";
+
       if (quickFilter === "direct_and_payroll" && e.cost_group !== "event_direct" && e.cost_group !== "payroll") {
         return false;
       }
       if (quickFilter === "overhead" && e.cost_group !== "overhead") return false;
       if (quickFilter === "capex" && e.cost_group !== "capex") return false;
-      if (quickFilter === "missing_invoice" && !(e.requires_invoice && !e.has_invoice_file)) return false;
+      if (quickFilter === "missing_invoice" && !((e.requires_invoice && !e.has_invoice_file) || isProforma)) {
+        return false;
+      }
+
+      if (statusDocFilter === "paid" && isUnpaid) return false;
+      if (statusDocFilter === "unpaid" && !isUnpaid) return false;
+      if (statusDocFilter === "proforma" && !isProforma) return false;
 
       if (categoryFilter !== "all" && e.category !== categoryFilter) return false;
       if (vehicleFilter !== "all" && e.vehicle_id !== vehicleFilter) return false;
@@ -1535,6 +1567,8 @@ export function ExpensesLedgerPanel({
           e.event_venue ?? "",
           e.vehicle_name ?? "",
           e.notes ?? "",
+          isProforma ? "חשבון עסקה" : "חשבונית מס",
+          isUnpaid ? "טרם שולם לקיזוז" : "שולם",
         ]
           .join(" ")
           .toLowerCase();
@@ -1542,14 +1576,15 @@ export function ExpensesLedgerPanel({
       }
       return true;
     });
-  }, [expenses, quickFilter, categoryFilter, vehicleFilter, eventFilter, search]);
+  }, [expenses, quickFilter, statusDocFilter, categoryFilter, vehicleFilter, eventFilter, search]);
 
   const filteredSummary = useMemo(() => {
     return filtered.reduce(
       (acc, e) => {
+        const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
         acc.gross += e.amount_gross;
         acc.net += e.amount_net;
-        acc.vat += e.vat_amount;
+        if (!isProforma) acc.vat += e.vat_amount;
         return acc;
       },
       { gross: 0, net: 0, vat: 0 },
@@ -1563,6 +1598,7 @@ export function ExpensesLedgerPanel({
 
   const hasLocalFilters =
     quickFilter !== "all" ||
+    statusDocFilter !== "all" ||
     categoryFilter !== "all" ||
     vehicleFilter !== "all" ||
     eventFilter !== "all" ||
@@ -1582,6 +1618,39 @@ export function ExpensesLedgerPanel({
       toast.error("לא הצלחנו לעדכן את הסימון");
       return;
     }
+    onRefresh();
+  }
+
+  async function toggleTaxInvoicePaidStatus(exp: AccountingExpenseRow) {
+    if (exp.subcontractor_assignment_id) return;
+    const isProforma = (exp.doc_kind ?? "tax_invoice") === "proforma";
+    if (isProforma) {
+      setEditingExpense(exp);
+      setAutoOpenScanner(false);
+      setFormOpen(true);
+      return;
+    }
+
+    const nextStatus: ExpensePaymentStatus = exp.payment_status === "paid" ? "pending" : "paid";
+    setTogglingId(`${exp.id}:pay_status`);
+    const res = await authedExpensesFetch(`/api/accounting/expenses/${exp.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        payment_status: nextStatus,
+        ...(nextStatus === "pending" && !exp.payment_ref ? { payment_method: "offset" } : {}),
+      }),
+    });
+    setTogglingId(null);
+    if (!res.ok) {
+      toast.error("לא הצלחנו לעדכן את מצב התשלום");
+      return;
+    }
+    toast.success(
+      nextStatus === "paid"
+        ? "סומן כ״שולם״ — לא יקזז חוב בכרטסת התחשבנות ספקים"
+        : "סומן כ״טרם שולם (לקיזוז)״ — ייכנס לקיזוז בכרטסת התחשבנות ספקים",
+    );
+    notifyDataChanged("finance");
     onRefresh();
   }
 
@@ -1606,6 +1675,8 @@ export function ExpensesLedgerPanel({
     const header = [
       "תאריך עסקה",
       "תאריך חיוב בבנק",
+      "סוג מסמך",
+      "מצב תשלום",
       "ספק / מוטב",
       "ח.פ. ספק",
       "קבוצת עלות",
@@ -1614,35 +1685,41 @@ export function ExpensesLedgerPanel({
       "פירוט",
       "שיוך אירוע / רכב",
       "לפני מע״מ",
-      "מע״מ",
+      "מע״מ מוכר לקיזוז",
       "סה״כ כולל מע״מ",
       "אמצעי תשלום",
-      "אסמכתא / חשבונית",
-      "קובץ חשבונית",
+      "אסמכתא / מס׳ מסמך",
+      "קובץ מצורף",
       "מותאם לבנק",
       "הועבר לרו״ח",
     ];
-    const lines = filtered.map((e) => [
-      dateShort(e.expense_date),
-      dateShort(e.charge_date),
-      e.vendor_name,
-      e.vendor_tax_id ?? "",
-      COST_GROUP_LABELS[e.cost_group] ?? e.cost_group,
-      categoryLabelHe(e.category),
-      e.subcategory ?? "",
-      e.description ?? "",
-      [e.vehicle_name ? `רכב: ${e.vehicle_name}` : "", e.event_title ? `אירוע: ${e.event_title}` : ""]
-        .filter(Boolean)
-        .join(" | "),
-      e.amount_net,
-      e.vat_amount,
-      e.amount_gross,
-      PAYMENT_METHOD_LABELS[e.payment_method] ?? e.payment_method,
-      e.invoice_number || e.payment_ref || "",
-      e.has_invoice_file ? "מצורף" : e.requires_invoice ? "חסר" : "פטור",
-      e.bank_reconciled ? "כן" : "לא",
-      e.sent_to_cpa ? "כן" : "לא",
-    ]);
+    const lines = filtered.map((e) => {
+      const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
+      const isUnpaid = isProforma || e.payment_status !== "paid";
+      return [
+        dateShort(e.expense_date),
+        dateShort(e.charge_date),
+        isProforma ? "חשבון עסקה (לפני חשבונית מס)" : "חשבונית מס",
+        isUnpaid ? "טרם שולם / לקיזוז" : "שולם",
+        e.vendor_name,
+        e.vendor_tax_id ?? "",
+        COST_GROUP_LABELS[e.cost_group] ?? e.cost_group,
+        categoryLabelHe(e.category),
+        e.subcategory ?? "",
+        e.description ?? "",
+        [e.vehicle_name ? `רכב: ${e.vehicle_name}` : "", e.event_title ? `אירוע: ${e.event_title}` : ""]
+          .filter(Boolean)
+          .join(" | "),
+        e.amount_net,
+        isProforma ? 0 : e.vat_amount,
+        e.amount_gross,
+        PAYMENT_METHOD_LABELS[e.payment_method] ?? e.payment_method,
+        e.invoice_number || e.payment_ref || "",
+        e.has_invoice_file ? "מצורף" : e.requires_invoice ? "חסר" : "פטור",
+        e.bank_reconciled ? "כן" : "לא",
+        e.sent_to_cpa ? "כן" : "לא",
+      ];
+    });
     const csv = [header, ...lines]
       .map((line) => line.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
       .join("\n");
@@ -1662,24 +1739,51 @@ export function ExpensesLedgerPanel({
       <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
         <button
           type="button"
-          onClick={() => setQuickFilter("all")}
+          onClick={() => {
+            setQuickFilter("all");
+            setStatusDocFilter("all");
+          }}
           className={`flex flex-col justify-between rounded-xl border p-3 text-start transition-all ${
-            quickFilter === "all"
+            quickFilter === "all" && statusDocFilter === "all"
               ? "border-slate-900 bg-slate-900 text-white shadow-xs"
               : "border-border bg-card text-foreground hover:border-slate-400"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-extrabold ${quickFilter === "all" ? "text-slate-200" : "text-muted-foreground"}`}>
+            <span
+              className={`text-xs font-extrabold ${
+                quickFilter === "all" && statusDocFilter === "all"
+                  ? "text-slate-200"
+                  : "text-muted-foreground"
+              }`}
+            >
               סה״כ הוצאות בתקופה ({num(expenses.length)})
             </span>
-            <TrendingDown className={`size-4 ${quickFilter === "all" ? "text-rose-300" : "text-rose-600"}`} />
+            <TrendingDown
+              className={`size-4 ${
+                quickFilter === "all" && statusDocFilter === "all"
+                  ? "text-rose-300"
+                  : "text-rose-600"
+              }`}
+            />
           </div>
           <p className="num mt-1 text-xl font-black">{money(kpis.totalGross)}</p>
-          <p className={`num mt-1 text-[11px] font-semibold ${quickFilter === "all" ? "text-slate-300" : "text-muted-foreground"}`}>
-            לפני מע״מ: {money(kpis.totalNet)} · מע״מ לקיזוז:{" "}
-            <strong className={quickFilter === "all" ? "text-emerald-300" : "text-emerald-700"}>
-              {money(kpis.totalVat)}
+          <p
+            className={`num mt-1 text-[11px] font-semibold ${
+              quickFilter === "all" && statusDocFilter === "all"
+                ? "text-slate-300"
+                : "text-muted-foreground"
+            }`}
+          >
+            לפני מע״מ: {money(kpis.totalNet)} · מע״מ מוכר:{" "}
+            <strong
+              className={
+                quickFilter === "all" && statusDocFilter === "all"
+                  ? "text-emerald-300"
+                  : "text-emerald-700"
+              }
+            >
+              {money(kpis.recognizedVat)}
             </strong>
           </p>
         </button>
@@ -1707,24 +1811,28 @@ export function ExpensesLedgerPanel({
 
         <button
           type="button"
-          onClick={() => setQuickFilter((c) => (c === "overhead" ? "all" : "overhead"))}
+          onClick={() =>
+            setStatusDocFilter((c) => (c === "unpaid" ? "all" : "unpaid"))
+          }
           className={`flex flex-col justify-between rounded-xl border p-3 text-start transition-all ${
-            quickFilter === "overhead"
+            statusDocFilter === "unpaid"
               ? "border-amber-600 bg-amber-50 ring-2 ring-amber-500/25"
-              : "border-amber-200/80 bg-card hover:bg-amber-50/40"
+              : kpis.unpaidCount > 0
+                ? "border-amber-300 bg-amber-50/60 hover:bg-amber-100/50"
+                : "border-border bg-card hover:bg-muted/40"
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-amber-950">
-              תקורה שוטפת — רכבים ומחסן ({num(kpis.overheadCount)})
+              טרם שולם / פתוח לקיזוז ספקים ({num(kpis.unpaidCount)})
             </span>
-            <Building2 className="size-4 text-amber-700" />
+            <Clock className="size-4 text-amber-700" />
           </div>
-          <p className="num mt-1 text-xl font-black text-amber-900">{money(kpis.overheadGross)}</p>
+          <p className="num mt-1 text-xl font-black text-amber-900">{money(kpis.unpaidGross)}</p>
           <p className="num mt-1 text-[11px] font-semibold text-muted-foreground">
-            {kpis.capexGross > 0
-              ? `+ רכש ציוד ומימון בנפרד: ${money(kpis.capexGross)}`
-              : "דלק, מוסכים, שכירות, חשמל, אוכל ומתכלים"}
+            {kpis.proformaCount > 0
+              ? `כולל ${num(kpis.proformaCount)} חשבונות עסקה (לפני חשבונית מס)`
+              : "תקורה שוטפת: " + money(kpis.overheadGross)}
           </p>
         </button>
 
@@ -1759,18 +1867,18 @@ export function ExpensesLedgerPanel({
             }`}
           >
             {kpis.missingInvoiceCount > 0
-              ? `${num(kpis.missingInvoiceCount)} חסרות`
+              ? `${num(kpis.missingInvoiceCount)} להשלמה`
               : "הכל תקין ✓"}
           </p>
           <p className="num mt-1 text-[11px] font-semibold text-muted-foreground">
             {kpis.missingInvoiceCount > 0
-              ? `סכום ללא מסמך מצורף: ${money(kpis.missingInvoiceGross)}`
-              : "לכל ההוצאות החייבות מצורפת חשבונית"}
+              ? `ללא חשבונית מס סופית: ${money(kpis.missingInvoiceGross)}`
+              : "לכל ההוצאות החייבות מצורפת חשבונית מס"}
           </p>
         </button>
       </div>
 
-      {/* סרגל סינון תקופה, רכבים, אירועים ופעולות */}
+      {/* סרגל סינון תקופה, מצב תשלום, רכבים, אירועים ופעולות */}
       <div className="rounded-xl border border-border bg-card p-3 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -1779,9 +1887,27 @@ export function ExpensesLedgerPanel({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="חיפוש ספק, פירוט, אסמכתא, רכב, אירוע…"
-              className="h-8 w-52 pe-8 text-xs xl:w-64"
+              className="h-8 w-48 pe-8 text-xs xl:w-56"
             />
           </div>
+
+          <select
+            aria-label="סינון לפי מצב תשלום וסוג מסמך"
+            value={statusDocFilter}
+            onChange={(e) =>
+              setStatusDocFilter(e.target.value as "all" | "paid" | "unpaid" | "proforma")
+            }
+            className={`h-8 rounded-lg border px-2.5 text-xs font-bold ${
+              statusDocFilter !== "all"
+                ? "border-amber-400 bg-amber-50 text-amber-950"
+                : "border-border bg-background text-foreground"
+            }`}
+          >
+            <option value="all">כל המסמכים והסטטוסים</option>
+            <option value="paid">שולם בלבד (אשראי / בנק / צ׳ק)</option>
+            <option value="unpaid">טרם שולם / פתוח לקיזוז ספק</option>
+            <option value="proforma">חשבונות עסקה בלבד (לפני חשבונית מס)</option>
+          </select>
 
           <select
             aria-label="סינון לפי קטגוריה"
@@ -1819,7 +1945,7 @@ export function ExpensesLedgerPanel({
             aria-label="סינון לפי אירוע"
             value={eventFilter}
             onChange={(e) => setEventFilter(e.target.value)}
-            className={`h-8 max-w-[210px] rounded-lg border px-2.5 text-xs font-bold ${
+            className={`h-8 max-w-[195px] rounded-lg border px-2.5 text-xs font-bold ${
               eventFilter !== "all"
                 ? "border-indigo-400 bg-indigo-50 text-indigo-950"
                 : "border-border bg-background text-foreground"
@@ -1838,6 +1964,7 @@ export function ExpensesLedgerPanel({
               type="button"
               onClick={() => {
                 setQuickFilter("all");
+                setStatusDocFilter("all");
                 setCategoryFilter("all");
                 setVehicleFilter("all");
                 setEventFilter("all");
@@ -1976,7 +2103,7 @@ export function ExpensesLedgerPanel({
             </span>
             <div className="num flex flex-wrap items-center gap-3 font-extrabold text-indigo-950">
               <span>לפני מע״מ: {money(filteredSummary.net)}</span>
-              <span>מע״מ: {money(filteredSummary.vat)}</span>
+              <span>מע״מ מוכר: {money(filteredSummary.vat)}</span>
               <span className="text-rose-700">סה״כ כולל: {money(filteredSummary.gross)}</span>
             </div>
           </div>
@@ -2029,14 +2156,14 @@ export function ExpensesLedgerPanel({
           <>
             {/* דסקטופ */}
             <div className="hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[1120px] border-separate border-spacing-0 text-xs">
+              <table className="w-full min-w-[1150px] border-separate border-spacing-0 text-xs">
                 <thead>
                   <tr className="bg-slate-900 text-[11.5px] font-extrabold text-white">
                     <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">תאריך</th>
-                    <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">ספק ופירוט</th>
+                    <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">ספק, סוג מסמך ופירוט</th>
                     <th className="border-b-2 border-slate-800 px-3 py-2.5 text-start">קטגוריה ושיוך</th>
                     <th className="border-b-2 border-slate-800 px-2.5 py-2.5 text-start">לפני מע״מ / מע״מ</th>
-                    <th className="border-b-2 border-slate-800 px-2.5 py-2.5 text-start">סה״כ כולל</th>
+                    <th className="border-b-2 border-slate-800 px-2.5 py-2.5 text-start">סה״כ ומצב תשלום</th>
                     <th className="border-b-2 border-slate-800 px-2.5 py-2.5 text-center">חשבונית ובקרה</th>
                     <th className="border-b-2 border-slate-800 px-3 py-2.5 text-center">פעולות</th>
                   </tr>
@@ -2044,7 +2171,10 @@ export function ExpensesLedgerPanel({
                 <tbody>
                   {filtered.map((e) => {
                     const srcBadge = sourceBadgeMeta(e.source_type);
+                    const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
+                    const isUnpaid = isProforma || e.payment_status !== "paid";
                     const missingDoc = e.requires_invoice && !e.has_invoice_file;
+
                     return (
                       <tr key={e.id} className="transition-colors hover:bg-muted/35">
                         <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
@@ -2056,9 +2186,14 @@ export function ExpensesLedgerPanel({
                           ) : null}
                         </td>
 
-                        <td className="max-w-[260px] border-b border-border/70 px-3 py-2.5 align-middle">
+                        <td className="max-w-[270px] border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-extrabold text-foreground">{e.vendor_name}</span>
+                            {isProforma ? (
+                              <span className="rounded-full border border-purple-300 bg-purple-50 px-2 py-0.2 text-[10px] font-extrabold text-purple-900">
+                                חשבון עסקה
+                              </span>
+                            ) : null}
                             {srcBadge ? (
                               <span
                                 className={`rounded-full border px-2 py-0.2 text-[10px] font-extrabold ${srcBadge.className}`}
@@ -2074,7 +2209,7 @@ export function ExpensesLedgerPanel({
                           ) : null}
                           {e.invoice_number ? (
                             <p className="num mt-0.5 text-[10px] font-semibold text-slate-600">
-                              אסמכתא / חש׳: {e.invoice_number}
+                              {isProforma ? "חשבון עסקה מס׳:" : "חשבונית מס׳:"} {e.invoice_number}
                             </p>
                           ) : null}
                         </td>
@@ -2118,6 +2253,13 @@ export function ExpensesLedgerPanel({
                           <p className="num font-bold text-foreground">{money(e.amount_net)}</p>
                           {e.vat_mode === "exempt" || e.vat_amount === 0 ? (
                             <p className="text-[10px] font-semibold text-muted-foreground">0% ללא מע״מ</p>
+                          ) : isProforma ? (
+                            <p
+                              className="num text-[10px] font-bold text-purple-700"
+                              title="בחשבון עסקה המע״מ יוכר לקיזוז רק לאחר קבלת חשבונית מס"
+                            >
+                              מע״מ עתידי: {money(e.vat_amount)}
+                            </p>
                           ) : (
                             <p className="num text-[10.5px] font-bold text-emerald-700">
                               מע״מ: {money(e.vat_amount)}
@@ -2127,10 +2269,44 @@ export function ExpensesLedgerPanel({
 
                         <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
                           <p className="num text-xs font-black text-rose-700">{money(e.amount_gross)}</p>
-                          <p className="text-[10px] font-semibold text-muted-foreground">
-                            {PAYMENT_METHOD_LABELS[e.payment_method] ?? e.payment_method}
-                            {e.payment_ref ? ` (${e.payment_ref})` : ""}
-                          </p>
+                          <div className="mt-0.5 flex flex-col items-start gap-0.5">
+                            <button
+                              type="button"
+                              disabled={
+                                Boolean(e.subcontractor_assignment_id) ||
+                                togglingId === `${e.id}:pay_status`
+                              }
+                              onClick={() => void toggleTaxInvoicePaidStatus(e)}
+                              title={
+                                isProforma
+                                  ? "חשבון עסקה פתוח — לחץ לעריכה ולהמרה לחשבונית מס כשתיקלט"
+                                  : "לחץ להחלפה בין ״שולם (ללא קיזוז ספק)״ לבין ״טרם שולם (פתוח לקיזוז ספק)״"
+                              }
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.2 text-[10px] font-extrabold transition-colors ${
+                                isProforma
+                                  ? "border-purple-300 bg-purple-50 text-purple-900 hover:bg-purple-100"
+                                  : isUnpaid
+                                    ? "border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                                    : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                              }`}
+                            >
+                              {isProforma ? (
+                                <>
+                                  <Clock className="size-2.5" /> טרם שולם · עסקה
+                                </>
+                              ) : isUnpaid ? (
+                                <>
+                                  <Clock className="size-2.5" /> טרם שולם · לקיזוז
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="size-2.5" /> שולם ·{" "}
+                                  {PAYMENT_METHOD_LABELS[e.payment_method] ?? e.payment_method}
+                                  {e.payment_ref ? ` (${e.payment_ref})` : ""}
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </td>
 
                         <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
@@ -2140,26 +2316,30 @@ export function ExpensesLedgerPanel({
                               onClick={() => setFilesModalTarget(e)}
                               className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-extrabold transition-colors ${
                                 e.has_invoice_file
-                                  ? "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                                  ? isProforma
+                                    ? "border-purple-300 bg-purple-50 text-purple-900 hover:bg-purple-100"
+                                    : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                                   : missingDoc
                                     ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100"
                                     : "border-border bg-muted/40 text-muted-foreground hover:bg-muted"
                               }`}
                               title={
                                 e.has_invoice_file
-                                  ? "צפה בקובץ החשבונית המצורף"
+                                  ? "צפה בקובץ המצורף"
                                   : "העלה או סרוק מסמך חשבונית"
                               }
                             >
                               {e.has_invoice_file ? (
                                 <>
-                                  <Eye className="size-3 text-emerald-700" />
-                                  <span>חשבונית ({e.files_count || 1})</span>
+                                  <Eye className="size-3" />
+                                  <span>
+                                    {isProforma ? "עסקה" : "חשבונית"} ({e.files_count || 1})
+                                  </span>
                                 </>
                               ) : missingDoc ? (
                                 <>
                                   <Upload className="size-3 text-rose-700" />
-                                  <span>העלה חשבונית</span>
+                                  <span>העלה מסמך</span>
                                 </>
                               ) : (
                                 <>
@@ -2208,7 +2388,7 @@ export function ExpensesLedgerPanel({
                                 setAutoOpenScanner(false);
                                 setFormOpen(true);
                               }}
-                              title="עריכת פרטי ההוצאה"
+                              title="עריכת פרטי ההוצאה וסוג המסמך"
                               className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
                             >
                               <Pencil className="size-3.5" />
@@ -2247,7 +2427,10 @@ export function ExpensesLedgerPanel({
             <div className="divide-y divide-border/70 lg:hidden">
               {filtered.map((e) => {
                 const srcBadge = sourceBadgeMeta(e.source_type);
+                const isProforma = (e.doc_kind ?? "tax_invoice") === "proforma";
+                const isUnpaid = isProforma || e.payment_status !== "paid";
                 const missingDoc = e.requires_invoice && !e.has_invoice_file;
+
                 return (
                   <div key={e.id} className="space-y-2 p-3 text-xs">
                     <div className="flex items-start justify-between gap-2">
@@ -2257,6 +2440,11 @@ export function ExpensesLedgerPanel({
                             {dateShort(e.expense_date)}
                           </span>
                           <span className="font-black text-foreground">{e.vendor_name}</span>
+                          {isProforma ? (
+                            <span className="rounded-full border border-purple-300 bg-purple-50 px-2 py-0.2 text-[10px] font-extrabold text-purple-900">
+                              חשבון עסקה
+                            </span>
+                          ) : null}
                           {srcBadge ? (
                             <span className={`rounded-full border px-2 py-0.2 text-[10px] font-bold ${srcBadge.className}`}>
                               {srcBadge.label}
@@ -2272,11 +2460,17 @@ export function ExpensesLedgerPanel({
 
                       <div className="shrink-0 text-end">
                         <p className="num text-sm font-black text-rose-700">{money(e.amount_gross)}</p>
-                        {e.vat_amount > 0 ? (
-                          <p className="num text-[10.5px] font-bold text-emerald-700">מע״מ: {money(e.vat_amount)}</p>
-                        ) : (
-                          <p className="text-[10px] text-muted-foreground">ללא מע״מ</p>
-                        )}
+                        <span
+                          className={`mt-0.5 inline-block rounded-full border px-2 py-0.2 text-[10px] font-extrabold ${
+                            isProforma
+                              ? "border-purple-300 bg-purple-50 text-purple-900"
+                              : isUnpaid
+                                ? "border-amber-300 bg-amber-50 text-amber-950"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                          }`}
+                        >
+                          {isProforma ? "עסקה · טרם שולם" : isUnpaid ? "טרם שולם · לקיזוז" : "שולם"}
+                        </span>
                       </div>
                     </div>
 
@@ -2293,7 +2487,7 @@ export function ExpensesLedgerPanel({
                                 : "border-border bg-muted/40 text-muted-foreground"
                           }`}
                         >
-                          {e.has_invoice_file ? "צפה בחשבונית" : missingDoc ? "העלה חשבונית" : "ללא מסמך"}
+                          {e.has_invoice_file ? "צפה במסמך" : missingDoc ? "העלה מסמך" : "ללא מסמך"}
                         </button>
                         {e.vehicle_name ? (
                           <span className="rounded bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold">
@@ -2335,7 +2529,7 @@ export function ExpensesLedgerPanel({
         )}
       </div>
 
-      {/* חלון הוספת / עריכת הוצאה (עם סורק מצלמה חי + פענוח AI לכל הקבצים) */}
+      {/* חלון הוספת / עריכת הוצאה */}
       <ExpenseFormDialog
         open={formOpen}
         onOpenChange={(v) => {
@@ -2380,6 +2574,8 @@ export function ExpensesLedgerPanel({
   );
 }
 
+type SettlementPresetKey = "paid_tax_invoice" | "pending_tax_invoice" | "proforma";
+
 function ExpenseFormDialog({
   open,
   onOpenChange,
@@ -2401,6 +2597,7 @@ function ExpenseFormDialog({
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [docKind, setDocKind] = useState<ExpenseDocKind>("tax_invoice");
   const [vendorName, setVendorName] = useState("");
   const [vendorTaxId, setVendorTaxId] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
@@ -2469,6 +2666,7 @@ function ExpenseFormDialog({
     setDragActive(false);
 
     if (expense) {
+      setDocKind(expense.doc_kind === "proforma" ? "proforma" : "tax_invoice");
       setVendorName(expense.vendor_name);
       setVendorTaxId(expense.vendor_tax_id ?? "");
       setInvoiceNumber(expense.invoice_number ?? "");
@@ -2485,7 +2683,11 @@ function ExpenseFormDialog({
       setCustomVatAmount(String(expense.vat_amount || ""));
       setPaymentMethod(expense.payment_method || "bank_transfer");
       setPaymentRef(expense.payment_ref ?? "");
-      setPaymentStatus(expense.payment_status || "paid");
+      setPaymentStatus(
+        expense.doc_kind === "proforma"
+          ? "pending"
+          : expense.payment_status || "paid",
+      );
       setEventId(expense.event_id ?? "");
       setVehicleId(expense.vehicle_id ?? "");
       setCrewMemberId(expense.crew_member_id ?? "");
@@ -2495,6 +2697,7 @@ function ExpenseFormDialog({
       setNotes(expense.notes ?? "");
     } else {
       const today = todayISO();
+      setDocKind("tax_invoice");
       setVendorName("");
       setVendorTaxId("");
       setInvoiceNumber("");
@@ -2522,6 +2725,37 @@ function ExpenseFormDialog({
     }
   }, [open, expense, initialScannerOpen]);
 
+  const activePreset: SettlementPresetKey =
+    docKind === "proforma"
+      ? "proforma"
+      : paymentStatus === "paid"
+        ? "paid_tax_invoice"
+        : "pending_tax_invoice";
+
+  function selectSettlementPreset(preset: SettlementPresetKey) {
+    if (preset === "paid_tax_invoice") {
+      setDocKind("tax_invoice");
+      setPaymentStatus("paid");
+      if (paymentMethod === "offset") setPaymentMethod("credit_card");
+      return;
+    }
+    if (preset === "pending_tax_invoice") {
+      setDocKind("tax_invoice");
+      setPaymentStatus("pending");
+      if (paymentMethod === "credit_card" && !paymentRef.trim()) {
+        setPaymentMethod("offset");
+      }
+      return;
+    }
+    // proforma
+    setDocKind("proforma");
+    setPaymentStatus("pending");
+    setRequiresInvoice(true);
+    if (paymentMethod === "credit_card" && !paymentRef.trim()) {
+      setPaymentMethod("offset");
+    }
+  }
+
   const currentCatDef = useMemo(
     () => EXPENSE_CATEGORIES_TREE.find((c) => c.key === category) ?? EXPENSE_CATEGORIES_TREE[0],
     [category],
@@ -2537,14 +2771,14 @@ function ExpenseFormDialog({
     const isExempt = def.defaultVatMode === "exempt" || EXEMPT_SUBCATEGORIES.has(firstSub);
     setVatMode(isExempt ? "exempt" : "standard");
     if (!isExempt && Number(vatRate) <= 0) setVatRate("18");
-    setRequiresInvoice(!isExempt);
+    setRequiresInvoice(docKind === "proforma" ? true : !isExempt);
   }
 
   function handleSubcategoryChange(nextSub: string) {
     setSubcategory(nextSub);
     if (EXEMPT_SUBCATEGORIES.has(nextSub)) {
       setVatMode("exempt");
-      setRequiresInvoice(false);
+      setRequiresInvoice(docKind === "proforma");
     } else if (currentCatDef.defaultVatMode === "standard" && vatMode === "exempt") {
       setVatMode("standard");
       if (Number(vatRate) <= 0) setVatRate("18");
@@ -2572,8 +2806,17 @@ function ExpenseFormDialog({
 
   function applyExtractedFields(ext: ParsedInvoiceFields, overwriteAll: boolean) {
     const shouldReplace = !expense || overwriteAll;
+    const nextDocKind: ExpenseDocKind = ext.doc_kind === "proforma" ? "proforma" : "tax_invoice";
+    const nextPayStatus: ExpensePaymentStatus =
+      nextDocKind === "proforma"
+        ? "pending"
+        : ext.payment_status === "pending"
+          ? "pending"
+          : "paid";
 
     if (shouldReplace) {
+      setDocKind(nextDocKind);
+      setPaymentStatus(nextPayStatus);
       setVendorName(ext.vendor_name || "");
       setVendorTaxId(ext.vendor_tax_id || "");
       setInvoiceNumber(ext.invoice_number || "");
@@ -2608,10 +2851,16 @@ function ExpenseFormDialog({
             : "",
         );
       }
-      if (ext.payment_method) setPaymentMethod(ext.payment_method);
+      if (ext.payment_method) {
+        setPaymentMethod(ext.payment_method);
+      } else if (nextPayStatus === "pending") {
+        setPaymentMethod("offset");
+      }
       setPaymentRef(ext.payment_ref || "");
       setVehicleId(ext.vehicle_id || "");
-      if (typeof ext.requires_invoice === "boolean") setRequiresInvoice(ext.requires_invoice);
+      if (typeof ext.requires_invoice === "boolean") {
+        setRequiresInvoice(nextDocKind === "proforma" ? true : ext.requires_invoice);
+      }
       setDescription(ext.description || "");
       return;
     }
@@ -2673,16 +2922,20 @@ function ExpenseFormDialog({
 
       applyExtractedFields(ext, forceOverwriteAll);
 
+      const detectedDocLabel =
+        ext.doc_kind === "proforma"
+          ? "חשבון עסקה (טרם שולם)"
+          : ext.payment_status === "pending"
+            ? "חשבונית מס (טרם שולם)"
+            : "חשבונית מס (שולם)";
+
       const summaryParts = [
+        detectedDocLabel,
         ext.vendor_name || null,
         typeof ext.amount_gross === "number" && ext.amount_gross > 0 ? money(ext.amount_gross) : null,
       ].filter(Boolean);
 
-      toast.success(
-        summaryParts.length > 0
-          ? `המסמך פוענח אוטומטית: ${summaryParts.join(" · ")}`
-          : "המסמך צורף והנתונים שהתגלו מולאו בטופס",
-      );
+      toast.success(`פוענח אוטומטית: ${summaryParts.join(" · ")}`);
     } catch {
       setAiWarning("הקובץ צורף בהצלחה — שגיאת תקשורת בפענוח האוטומטי");
     } finally {
@@ -2749,11 +3002,15 @@ function ExpenseFormDialog({
       return;
     }
 
+    const finalPaymentStatus: ExpensePaymentStatus =
+      docKind === "proforma" ? "pending" : paymentStatus;
+
     setBusy(true);
     const url = expense ? `/api/accounting/expenses/${expense.id}` : "/api/accounting/expenses";
     const res = await authedExpensesFetch(url, {
       method: expense ? "PATCH" : "POST",
       body: JSON.stringify({
+        doc_kind: docKind,
         vendor_name: vendorName.trim(),
         vendor_tax_id: vendorTaxId.trim(),
         invoice_number: invoiceNumber.trim(),
@@ -2771,11 +3028,11 @@ function ExpenseFormDialog({
         vat_amount: previewAmounts.vat,
         payment_method: paymentMethod,
         payment_ref: paymentRef.trim(),
-        payment_status: paymentStatus,
+        payment_status: finalPaymentStatus,
         event_id: eventId || null,
         vehicle_id: vehicleId || null,
         crew_member_id: crewMemberId || null,
-        requires_invoice: requiresInvoice,
+        requires_invoice: docKind === "proforma" ? true : requiresInvoice,
         bank_reconciled: bankReconciled,
         sent_to_cpa: sentToCpa,
         notes: notes.trim(),
@@ -2791,7 +3048,15 @@ function ExpenseFormDialog({
       return;
     }
 
-    toast.success(expense ? "ההוצאה עודכנה בהצלחה" : "ההוצאה נוספה ליומן ההוצאות");
+    toast.success(
+      expense
+        ? "ההוצאה ומצב התשלום עודכנו"
+        : docKind === "proforma"
+          ? "חשבון העסקה נשמר כפתוח לתשלום / קיזוז"
+          : finalPaymentStatus === "pending"
+            ? "החשבונית נשמרה כפתוחה לתשלום / קיזוז"
+            : "ההוצאה נשמרה כמשולמת",
+    );
     onSaved();
     onOpenChange(false);
   }
@@ -2809,8 +3074,8 @@ function ExpenseFormDialog({
       onOpenChange={(v) => {
         if (!busy && !isScanning) onOpenChange(v);
       }}
-      title={expense ? "עריכת הוצאה" : "רישום הוצאה חדשה"}
-      description="סריקה חיה מסורק מצלמה או העלאת קובץ — מילוי אוטומטי של ספק, סכום, מע״מ, קטגוריה ורכב"
+      title={expense ? "עריכת הוצאה ומצב תשלום" : "רישום הוצאה חדשה"}
+      description="הבחנה אוטומטית בין חשבונית ששולמה באשראי/בנק לבין חשבון עסקה או חשבונית שטרם שולמו (לקיזוז ספקים)"
       size="lg"
       footer={
         <div className="flex justify-end gap-2">
@@ -2831,7 +3096,7 @@ function ExpenseFormDialog({
       <form
         id="accounting-expense-form"
         onSubmit={handleSave}
-        className="max-h-[76vh] space-y-4 overflow-y-auto pe-1"
+        className="max-h-[76vh] space-y-3.5 overflow-y-auto pe-1"
       >
         <input
           ref={fileInputRef}
@@ -2877,7 +3142,7 @@ function ExpenseFormDialog({
                     <span>
                       {fileBusy
                         ? "מעבד את עמודי המסמך לקריאה חכמה…"
-                        : "מפענח חשבונית ב-AI — מחלץ ספק, מס׳ חשבונית, סכומים, מע״מ וקטגוריה…"}
+                        : "מפענח מסמך ב-AI — מזהה אם מדובר בחשבונית ששולמה או בחשבון עסקה פתוח…"}
                     </span>
                   </div>
                 ) : pendingFile ? (
@@ -2892,17 +3157,17 @@ function ExpenseFormDialog({
                       ) : null}
                     </div>
                     <p className="text-[11px] font-medium text-emerald-900/80">
-                      בדוק שהנתונים שחולצו מדויקים ולחץ על ״שמור הוצאה״
+                      בדוק שסוג המסמך ומצב התשלום מתחת תואמים ולחץ ״שמור הוצאה״
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-0.5">
                     <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
                       <Sparkles className="size-4 shrink-0 text-indigo-700" />
-                      <span>קליטת חשבונית חכמה — מסורק מצלמה או מכל קובץ (PDF, תמונה, Excel, Word)</span>
+                      <span>קליטת מסמך חכמה — מסורק מצלמה או מכל קובץ (PDF, תמונה, Excel, Word)</span>
                     </p>
                     <p className="text-[11px] font-medium text-muted-foreground">
-                      הנח חשבונית מתחת לסורק המצלמה ולחץ ״צלם מסורק המצלמה״, או גרור קובץ לכאן
+                      מזהה אוטומטית חשבונית מס ששולמה באשראי מול חשבון עסקה / חשבונית שטרם שולמו
                     </p>
                   </div>
                 )}
@@ -2930,10 +3195,10 @@ function ExpenseFormDialog({
                         className="h-8 bg-white px-2.5 text-xs font-bold text-indigo-900"
                         onClick={() => {
                           applyExtractedFields(lastExtracted, true);
-                          toast.success("כל שדות הטופס עודכנו לפי נתוני החשבונית");
+                          toast.success("כל שדות הטופס עודכנו לפי נתוני המסמך");
                         }}
                       >
-                        <RefreshCw className="size-3.5" /> החל סכום ותאריך מהחשבונית
+                        <RefreshCw className="size-3.5" /> החל סכום וסטטוס מהמסמך
                       </Button>
                     ) : null}
                   </>
@@ -2975,7 +3240,7 @@ function ExpenseFormDialog({
 
             {duplicateNotice ? (
               <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-900">
-                ⚠️ שימו לב: חשבונית מס׳ {duplicateNotice.invoice_number} כבר קיימת ביומן ({duplicateNotice.vendor_name} ·{" "}
+                ⚠️ שימו לב: מסמך מס׳ {duplicateNotice.invoice_number} כבר קיים ביומן ({duplicateNotice.vendor_name} ·{" "}
                 {dateShort(duplicateNotice.expense_date)} · {money(duplicateNotice.amount_gross)})
               </p>
             ) : null}
@@ -3015,6 +3280,68 @@ function ExpenseFormDialog({
           </div>
         )}
 
+        {/* בורר ברור בן 3 מצבים: שולם מול חשבונית פתוחה מול חשבון עסקה */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-2.5">
+          <p className="mb-2 text-[11px] font-black text-slate-800">
+            סוג המסמך ומצב התשלום (משפיע ישירות על קיזוז בכרטסת התחשבנות ספקים):
+          </p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => selectSettlementPreset("paid_tax_invoice")}
+              className={`flex flex-col items-start rounded-lg border p-2.5 text-start transition-all ${
+                activePreset === "paid_tax_invoice"
+                  ? "border-emerald-600 bg-emerald-50 ring-2 ring-emerald-500/25"
+                  : "border-border bg-white hover:border-emerald-300"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-emerald-950">
+                <CheckCircle2 className="size-3.5 text-emerald-600" />
+                חשבונית מס / קבלה — שולם
+              </span>
+              <span className="mt-0.5 text-[10.5px] font-semibold text-muted-foreground">
+                שולם באשראי / העברה / צ׳ק — <strong>לא מקזז</strong> חוב בהתחשבנות ספקים
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectSettlementPreset("pending_tax_invoice")}
+              className={`flex flex-col items-start rounded-lg border p-2.5 text-start transition-all ${
+                activePreset === "pending_tax_invoice"
+                  ? "border-amber-500 bg-amber-50 ring-2 ring-amber-500/25"
+                  : "border-border bg-white hover:border-amber-300"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-amber-950">
+                <Clock className="size-3.5 text-amber-600" />
+                חשבונית מס — טרם שולם
+              </span>
+              <span className="mt-0.5 text-[10.5px] font-semibold text-muted-foreground">
+                פתוח לתשלום שוטף או <strong>לקיזוז אוטומטי</strong> בהתחשבנות ספקים
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectSettlementPreset("proforma")}
+              className={`flex flex-col items-start rounded-lg border p-2.5 text-start transition-all ${
+                activePreset === "proforma"
+                  ? "border-purple-600 bg-purple-50 ring-2 ring-purple-500/25"
+                  : "border-border bg-white hover:border-purple-300"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-purple-950">
+                <FileText className="size-3.5 text-purple-600" />
+                חשבון עסקה — טרם שולם
+              </span>
+              <span className="mt-0.5 text-[10.5px] font-semibold text-muted-foreground">
+                <strong>מקזז</strong> חוב בהתחשבנות ספקים · המע״מ יוכר רק כשתתקבל חשבונית מס
+              </span>
+            </button>
+          </div>
+        </div>
+
         {/* שורה 1: ספק, אסמכתא וח.פ. */}
         <div className="grid gap-3 sm:grid-cols-4">
           <div className="sm:col-span-2">
@@ -3023,17 +3350,20 @@ function ExpenseFormDialog({
                 id="ex-vendor"
                 value={vendorName}
                 onChange={(e) => setVendorName(e.target.value)}
-                placeholder="לדוגמה: סונול / גבריאל-טק / כביש 6"
+                placeholder="לדוגמה: אבי אוליאל / סונול / גבריאל-טק"
                 className="h-10 font-semibold"
               />
             </Field>
           </div>
-          <Field label="מס׳ חשבונית / אסמכתא" htmlFor="ex-inv">
+          <Field
+            label={docKind === "proforma" ? "מס׳ חשבון עסקה / תעודה" : "מס׳ חשבונית / אסמכתא"}
+            htmlFor="ex-inv"
+          >
             <Input
               id="ex-inv"
               value={invoiceNumber}
               onChange={(e) => setInvoiceNumber(e.target.value)}
-              placeholder="לדוגמה: SI266020039"
+              placeholder="לדוגמה: 20358"
               className="num h-10"
             />
           </Field>
@@ -3092,7 +3422,7 @@ function ExpenseFormDialog({
         {/* שורה 3: סכום וחישוב מע״מ */}
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">
           <div className="grid gap-3 sm:grid-cols-4">
-            <Field label="סכום ההוצאה (₪) *" htmlFor="ex-amount">
+            <Field label="סכום המסמך (₪) *" htmlFor="ex-amount">
               <Input
                 id="ex-amount"
                 type="number"
@@ -3127,7 +3457,7 @@ function ExpenseFormDialog({
                   const next = e.target.value as ExpenseVatMode;
                   setVatMode(next);
                   if (next === "exempt") {
-                    setRequiresInvoice(false);
+                    setRequiresInvoice(docKind === "proforma");
                   } else {
                     if (Number(vatRate) <= 0) setVatRate("18");
                     setRequiresInvoice(true);
@@ -3144,7 +3474,7 @@ function ExpenseFormDialog({
             </Field>
 
             {vatMode === "custom" ? (
-              <Field label="סכום המע״מ בחשבונית (₪)" htmlFor="ex-custom-vat">
+              <Field label="סכום המע״מ במסמך (₪)" htmlFor="ex-custom-vat">
                 <Input
                   id="ex-custom-vat"
                   type="number"
@@ -3160,7 +3490,14 @@ function ExpenseFormDialog({
               <div className="flex flex-col justify-center rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs">
                 <span className="text-[10.5px] font-bold text-muted-foreground">פירוט מחושב:</span>
                 <span className="num font-bold text-foreground">לפני מע״מ: {money(previewAmounts.net)}</span>
-                <span className="num font-extrabold text-emerald-700">מע״מ: {money(previewAmounts.vat)}</span>
+                <span
+                  className={`num font-extrabold ${
+                    docKind === "proforma" ? "text-purple-700" : "text-emerald-700"
+                  }`}
+                >
+                  {docKind === "proforma" ? "מע״מ עתידי: " : "מע״מ מוכר: "}
+                  {money(previewAmounts.vat)}
+                </span>
                 <span className="num font-black text-rose-700">כולל: {money(previewAmounts.gross)}</span>
               </div>
             )}
@@ -3205,7 +3542,7 @@ function ExpenseFormDialog({
 
         {/* שורה 5: תאריכים ואמצעי תשלום */}
         <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="תאריך עסקה / חשבונית" htmlFor="ex-date">
+          <Field label="תאריך המסמך / עסקה" htmlFor="ex-date">
             <Input
               id="ex-date"
               type="date"
@@ -3218,7 +3555,10 @@ function ExpenseFormDialog({
             />
           </Field>
 
-          <Field label="תאריך חיוב בבנק / אשראי" htmlFor="ex-charge-date">
+          <Field
+            label={activePreset === "paid_tax_invoice" ? "תאריך חיוב בבנק / אשראי" : "תאריך יעד לתשלום / התחשבנות"}
+            htmlFor="ex-charge-date"
+          >
             <Input
               id="ex-charge-date"
               type="date"
@@ -3228,7 +3568,10 @@ function ExpenseFormDialog({
             />
           </Field>
 
-          <Field label="אמצעי תשלום" htmlFor="ex-pay-method">
+          <Field
+            label={activePreset === "paid_tax_invoice" ? "אמצעי תשלום" : "אופן סילוק מתוכנן"}
+            htmlFor="ex-pay-method"
+          >
             <Select
               id="ex-pay-method"
               value={paymentMethod}
@@ -3320,7 +3663,8 @@ function ExpenseFormDialog({
             <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="checkbox"
-                checked={requiresInvoice}
+                checked={docKind === "proforma" ? true : requiresInvoice}
+                disabled={docKind === "proforma"}
                 onChange={(e) => setRequiresInvoice(e.target.checked)}
                 className="size-4 rounded accent-indigo-600"
               />
