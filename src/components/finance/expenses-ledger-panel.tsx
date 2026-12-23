@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -7,6 +7,7 @@ import {
   Briefcase,
   Building2,
   CalendarDays,
+  Camera,
   Car,
   CheckCircle2,
   Download,
@@ -310,6 +311,13 @@ export const GREGORIAN_MONTHS_LIST = [
 const ALL_DOCUMENT_ACCEPT =
   "application/pdf,image/*,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.bmp,.tif,.tiff,.xlsx,.xls,.csv,.docx,.doc,.txt,.html,.htm,.xml,.eml";
 
+const LS_SCANNER_DEVICE_KEY = "nsmm_preferred_scanner_device_id";
+const LS_SCANNER_ROTATION_KEY = "nsmm_scanner_rotation_deg";
+const LS_SCANNER_MIRROR_KEY = "nsmm_scanner_mirror";
+const LS_SCANNER_ENHANCE_KEY = "nsmm_scanner_enhance_doc";
+
+const DOC_ENHANCE_CSS_FILTER = "contrast(1.16) brightness(1.02) saturate(0.92)";
+
 export function categoryLabelHe(key: string): string {
   return EXPENSE_CATEGORIES_TREE.find((c) => c.key === key)?.label || key || "כללי";
 }
@@ -420,7 +428,6 @@ export async function prepareExpenseFilePayload(
       canvas.height = Math.max(1, Math.round(bmp.height * scale));
       const ctx = canvas.getContext("2d");
       if (!ctx) return { error: "לא הצלחנו לעבד את תמונת החשבונית" };
-      // מילוי רקע לבן כדי שקובצי PNG שקופים לא יהפכו לשחורים בהמרה ל-JPEG
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
@@ -475,15 +482,12 @@ async function extractPdfVisualAndText(
     const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
     const totalPages = doc.numPages;
 
-    // רינדור העמודים הראשונים + העמוד האחרון (קריטי לחשבוניות מרכזות שבהן ה״סה״כ לתשלום״ מופיע בסוף)
     const imagePages = Array.from(
       new Set([1, totalPages >= 2 ? 2 : 1, totalPages].filter((p) => p >= 1 && p <= totalPages)),
     ).slice(0, 3);
 
     const textPages = Array.from(
-      new Set(
-        [1, 2, 3, totalPages].filter((p) => p >= 1 && p <= totalPages),
-      ),
+      new Set([1, 2, 3, totalPages].filter((p) => p >= 1 && p <= totalPages)),
     );
 
     const aiImages: string[] = [];
@@ -595,7 +599,6 @@ async function extractDocxTextPureBrowser(file: File): Promise<string> {
     const view = new DataView(buf);
     const bytes = new Uint8Array(buf);
 
-    // איתור End of Central Directory של ארכיון ה-ZIP בתוך קובץ ה-DOCX
     let eocdOffset = -1;
     const minSearch = Math.max(0, bytes.length - 65_557);
     for (let i = bytes.length - 22; i >= minSearch; i--) {
@@ -730,6 +733,690 @@ async function extractUniversalContentForAi(
   return { aiImages: [], extractedText: "" };
 }
 
+// -----------------------------------------------------------------------------
+// רכיב סריקה ישירה מסורק מצלמה USB (IRIScan / IPEVO / CZUR / UVC) או מצלמת מכשיר
+// -----------------------------------------------------------------------------
+
+function scoreVideoInputDevice(label: string, savedPreferredId: string, deviceId: string): number {
+  if (savedPreferredId && deviceId === savedPreferredId) return 1000;
+  const l = (label || "").toLowerCase();
+  if (/iriscan|visualizer|ipevo|czur|eloam|joyusing|hovercam|viisan|document|doc\s*cam|scanner/i.test(l)) {
+    return 120;
+  }
+  if (
+    /usb|external|hd\s*pro|logitech|brio|c920|c922|c930|back|rear|environment/i.test(l) &&
+    !/integrated|internal|front|facetime|ir\s*camera|windows\s*hello/i.test(l)
+  ) {
+    return 80;
+  }
+  if (/ir\s*camera|windows\s*hello|virtual|obs/i.test(l)) {
+    return 5;
+  }
+  if (/integrated|internal|front|facetime/i.test(l)) {
+    return 25;
+  }
+  return 50;
+}
+
+function loadImageElement(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("שגיאה בטעינת תמונת הסריקה"));
+    img.src = dataUrl;
+  });
+}
+
+async function stitchScannedPagesVertically(pages: string[]): Promise<string> {
+  if (pages.length <= 1) return pages[0] || "";
+  const imgs = await Promise.all(pages.map(loadImageElement));
+  const targetWidth = Math.min(1800, Math.max(...imgs.map((im) => im.width), 800));
+  const dividerGap = 14;
+
+  const scaledHeights = imgs.map((im) =>
+    Math.max(1, Math.round((im.height * targetWidth) / Math.max(im.width, 1))),
+  );
+  const totalHeight =
+    scaledHeights.reduce((sum, h) => sum + h, 0) + dividerGap * (imgs.length - 1);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetWidth;
+  canvas.height = totalHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return pages[0];
+
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  let yOffset = 0;
+  imgs.forEach((im, idx) => {
+    const h = scaledHeights[idx];
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, yOffset, targetWidth, h);
+    ctx.drawImage(im, 0, yOffset, targetWidth, h);
+    yOffset += h + dividerGap;
+  });
+
+  let quality = 0.84;
+  let merged = canvas.toDataURL("image/jpeg", quality);
+  while (merged.length > 3.6 * 1024 * 1024 && quality > 0.45) {
+    quality -= 0.1;
+    merged = canvas.toDataURL("image/jpeg", quality);
+  }
+  return merged;
+}
+
+export function InlineCameraScanner({
+  onCaptured,
+  onClose,
+  submitLabel = "צלם ופענח חשבונית ב-AI",
+}: {
+  onCaptured: (result: {
+    file: { file_name: string; mime: string; data_url: string };
+    aiImages: string[];
+  }) => void;
+  onClose: () => void;
+  submitLabel?: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LS_SCANNER_DEVICE_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
+
+  const [rotation, setRotation] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(LS_SCANNER_ROTATION_KEY) || "0");
+      return [0, 90, 180, 270].includes(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const [mirror, setMirror] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LS_SCANNER_MIRROR_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const [enhanceDoc, setEnhanceDoc] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LS_SCANNER_ENHANCE_KEY);
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
+
+  const [connecting, setConnecting] = useState(true);
+  const [videoReady, setVideoReady] = useState(false);
+  const [resolutionLabel, setResolutionLabel] = useState("");
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [capturedPages, setCapturedPages] = useState<string[]>([]);
+  const [shutterFlash, setShutterFlash] = useState(false);
+  const [finishing, setFinishing] = useState(false);
+
+  const stopActiveStream = useCallback(() => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setVideoReady(false);
+  }, []);
+
+  const openCamera = useCallback(
+    async (requestedDeviceId?: string) => {
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setConnecting(false);
+        setCameraError("הדפדפן אינו תומך בגישה למצלמה (ודא שהאתר פתוח בחיבור מאובטח HTTPS).");
+        return;
+      }
+
+      setConnecting(true);
+      setCameraError(null);
+      stopActiveStream();
+
+      let savedPref = "";
+      try {
+        savedPref = localStorage.getItem(LS_SCANNER_DEVICE_KEY) || "";
+      } catch {
+        savedPref = "";
+      }
+
+      let targetId = requestedDeviceId !== undefined ? requestedDeviceId : savedPref;
+
+      try {
+        const preList = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const preVideos = preList.filter((d) => d.kind === "videoinput");
+        if (targetId && preVideos.length > 0 && !preVideos.some((d) => d.deviceId === targetId)) {
+          targetId = "";
+        }
+        if (!targetId && preVideos.some((d) => Boolean(d.label))) {
+          const bestPre = [...preVideos].sort(
+            (a, b) =>
+              scoreVideoInputDevice(b.label, savedPref, b.deviceId) -
+              scoreVideoInputDevice(a.label, savedPref, a.deviceId),
+          )[0];
+          if (bestPre?.deviceId) targetId = bestPre.deviceId;
+        }
+
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              ...(targetId
+                ? { deviceId: { exact: targetId } }
+                : { facingMode: { ideal: "environment" } }),
+              width: { ideal: 2560 },
+              height: { ideal: 1920 },
+            },
+            audio: false,
+          });
+        } catch {
+          // ניסיון גיבוי ללא אילוץ רזולוציה או מזהה ישן שהתנתק
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: targetId ? { deviceId: { ideal: targetId } } : true,
+            audio: false,
+          });
+        }
+
+        const postList = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const postVideos = postList.filter((d) => d.kind === "videoinput");
+        setDevices(postVideos);
+
+        const activeTrack = stream.getVideoTracks()[0];
+        const currentOpenedId = activeTrack?.getSettings?.().deviceId || targetId || "";
+
+        // אם לא נבחר סורק ידנית והמחשב פתח מצלמת רשת רגילה בזמן שמחובר סורק מסמכים ייעודי — נעבור אוטומטית לסורק!
+        if (!requestedDeviceId && !savedPref && postVideos.length > 1) {
+          const bestScanner = [...postVideos].sort(
+            (a, b) =>
+              scoreVideoInputDevice(b.label, "", b.deviceId) -
+              scoreVideoInputDevice(a.label, "", a.deviceId),
+          )[0];
+          const currentDeviceObj = postVideos.find((d) => d.deviceId === currentOpenedId);
+          const bestScore = bestScanner ? scoreVideoInputDevice(bestScanner.label, "", bestScanner.deviceId) : 0;
+          const curScore = currentDeviceObj
+            ? scoreVideoInputDevice(currentDeviceObj.label, "", currentDeviceObj.deviceId)
+            : 0;
+
+          if (bestScanner && bestScanner.deviceId !== currentOpenedId && bestScore >= 100 && bestScore > curScore) {
+            for (const t of stream.getTracks()) t.stop();
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: bestScanner.deviceId },
+                width: { ideal: 2560 },
+                height: { ideal: 1920 },
+              },
+              audio: false,
+            });
+          }
+        }
+
+        const finalTrack = stream.getVideoTracks()[0];
+        const finalId = finalTrack?.getSettings?.().deviceId || currentOpenedId;
+        streamRef.current = stream;
+
+        if (finalId) {
+          setSelectedDeviceId(finalId);
+          try {
+            localStorage.setItem(LS_SCANNER_DEVICE_KEY, finalId);
+          } catch {
+            /* ignore */
+          }
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        setConnecting(false);
+      } catch (err) {
+        setConnecting(false);
+        const errName = String((err as { name?: string })?.name || "");
+        if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+          setCameraError(
+            "הגישה למצלמה חסומה בדפדפן — לחץ על סמל המנעול/המצלמה בשורת הכתובת למעלה ואשר גישה למצלמה.",
+          );
+        } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+          setCameraError("לא נמצא סורק מצלמה או מצלמה מחוברת — חבר את כבל ה-USB של הסורק ולחץ על ״נסה שוב״.");
+        } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+          setCameraError(
+            "סורק המצלמה תפוס כרגע על ידי תוכנה אחרת במחשב (למשל תוכנת הסורק השולחנית או Zoom) — סגור את התוכנה האחרת ולחץ על ״נסה שוב״.",
+          );
+        } else {
+          setCameraError("לא הצלחנו לפתוח את סורק המצלמה — בדוק את חיבור ה-USB ונסה שוב.");
+        }
+      }
+    },
+    [stopActiveStream],
+  );
+
+  useEffect(() => {
+    void openCamera(selectedDeviceId || undefined);
+    return () => {
+      stopActiveStream();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    if (!mediaDevices?.addEventListener) return;
+
+    const handleDeviceChange = async () => {
+      const list = await mediaDevices.enumerateDevices().catch(() => []);
+      const vids = list.filter((d) => d.kind === "videoinput");
+      setDevices(vids);
+      // אם חובר הרגע סורק מסמכים ייעודי חדש — עבור אליו אוטומטית
+      const dedicated = vids.find(
+        (d) => scoreVideoInputDevice(d.label, "", d.deviceId) >= 120,
+      );
+      if (dedicated && dedicated.deviceId !== selectedDeviceId) {
+        void openCamera(dedicated.deviceId);
+      }
+    };
+
+    mediaDevices.addEventListener("devicechange", handleDeviceChange);
+    return () => {
+      mediaDevices.removeEventListener("devicechange", handleDeviceChange);
+    };
+  }, [openCamera, selectedDeviceId]);
+
+  const snapCurrentFrameDataUrl = useCallback((): string | null => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      toast.error("המצלמה עדיין מכינה את התמונה — המתן שנייה ונסה שוב");
+      return null;
+    }
+
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const scale = Math.min(1, 2200 / Math.max(vw, vh, 1));
+    const sw = Math.max(1, Math.round(vw * scale));
+    const sh = Math.max(1, Math.round(vh * scale));
+    const rot = ((rotation % 360) + 360) % 360;
+
+    const canvas = document.createElement("canvas");
+    if (rot === 90 || rot === 270) {
+      canvas.width = sh;
+      canvas.height = sw;
+    } else {
+      canvas.width = sw;
+      canvas.height = sh;
+    }
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (enhanceDoc) {
+      ctx.filter = DOC_ENHANCE_CSS_FILTER;
+    }
+
+    ctx.save();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    if (mirror) ctx.scale(-1, 1);
+    ctx.rotate((rot * Math.PI) / 180);
+    ctx.drawImage(video, -sw / 2, -sh / 2, sw, sh);
+    ctx.restore();
+    ctx.filter = "none";
+
+    let quality = 0.87;
+    let dataUrl = canvas.toDataURL("image/jpeg", quality);
+    while (dataUrl.length > 3.2 * 1024 * 1024 && quality > 0.48) {
+      quality -= 0.1;
+      dataUrl = canvas.toDataURL("image/jpeg", quality);
+    }
+
+    setShutterFlash(true);
+    setTimeout(() => setShutterFlash(false), 160);
+    return dataUrl;
+  }, [rotation, mirror, enhanceDoc]);
+
+  const finishWithPages = useCallback(
+    async (pages: string[]) => {
+      if (!pages.length) return;
+      setFinishing(true);
+      try {
+        const mergedDataUrl = await stitchScannedPagesVertically(pages);
+        const stamp = new Date()
+          .toISOString()
+          .replace(/[:.]/g, "-")
+          .slice(0, 19);
+        const fileName =
+          pages.length > 1
+            ? `סריקת-חשבונית-${pages.length}-עמודים-${stamp}.jpg`
+            : `סריקת-חשבונית-${stamp}.jpg`;
+
+        stopActiveStream();
+        onCaptured({
+          file: {
+            file_name: fileName,
+            mime: "image/jpeg",
+            data_url: mergedDataUrl,
+          },
+          aiImages: pages.slice(0, 4),
+        });
+      } finally {
+        setFinishing(false);
+      }
+    },
+    [onCaptured, stopActiveStream],
+  );
+
+  const handleSnapAndFinish = useCallback(async () => {
+    if (finishing) return;
+    const snapped = snapCurrentFrameDataUrl();
+    if (!snapped) return;
+    const allPages = [...capturedPages, snapped];
+    await finishWithPages(allPages);
+  }, [capturedPages, finishWithPages, finishing, snapCurrentFrameDataUrl]);
+
+  function handleAddPageAndContinue() {
+    if (finishing) return;
+    if (capturedPages.length >= 4) {
+      toast.warning("ניתן לצלם עד 4 עמודים לחשבונית אחת");
+      return;
+    }
+    const snapped = snapCurrentFrameDataUrl();
+    if (!snapped) return;
+    setCapturedPages((prev) => [...prev, snapped]);
+    toast.success(`עמוד ${capturedPages.length + 1} צולם — הפוך לעמוד הבא ולחץ צלם`);
+  }
+
+  // קיצור מקלדת: לחיצה על מקש רווח (Space) מצלמת ומפענחת מיד
+  useEffect(() => {
+    if (!videoReady || finishing || connecting) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || tag === "button") {
+        return;
+      }
+      e.preventDefault();
+      void handleSnapAndFinish();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [videoReady, finishing, connecting, handleSnapAndFinish]);
+
+  function cycleRotation() {
+    const next = (rotation + 90) % 360;
+    setRotation(next);
+    try {
+      localStorage.setItem(LS_SCANNER_ROTATION_KEY, String(next));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function toggleMirror() {
+    const next = !mirror;
+    setMirror(next);
+    try {
+      localStorage.setItem(LS_SCANNER_MIRROR_KEY, next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function toggleEnhance(checked: boolean) {
+    setEnhanceDoc(checked);
+    try {
+      localStorage.setItem(LS_SCANNER_ENHANCE_KEY, checked ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const isRotatedSideways = rotation === 90 || rotation === 270;
+
+  return (
+    <div className="overflow-hidden rounded-xl border-2 border-indigo-500 bg-slate-950 text-white shadow-md">
+      {/* סרגל עליון: בחירת סורק מצלמה ורזולוציה חיה */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <Camera className="size-4 text-emerald-400" />
+          <span className="text-xs font-black">סריקה חיה מסורק מצלמה</span>
+          {resolutionLabel && videoReady ? (
+            <span className="num rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
+              {resolutionLabel}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {devices.length > 0 ? (
+            <select
+              aria-label="בחירת סורק או מצלמה"
+              value={selectedDeviceId}
+              onChange={(e) => void openCamera(e.target.value)}
+              className="h-7 max-w-[230px] rounded-md border border-slate-700 bg-slate-800 px-2 text-[11px] font-bold text-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >
+              {devices.map((d, idx) => (
+                <option key={d.deviceId || idx} value={d.deviceId}>
+                  {d.label || `מצלמה / סורק ${idx + 1}`}
+                </option>
+              ))}
+            </select>
+          ) : null}
+
+          <button
+            type="button"
+            onClick={() => void openCamera(selectedDeviceId || undefined)}
+            title="רענן רשימת סורקים ומצלמות USB"
+            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-700 bg-slate-800 px-2 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+          >
+            <RefreshCw className={`size-3.5 ${connecting ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              stopActiveStream();
+              onClose();
+            }}
+            className="inline-flex h-7 items-center rounded-md border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-300 hover:bg-rose-900/60 hover:text-white"
+          >
+            סגור מצלמה
+          </button>
+        </div>
+      </div>
+
+      {/* חלון תצוגה חיה של המשטח / המסמך */}
+      <div className="relative flex h-[320px] items-center justify-center overflow-hidden bg-slate-950 sm:h-[400px]">
+        {connecting ? (
+          <div className="flex flex-col items-center gap-2 text-xs font-bold text-slate-300">
+            <Loader2 className="size-6 animate-spin text-indigo-400" />
+            <span>מתחבר לסורק המצלמה באיכות גבוהה…</span>
+          </div>
+        ) : cameraError ? (
+          <div className="max-w-md space-y-3 px-4 text-center">
+            <AlertTriangle className="mx-auto size-8 text-amber-400" />
+            <p className="text-xs font-bold leading-relaxed text-slate-200">{cameraError}</p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void openCamera(undefined)}
+              className="bg-indigo-600 text-xs font-extrabold text-white hover:bg-indigo-500"
+            >
+              <RefreshCw className="size-3.5" /> נסה שוב לחבר מצלמה
+            </Button>
+          </div>
+        ) : null}
+
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            if (v.videoWidth && v.videoHeight) {
+              setResolutionLabel(`${v.videoWidth}×${v.videoHeight}`);
+              setVideoReady(true);
+            }
+          }}
+          style={{
+            transform: `${mirror ? "scaleX(-1) " : ""}rotate(${rotation}deg)`,
+            filter: enhanceDoc ? DOC_ENHANCE_CSS_FILTER : "none",
+          }}
+          className={`transition-transform duration-150 ${
+            connecting || cameraError ? "hidden" : "block"
+          } ${
+            isRotatedSideways
+              ? "max-h-[300px] max-w-[300px] sm:max-h-[380px] sm:max-w-[380px]"
+              : "max-h-[320px] max-w-full sm:max-h-[400px]"
+          } object-contain`}
+        />
+
+        {/* מסגרת עזר עדינה ליישור החשבונית מתחת לסורק */}
+        {videoReady && !cameraError ? (
+          <div className="pointer-events-none absolute inset-4 rounded-lg border border-dashed border-white/25" />
+        ) : null}
+
+        {/* הבזק צילום */}
+        {shutterFlash ? (
+          <div className="pointer-events-none absolute inset-0 bg-white/80 transition-opacity" />
+        ) : null}
+      </div>
+
+      {/* פס תמונות ממוזערות כשמצלמים חשבונית בת מספר עמודים */}
+      {capturedPages.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-900/90 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-extrabold text-emerald-300">
+              צולמו {capturedPages.length} עמודים:
+            </span>
+            {capturedPages.map((src, idx) => (
+              <div
+                key={idx}
+                className="relative h-12 w-10 overflow-hidden rounded border border-emerald-400/70 bg-white"
+              >
+                <img src={src} alt={`עמוד ${idx + 1}`} className="h-full w-full object-cover" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCapturedPages((prev) => prev.filter((_, pIdx) => pIdx !== idx))
+                  }
+                  title="הסר עמוד זה"
+                  className="absolute end-0 top-0 bg-rose-600 px-1 text-[9px] font-black text-white"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={finishing}
+            onClick={() => void finishWithPages(capturedPages)}
+            className="h-7 text-[11px] font-extrabold"
+          >
+            סיים עם {capturedPages.length} העמודים שצולמו
+          </Button>
+        </div>
+      ) : null}
+
+      {/* סרגל כפתורי כיוון וצילום */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-900 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={cycleRotation}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+            title="סיבוב התמונה (נשמר אוטומטית לזווית הסורק על השולחן)"
+          >
+            <RotateCcw className="size-3.5" />
+            <span>סובב 90°{rotation > 0 ? ` (${rotation}°)` : ""}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleMirror}
+            className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-[11px] font-bold transition-colors ${
+              mirror
+                ? "border-indigo-400 bg-indigo-950 text-indigo-200"
+                : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+            }`}
+          >
+            היפוך מראה
+          </button>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-slate-200">
+            <input
+              type="checkbox"
+              checked={enhanceDoc}
+              onChange={(e) => toggleEnhance(e.target.checked)}
+              className="size-3.5 rounded accent-emerald-500"
+            />
+            <span>חידוד טקסט למסמך</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!videoReady || finishing}
+            onClick={handleAddPageAndContinue}
+            className="h-9 border-slate-600 bg-slate-800 px-3 text-xs font-bold text-white hover:bg-slate-700"
+            title="צילום העמוד הנוכחי והמשך לעמוד הבא של אותה חשבונית"
+          >
+            <Plus className="size-3.5" />
+            {capturedPages.length > 0 ? `צלם עמוד ${capturedPages.length + 1} והמשך` : "חשבונית מרובת עמודים (+ עמוד)"}
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            disabled={!videoReady || finishing}
+            onClick={() => void handleSnapAndFinish()}
+            className="h-9 bg-emerald-600 px-4 text-xs font-black text-white shadow-xs hover:bg-emerald-500"
+          >
+            {finishing ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <Camera className="size-4" />
+            )}
+            {capturedPages.length > 0
+              ? `צלם עמוד ${capturedPages.length + 1} ופענח הכל`
+              : `${submitLabel} (רווח)`}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// -----------------------------------------------------------------------------
+// פאנל יומן ההוצאות הראשי
+// -----------------------------------------------------------------------------
+
 export function ExpensesLedgerPanel({
   expenses,
   vehicles,
@@ -768,6 +1455,7 @@ export function ExpensesLedgerPanel({
   const [eventFilter, setEventFilter] = useState<string>("all");
 
   const [formOpen, setFormOpen] = useState(false);
+  const [autoOpenScanner, setAutoOpenScanner] = useState(false);
   const [editingExpense, setEditingExpense] = useState<AccountingExpenseRow | null>(null);
   const [deletingExpense, setDeletingExpense] = useState<AccountingExpenseRow | null>(null);
   const [filesModalTarget, setFilesModalTarget] = useState<AccountingExpenseRow | null>(null);
@@ -1199,9 +1887,25 @@ export function ExpensesLedgerPanel({
             <Button
               type="button"
               size="sm"
+              variant="outline"
+              className="h-8 border-indigo-300 bg-indigo-50/80 px-2.5 text-xs font-extrabold text-indigo-950 hover:bg-indigo-100"
+              onClick={() => {
+                setEditingExpense(null);
+                setAutoOpenScanner(true);
+                setFormOpen(true);
+              }}
+              title="פתיחת הוצאה חדשה עם סורק המצלמה מוכן לצילום ופענוח AI"
+            >
+              <Camera className="size-3.5 text-indigo-700" /> סרוק מהמצלמה
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
               className="h-8 bg-rose-700 px-3 text-xs font-extrabold text-white hover:bg-rose-800"
               onClick={() => {
                 setEditingExpense(null);
+                setAutoOpenScanner(false);
                 setFormOpen(true);
               }}
             >
@@ -1286,7 +1990,7 @@ export function ExpensesLedgerPanel({
             <EmptyState
               icon={TrendingDown}
               title={expenses.length === 0 ? "אין עדיין הוצאות רשומות בתקופה זו" : "לא נמצאו הוצאות לפי הסינון שנבחר"}
-              description="תשלומים לקבלני משנה ושכר עובדים נרשמים כאן אוטומטית, וניתן להוסיף הוצאה עם סריקת חשבונית חכמה או לייבא תדפיס בנק ואשראי."
+              description="תשלומים לקבלני משנה ושכר עובדים נרשמים כאן אוטומטית, וניתן לסרוק חשבונית ישירות מסורק המצלמה או לייבא תדפיס בנק ואשראי."
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {onOpenImportTab ? (
@@ -1297,8 +2001,21 @@ export function ExpensesLedgerPanel({
                   <Button
                     type="button"
                     size="sm"
+                    variant="outline"
                     onClick={() => {
                       setEditingExpense(null);
+                      setAutoOpenScanner(true);
+                      setFormOpen(true);
+                    }}
+                  >
+                    <Camera className="size-4" /> סרוק חשבונית מהמצלמה
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setEditingExpense(null);
+                      setAutoOpenScanner(false);
                       setFormOpen(true);
                     }}
                   >
@@ -1431,7 +2148,7 @@ export function ExpensesLedgerPanel({
                               title={
                                 e.has_invoice_file
                                   ? "צפה בקובץ החשבונית המצורף"
-                                  : "העלה וצרף מסמך חשבונית"
+                                  : "העלה או סרוק מסמך חשבונית"
                               }
                             >
                               {e.has_invoice_file ? (
@@ -1488,6 +2205,7 @@ export function ExpensesLedgerPanel({
                               type="button"
                               onClick={() => {
                                 setEditingExpense(e);
+                                setAutoOpenScanner(false);
                                 setFormOpen(true);
                               }}
                               title="עריכת פרטי ההוצאה"
@@ -1592,6 +2310,7 @@ export function ExpensesLedgerPanel({
                           className="h-7 px-2 text-[11px]"
                           onClick={() => {
                             setEditingExpense(e);
+                            setAutoOpenScanner(false);
                             setFormOpen(true);
                           }}
                         >
@@ -1616,10 +2335,14 @@ export function ExpensesLedgerPanel({
         )}
       </div>
 
-      {/* חלון הוספת / עריכת הוצאה (עם פענוח אוניברסלי חכם לכל סוגי הקבצים) */}
+      {/* חלון הוספת / עריכת הוצאה (עם סורק מצלמה חי + פענוח AI לכל הקבצים) */}
       <ExpenseFormDialog
         open={formOpen}
-        onOpenChange={setFormOpen}
+        onOpenChange={(v) => {
+          setFormOpen(v);
+          if (!v) setAutoOpenScanner(false);
+        }}
+        initialScannerOpen={autoOpenScanner}
         expense={editingExpense}
         vehicles={vehicles}
         events={events}
@@ -1630,7 +2353,7 @@ export function ExpensesLedgerPanel({
         }}
       />
 
-      {/* חלון צפייה והעלאת קובץ חשבונית */}
+      {/* חלון צפייה והעלאת/צילום קובץ חשבונית */}
       <ExpenseFilesDialog
         expense={filesModalTarget}
         onOpenChange={(v) => {
@@ -1660,6 +2383,7 @@ export function ExpensesLedgerPanel({
 function ExpenseFormDialog({
   open,
   onOpenChange,
+  initialScannerOpen = false,
   expense,
   vehicles,
   events,
@@ -1668,6 +2392,7 @@ function ExpenseFormDialog({
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
+  initialScannerOpen?: boolean;
   expense: AccountingExpenseRow | null;
   vehicles: AccountingVehicleOption[];
   events: EventRow[];
@@ -1712,6 +2437,7 @@ function ExpenseFormDialog({
   } | null>(null);
   const [cachedAiImages, setCachedAiImages] = useState<string[]>([]);
   const [cachedDocText, setCachedDocText] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
   const [aiParsing, setAiParsing] = useState(false);
   const [aiFilled, setAiFilled] = useState(false);
@@ -1725,11 +2451,15 @@ function ExpenseFormDialog({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setScannerOpen(false);
+      return;
+    }
     setError(null);
     setPendingFile(null);
     setCachedAiImages([]);
     setCachedDocText("");
+    setScannerOpen(Boolean(initialScannerOpen));
     setAiParsing(false);
     setAiFilled(false);
     setAiWarning(null);
@@ -1790,7 +2520,7 @@ function ExpenseFormDialog({
       setSentToCpa(false);
       setNotes("");
     }
-  }, [open, expense]);
+  }, [open, expense, initialScannerOpen]);
 
   const currentCatDef = useMemo(
     () => EXPENSE_CATEGORIES_TREE.find((c) => c.key === category) ?? EXPENSE_CATEGORIES_TREE[0],
@@ -1886,7 +2616,6 @@ function ExpenseFormDialog({
       return;
     }
 
-    // בעריכת הוצאה קיימת — משלים רק שדות ריקים אלא אם המשתמש ביקש דריסה מלאה
     if (ext.vendor_name && !vendorName.trim()) setVendorName(ext.vendor_name);
     if (ext.vendor_tax_id && !vendorTaxId.trim()) setVendorTaxId(ext.vendor_tax_id);
     if (ext.invoice_number && !invoiceNumber.trim()) setInvoiceNumber(ext.invoice_number);
@@ -1962,6 +2691,7 @@ function ExpenseFormDialog({
   }
 
   async function processPickedFile(file: File) {
+    setScannerOpen(false);
     setFileBusy(true);
     const prepared = await prepareExpenseFilePayload(file);
     if ("error" in prepared) {
@@ -1977,6 +2707,17 @@ function ExpenseFormDialog({
     setCachedAiImages(aiImages);
     setCachedDocText(extractedText);
     await runSmartExtract(prepared, aiImages, extractedText, !expense);
+  }
+
+  async function handleScannerCaptured(result: {
+    file: { file_name: string; mime: string; data_url: string };
+    aiImages: string[];
+  }) {
+    setScannerOpen(false);
+    setPendingFile(result.file);
+    setCachedAiImages(result.aiImages);
+    setCachedDocText("");
+    await runSmartExtract(result.file, result.aiImages, "", !expense);
   }
 
   async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -2069,7 +2810,7 @@ function ExpenseFormDialog({
         if (!busy && !isScanning) onOpenChange(v);
       }}
       title={expense ? "עריכת הוצאה" : "רישום הוצאה חדשה"}
-      description="סיווג קטגוריה, חילוץ מע״מ אוטומטי, שיוך לרכב או לאירוע ופענוח חכם של כל סוגי קובצי החשבוניות"
+      description="סריקה חיה מסורק מצלמה או העלאת קובץ — מילוי אוטומטי של ספק, סכום, מע״מ, קטגוריה ורכב"
       size="lg"
       footer={
         <div className="flex justify-end gap-2">
@@ -2090,7 +2831,7 @@ function ExpenseFormDialog({
       <form
         id="accounting-expense-form"
         onSubmit={handleSave}
-        className="max-h-[74vh] space-y-4 overflow-y-auto pe-1"
+        className="max-h-[76vh] space-y-4 overflow-y-auto pe-1"
       >
         <input
           ref={fileInputRef}
@@ -2100,160 +2841,179 @@ function ExpenseFormDialog({
           className="hidden"
         />
 
-        {/* תיבה חכמה בראש הטופס להעלאה/גרירה ומילוי אוטומטי מכל סוג קובץ */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!dragActive) setDragActive(true);
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setDragActive(false);
-          }}
-          onDrop={handleDropFile}
-          className={`rounded-xl border-2 p-3 transition-all ${
-            dragActive
-              ? "border-indigo-600 bg-indigo-50"
-              : pendingFile
-                ? "border-emerald-300 bg-emerald-50/70"
-                : "border-dashed border-indigo-300 bg-indigo-50/45 hover:border-indigo-400"
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              {isScanning ? (
-                <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-950">
-                  <Loader2 className="size-4 shrink-0 animate-spin text-indigo-700" />
-                  <span>
-                    {fileBusy
-                      ? "מעבד את עמודי המסמך לקריאה חכמה…"
-                      : "מפענח חשבונית ב-AI — מחלץ ספק, מס׳ חשבונית, סכומים, מע״מ וקטגוריה…"}
-                  </span>
-                </div>
-              ) : pendingFile ? (
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-emerald-950">
-                    <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
-                    <span className="truncate">{pendingFile.file_name}</span>
-                    {aiFilled ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200/80 px-2 py-0.5 text-[10px] font-black text-emerald-950">
-                        <Sparkles className="size-2.5" /> פוענח אוטומטית ב-AI
-                      </span>
-                    ) : null}
+        {/* סורק מצלמה חי או תיבה חכמה להעלאת קובץ */}
+        {scannerOpen ? (
+          <InlineCameraScanner
+            onCaptured={(res) => void handleScannerCaptured(res)}
+            onClose={() => setScannerOpen(false)}
+            submitLabel="צלם ופענח חשבונית ב-AI"
+          />
+        ) : (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!dragActive) setDragActive(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragActive(false);
+            }}
+            onDrop={handleDropFile}
+            className={`rounded-xl border-2 p-3 transition-all ${
+              dragActive
+                ? "border-indigo-600 bg-indigo-50"
+                : pendingFile
+                  ? "border-emerald-300 bg-emerald-50/70"
+                  : "border-dashed border-indigo-300 bg-indigo-50/45 hover:border-indigo-400"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                {isScanning ? (
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-950">
+                    <Loader2 className="size-4 shrink-0 animate-spin text-indigo-700" />
+                    <span>
+                      {fileBusy
+                        ? "מעבד את עמודי המסמך לקריאה חכמה…"
+                        : "מפענח חשבונית ב-AI — מחלץ ספק, מס׳ חשבונית, סכומים, מע״מ וקטגוריה…"}
+                    </span>
                   </div>
-                  <p className="text-[11px] font-medium text-emerald-900/80">
-                    בדוק שהנתונים שחולצו מדויקים ולחץ על ״שמור הוצאה״
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
-                    <Sparkles className="size-4 shrink-0 text-indigo-700" />
-                    <span>מילוי אוטומטי חכם מכל קובץ (PDF, תמונה, Excel, Word, HTML)</span>
-                  </p>
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    בחר או גרור לכאן חשבונית מס, חשבונית מרכזת או צילום קבלה — כל השדות בטופס יתמלאו בעצמם
-                  </p>
-                </div>
-              )}
-            </div>
+                ) : pendingFile ? (
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-emerald-950">
+                      <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                      <span className="truncate">{pendingFile.file_name}</span>
+                      {aiFilled ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200/80 px-2 py-0.5 text-[10px] font-black text-emerald-950">
+                          <Sparkles className="size-2.5" /> פוענח אוטומטית ב-AI
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] font-medium text-emerald-900/80">
+                      בדוק שהנתונים שחולצו מדויקים ולחץ על ״שמור הוצאה״
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
+                      <Sparkles className="size-4 shrink-0 text-indigo-700" />
+                      <span>קליטת חשבונית חכמה — מסורק מצלמה או מכל קובץ (PDF, תמונה, Excel, Word)</span>
+                    </p>
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      הנח חשבונית מתחת לסורק המצלמה ולחץ ״צלם מסורק המצלמה״, או גרור קובץ לכאן
+                    </p>
+                  </div>
+                )}
+              </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {pendingFile ? (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 bg-white px-2.5 text-xs font-bold"
-                    onClick={() => setShowDocPreview((v) => !v)}
-                  >
-                    {showDocPreview ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                    {showDocPreview ? "הסתר מסמך" : "הצג מסמך"}
-                  </Button>
-
-                  {expense && lastExtracted ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pendingFile ? (
+                  <>
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="h-8 bg-white px-2.5 text-xs font-bold text-indigo-900"
-                      onClick={() => {
-                        applyExtractedFields(lastExtracted, true);
-                        toast.success("כל שדות הטופס עודכנו לפי נתוני החשבונית");
-                      }}
+                      className="h-8 bg-white px-2.5 text-xs font-bold"
+                      onClick={() => setShowDocPreview((v) => !v)}
                     >
-                      <RefreshCw className="size-3.5" /> החל סכום ותאריך מהחשבונית
+                      {showDocPreview ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      {showDocPreview ? "הסתר מסמך" : "הצג מסמך"}
                     </Button>
-                  ) : null}
-                </>
-              ) : null}
 
-              <Button
-                type="button"
-                size="sm"
-                disabled={isScanning}
-                onClick={() => fileInputRef.current?.click()}
-                className="h-8 bg-indigo-700 px-3 text-xs font-extrabold text-white hover:bg-indigo-800"
-              >
-                {isScanning ? (
-                  <Loader2 className="size-3.5 animate-spin" />
+                    {expense && lastExtracted ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 bg-white px-2.5 text-xs font-bold text-indigo-900"
+                        onClick={() => {
+                          applyExtractedFields(lastExtracted, true);
+                          toast.success("כל שדות הטופס עודכנו לפי נתוני החשבונית");
+                        }}
+                      >
+                        <RefreshCw className="size-3.5" /> החל סכום ותאריך מהחשבונית
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isScanning}
+                  onClick={() => setScannerOpen(true)}
+                  className="h-8 bg-emerald-700 px-3 text-xs font-extrabold text-white hover:bg-emerald-800"
+                >
+                  <Camera className="size-3.5" />
+                  {pendingFile ? "צלם מחדש" : "📸 צלם מסורק המצלמה"}
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isScanning}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-8 bg-indigo-700 px-3 text-xs font-extrabold text-white hover:bg-indigo-800"
+                >
+                  {isScanning ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="size-3.5" />
+                  )}
+                  {pendingFile ? "החלף קובץ" : "צרף קובץ מהמחשב"}
+                </Button>
+              </div>
+            </div>
+
+            {aiWarning ? (
+              <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950">
+                ⚠️ {aiWarning}
+              </p>
+            ) : null}
+
+            {duplicateNotice ? (
+              <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-900">
+                ⚠️ שימו לב: חשבונית מס׳ {duplicateNotice.invoice_number} כבר קיימת ביומן ({duplicateNotice.vendor_name} ·{" "}
+                {dateShort(duplicateNotice.expense_date)} · {money(duplicateNotice.amount_gross)})
+              </p>
+            ) : null}
+
+            {pendingFile && showDocPreview ? (
+              <div className="mt-3 max-h-80 overflow-y-auto rounded-lg border border-border bg-white p-2">
+                {cachedAiImages.length > 0 ? (
+                  <div className="space-y-2">
+                    {cachedAiImages.map((imgSrc, idx) => (
+                      <img
+                        key={idx}
+                        src={imgSrc}
+                        alt={`${pendingFile.file_name} - עמוד ${idx + 1}`}
+                        className="mx-auto max-w-full rounded border border-border/60 object-contain"
+                      />
+                    ))}
+                  </div>
+                ) : pendingFile.mime.includes("pdf") ? (
+                  <iframe
+                    src={pendingFile.data_url}
+                    title={pendingFile.file_name}
+                    className="h-72 w-full rounded border border-border"
+                  />
+                ) : pendingFile.mime.startsWith("image/") ? (
+                  <img
+                    src={pendingFile.data_url}
+                    alt={pendingFile.file_name}
+                    className="mx-auto max-h-72 w-auto rounded object-contain"
+                  />
                 ) : (
-                  <Sparkles className="size-3.5" />
+                  <pre className="whitespace-pre-wrap text-[11px] leading-relaxed text-slate-800">
+                    {cachedDocText || pendingFile.file_name}
+                  </pre>
                 )}
-                {pendingFile ? "החלף חשבונית" : "צרף חשבונית ומלא אוטומטית"}
-              </Button>
-            </div>
+              </div>
+            ) : null}
           </div>
-
-          {aiWarning ? (
-            <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950">
-              ⚠️ {aiWarning}
-            </p>
-          ) : null}
-
-          {duplicateNotice ? (
-            <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-900">
-              ⚠️ שימו לב: חשבונית מס׳ {duplicateNotice.invoice_number} כבר קיימת ביומן ({duplicateNotice.vendor_name} ·{" "}
-              {dateShort(duplicateNotice.expense_date)} · {money(duplicateNotice.amount_gross)})
-            </p>
-          ) : null}
-
-          {pendingFile && showDocPreview ? (
-            <div className="mt-3 max-h-80 overflow-y-auto rounded-lg border border-border bg-white p-2">
-              {cachedAiImages.length > 0 ? (
-                <div className="space-y-2">
-                  {cachedAiImages.map((imgSrc, idx) => (
-                    <img
-                      key={idx}
-                      src={imgSrc}
-                      alt={`${pendingFile.file_name} - עמוד ${idx + 1}`}
-                      className="mx-auto max-w-full rounded border border-border/60 object-contain"
-                    />
-                  ))}
-                </div>
-              ) : pendingFile.mime.includes("pdf") ? (
-                <iframe
-                  src={pendingFile.data_url}
-                  title={pendingFile.file_name}
-                  className="h-72 w-full rounded border border-border"
-                />
-              ) : pendingFile.mime.startsWith("image/") ? (
-                <img
-                  src={pendingFile.data_url}
-                  alt={pendingFile.file_name}
-                  className="mx-auto max-h-72 w-auto rounded object-contain"
-                />
-              ) : (
-                <pre className="whitespace-pre-wrap text-[11px] leading-relaxed text-slate-800">
-                  {cachedDocText || pendingFile.file_name}
-                </pre>
-              )}
-            </div>
-          ) : null}
-        </div>
+        )}
 
         {/* שורה 1: ספק, אסמכתא וח.פ. */}
         <div className="grid gap-3 sm:grid-cols-4">
@@ -2503,9 +3263,21 @@ function ExpenseFormDialog({
           />
         </Field>
 
-        {/* שורת הכפתור התחתונה: צירוף ופיענוח חשבונית + דגלי בקרה */}
+        {/* שורת הכפתור התחתונה: צילום מסורק / צירוף קובץ + דגלי בקרה */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 p-3">
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isScanning}
+              onClick={() => setScannerOpen((v) => !v)}
+              className="border-emerald-300 bg-emerald-50/70 font-extrabold text-emerald-950 hover:bg-emerald-100"
+            >
+              <Camera className="size-4 text-emerald-700" />
+              {scannerOpen ? "סגור סורק מצלמה" : "📸 צלם ישירות מסורק המצלמה"}
+            </Button>
+
             <Button
               type="button"
               size="sm"
@@ -2524,8 +3296,8 @@ function ExpenseFormDialog({
                 : pendingFile
                   ? `נבחר: ${pendingFile.file_name}`
                   : expense?.has_invoice_file
-                    ? "הוסף / סרוק מסמך נוסף"
-                    : "צרף חשבונית (PDF / תמונה / מסמך) — מילוי חכם"}
+                    ? "הוסף קובץ נוסף"
+                    : "צרף קובץ מהמחשב"}
             </Button>
 
             {pendingFile && !isScanning ? (
@@ -2539,7 +3311,7 @@ function ExpenseFormDialog({
                 }
                 title="הרץ שוב פענוח חכם ודרוס את כל השדות בטופס"
               >
-                <RefreshCw className="size-3.5" /> סרוק מחדש
+                <RefreshCw className="size-3.5" /> פענח מחדש
               </Button>
             ) : null}
           </div>
@@ -2599,6 +3371,11 @@ function ExpenseFilesDialog({
   const qc = useQueryClient();
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!expense) setScannerOpen(false);
+  }, [expense]);
 
   const filesQ = useQuery({
     queryKey: ["accounting_expense_files", expense?.id],
@@ -2611,17 +3388,13 @@ function ExpenseFilesDialog({
     },
   });
 
-  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !expense) return;
+  async function uploadPreparedPayload(prepared: {
+    file_name: string;
+    mime: string;
+    data_url: string;
+  }) {
+    if (!expense) return;
     setUploading(true);
-    const prepared = await prepareExpenseFilePayload(file);
-    if ("error" in prepared) {
-      setUploading(false);
-      toast.error(prepared.error);
-      return;
-    }
     const res = await authedExpensesFetch(`/api/accounting/expenses/${expense.id}/files`, {
       method: "POST",
       body: JSON.stringify(prepared),
@@ -2635,6 +3408,20 @@ function ExpenseFilesDialog({
     toast.success("קובץ החשבונית צורף להוצאה");
     void qc.invalidateQueries({ queryKey: ["accounting_expense_files", expense.id] });
     onUpdated();
+  }
+
+  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !expense) return;
+    setUploading(true);
+    const prepared = await prepareExpenseFilePayload(file);
+    if ("error" in prepared) {
+      setUploading(false);
+      toast.error(prepared.error);
+      return;
+    }
+    await uploadPreparedPayload(prepared);
   }
 
   async function handleDeleteFile(fileId: string) {
@@ -2656,13 +3443,16 @@ function ExpenseFilesDialog({
   return (
     <Dialog
       open={Boolean(expense)}
-      onOpenChange={onOpenChange}
+      onOpenChange={(v) => {
+        if (!v) setScannerOpen(false);
+        onOpenChange(v);
+      }}
       title={expense ? `חשבוניות ומסמכים — ${expense.vendor_name}` : "חשבוניות"}
       description={expense ? `${dateShort(expense.expense_date)} · ${money(expense.amount_gross)}` : undefined}
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <input
               ref={uploadInputRef}
               type="file"
@@ -2674,10 +3464,22 @@ function ExpenseFilesDialog({
               type="button"
               size="sm"
               disabled={uploading}
+              onClick={() => setScannerOpen((v) => !v)}
+              className="bg-emerald-700 text-white hover:bg-emerald-800"
+            >
+              <Camera className="size-4" />
+              {scannerOpen ? "סגור מצלמה" : "📸 צלם מסורק המצלמה"}
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={uploading}
               onClick={() => uploadInputRef.current?.click()}
             >
               {uploading ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
-              {uploading ? "מעלה…" : "העלה מסמך (PDF / תמונה / קובץ)"}
+              {uploading ? "מעלה…" : "העלה קובץ מהמחשב"}
             </Button>
           </div>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -2686,65 +3488,78 @@ function ExpenseFilesDialog({
         </div>
       }
     >
-      {filesQ.isLoading ? (
-        <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> טוען מסמכים…
-        </div>
-      ) : files.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border py-10 text-center">
-          <FileText className="mx-auto mb-2 size-7 text-muted-foreground" />
-          <p className="text-sm font-bold text-foreground">טרם צורפה חשבונית להוצאה זו</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            לחץ על הכפתור למטה להעלאת PDF, צילום קבלה מהטלפון או קובץ מסמך
-          </p>
-        </div>
-      ) : (
-        <div className="max-h-[65vh] space-y-4 overflow-y-auto pe-1">
-          {files.map((f) => (
-            <div key={f.id} className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-foreground">
-                  <FileCheck2 className="size-4 text-emerald-600" />
-                  {f.file_name}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Button asChild size="sm" variant="outline" className="h-7 text-xs">
-                    <a href={f.data_url} download={f.file_name}>
-                      <Download className="size-3.5" /> הורד
-                    </a>
-                  </Button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteFile(f.id)}
-                    className="rounded p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-700"
-                    title="הסר קובץ"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
-              </div>
+      <div className="space-y-4">
+        {scannerOpen ? (
+          <InlineCameraScanner
+            submitLabel="צלם ושמור חשבונית"
+            onClose={() => setScannerOpen(false)}
+            onCaptured={(res) => {
+              setScannerOpen(false);
+              void uploadPreparedPayload(res.file);
+            }}
+          />
+        ) : null}
 
-              {f.mime.includes("pdf") ? (
-                <iframe
-                  src={f.data_url}
-                  title={f.file_name}
-                  className="h-[440px] w-full rounded-lg border border-border bg-white"
-                />
-              ) : f.mime.startsWith("image/") ? (
-                <img
-                  src={f.data_url}
-                  alt={f.file_name}
-                  className="mx-auto max-h-[440px] w-auto rounded-lg object-contain"
-                />
-              ) : (
-                <div className="rounded-lg border border-border bg-white px-4 py-6 text-center text-xs text-muted-foreground">
-                  קובץ מסמך מצורף ({f.file_name}) — לחץ על ״הורד״ לפתיחה
+        {filesQ.isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" /> טוען מסמכים…
+          </div>
+        ) : files.length === 0 && !scannerOpen ? (
+          <div className="rounded-xl border border-dashed border-border py-10 text-center">
+            <FileText className="mx-auto mb-2 size-7 text-muted-foreground" />
+            <p className="text-sm font-bold text-foreground">טרם צורפה חשבונית להוצאה זו</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              לחץ על ״צלם מסורק המצלמה״ או העלה קובץ PDF / תמונה מהמחשב
+            </p>
+          </div>
+        ) : (
+          <div className="max-h-[60vh] space-y-4 overflow-y-auto pe-1">
+            {files.map((f) => (
+              <div key={f.id} className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-foreground">
+                    <FileCheck2 className="size-4 text-emerald-600" />
+                    {f.file_name}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                      <a href={f.data_url} download={f.file_name}>
+                        <Download className="size-3.5" /> הורד
+                      </a>
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteFile(f.id)}
+                      className="rounded p-1.5 text-muted-foreground hover:bg-red-50 hover:text-red-700"
+                      title="הסר קובץ"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+
+                {f.mime.includes("pdf") ? (
+                  <iframe
+                    src={f.data_url}
+                    title={f.file_name}
+                    className="h-[440px] w-full rounded-lg border border-border bg-white"
+                  />
+                ) : f.mime.startsWith("image/") ? (
+                  <img
+                    src={f.data_url}
+                    alt={f.file_name}
+                    className="mx-auto max-h-[440px] w-auto rounded-lg object-contain"
+                  />
+                ) : (
+                  <div className="rounded-lg border border-border bg-white px-4 py-6 text-center text-xs text-muted-foreground">
+                    קובץ מסמך מצורף ({f.file_name}) — לחץ על ״הורד״ לפתיחה
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </Dialog>
   );
 }
