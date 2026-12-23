@@ -20,6 +20,7 @@ const GEMINI_INLINE_MIMES = new Set([
 
 const VALID_COST_GROUPS = ["event_direct", "payroll", "overhead", "capex"];
 const VALID_VAT_MODES = ["standard", "exempt", "custom"];
+const VALID_DOC_KINDS = ["tax_invoice", "proforma"];
 const VALID_PAYMENT_METHODS = [
   "bank_transfer",
   "credit_card",
@@ -27,6 +28,7 @@ const VALID_PAYMENT_METHODS = [
   "check",
   "direct_debit",
   "cash",
+  "offset",
   "other",
 ];
 const VALID_PAYMENT_STATUSES = ["paid", "pending", "scheduled"];
@@ -595,11 +597,11 @@ async function callGeminiInvoiceExtractor({
     "חשוב מאוד — הפרד בין הספק המנפיק לבין הלקוח/הרוכש:",
     `1. החברה שלנו (הלקוח שלה הופקה החשבונית, מופיעה לרוב אחרי 'לכבוד') היא: "${ownCompanyName || "נס מולטימדיה"}" / "נס סגא לדים ומולטימדיה בע״מ" / "נס סגה לדים" / "נס מולטימדיה" / "N&S Multimedia"${ownTaxId ? ` (ח.פ./ע.מ. שלנו: ${ownTaxId})` : ""}. לעולם אל תרשום את החברה שלנו או את הח.פ. שלנו בתור הספק!`,
     "2. שים לב לרפורמת 'חשבוניות ישראל': בחשבוניות מופיע לעיתים 'מספר הקצאה' (9 ספרות מרשות המסים). אל תבלבל בין מספר הקצאה לבין ח.פ./ע.מ. של הספק! ח.פ. של חברה בישראל מתחיל לרוב ב-51 או 52 (או עוסק מורשה בן 9 ספרות ליד הכיתוב ע.מ. / עוסק מורשה / ח.פ. בראש או בתחתית המסמך).",
-    "3. לעולם אל תעתיק מילים גנריות משם הקובץ כמו 'הדפסת חשבונית מרכזת' לתוך vendor_name. חלץ את שם החברה/הספק האמיתי מהמסמך עצמו (מהלוגו, הכותרת העליונה או שורת פרטי העסק).",
+    "3. לעולם אל תעתיק מילים גנריות משם הקובץ כמו 'הדפסת חשבונית מרכזת' לתוך vendor_name. חלץ את שם החברה/הספק האמיתי מהמסמך עצמו.",
   ].join("\n");
 
-  const prompt = `אתה רואה חשבון ומערכת OCR מומחית לחשבוניות מס, חשבוניות מרכזות, קבלות ומסמכי הוצאות בישראל עבור חברת הפקות מולטימדיה, הגברה, תאורה ומסכי לד.
-קרא ביסודיות את המסמך המצורף (תמונות עמודי המסמך ו/או הטקסט שחולץ ממנו) וחלץ את כל הנתונים לאובייקט JSON תקני בלבד.
+  const prompt = `אתה רואה חשבון ומערכת OCR מומחית לחשבוניות מס, חשבוניות מס קבלה, חשבונות עסקה, תעודות משלוח וקבלות בישראל עבור חברת הפקות מולטימדיה, הגברה, תאורה ומסכי לד.
+קרא ביסודיות את המסמך המצורף וחלץ את כל הנתונים לאובייקט JSON תקני בלבד.
 
 ${buyerWarning}
 
@@ -614,10 +616,12 @@ ${vehiclesDescription}
 
 החזר אובייקט JSON בלבד במבנה המדויק הבא:
 {
+  "doc_kind": "tax_invoice או proforma",
+  "payment_status": "paid או pending",
   "vendor_name": "שם הספק / בית העסק המנפיק בלבד",
   "vendor_tax_id": "מספר ח.פ. או עוסק מורשה בן 9 ספרות של הספק בלבד (ללא מספר הקצאה וללא הח.פ. שלנו)",
-  "invoice_number": "מספר החשבונית / החשבונית המרכזת / הקבלה בלבד (לדוגמה SI266020039 או 104892)",
-  "expense_date": "תאריך הפקת החשבונית בפורמט YYYY-MM-DD",
+  "invoice_number": "מספר המסמך / החשבונית / חשבון העסקה בלבד (לדוגמה SI266020039 או 20358)",
+  "expense_date": "תאריך הפקת המסמך בפורמט YYYY-MM-DD",
   "charge_date": "תאריך לתשלום / תאריך ערך / חיוב בפורמט YYYY-MM-DD אם מופיע, אחרת זהה ל-expense_date",
   "currency": "ILS או USD או EUR",
   "original_foreign_amount": 0,
@@ -629,18 +633,26 @@ ${vehiclesDescription}
   "category": "אחד ממפתחות הקטגוריה ברשימה למעלה",
   "subcategory": "אחת מתתי-הקטגוריות המתאימות ביותר מתוך הרשימה למעלה",
   "cost_group": "event_direct או payroll או overhead או capex",
-  "payment_method": "credit_card או bank_transfer או bit_paybox או direct_debit או check או cash או other",
+  "payment_method": "credit_card או bank_transfer או bit_paybox או direct_debit או check או cash או offset או other",
   "payment_ref": "4 ספרות אחרונות של כרטיס אשראי או מספר צ׳ק אם מצוינים במסמך, אחרת מחרוזת ריקה",
   "vehicle_plate": "מספר רישוי רכב אם מופיע במסמך, אחרת מחרוזת ריקה",
   "vehicle_id": "ה-id של הרכב המתאים מרשימת רכבי החברה אם זוהה, אחרת מחרוזת ריקה",
-  "description": "פירוט קצר וברור בעברית של מה נרכש או השירות בחשבונית (עד 140 תווים)"
+  "description": "פירוט קצר וברור בעברית של מה נרכש או השירות במסמך (עד 140 תווים)"
 }
 
+כללים קריטיים להבחנה בין מסמך ששולם למסמך שטרם שולם (doc_kind + payment_status):
+1. אם כותרת המסמך היא 'חשבון עסקה', 'דרישת תשלום', 'תעודת משלוח', 'הזמנת עבודה', 'הצעת מחיר' או 'Proforma Invoice' (לפני הפקת חשבונית מס):
+   הגדר חובה: doc_kind="proforma" וגם payment_status="pending".
+2. אם המסמך הוא 'חשבונית מס קבלה', 'קבלה', או שמופיע בו פירוט תקבול/תשלום שבוצע בפועל (כמו 4 ספרות כרטיס אשראי, שובר אשראי, אישור העברה, מזומן, צ׳ק או כיתוב מפורש 'שולם'):
+   הגדר: doc_kind="tax_invoice" וגם payment_status="paid".
+3. אם המסמך הוא 'חשבונית מס' בלבד (ללא המילה 'קבלה' וללא פירוט תשלום שבוצע), או שמופיע בו 'לתשלום עד...', 'תנאי תשלום: שוטף...', 'טרם שולם', 'יתרה לתשלום':
+   הגדר: doc_kind="tax_invoice" וגם payment_status="pending".
+
 כללים קריטיים לסכומים ומע״מ:
-1. בחשבונית מרכזת או מרובת שורות/תעודות משלוח — קח תמיד את הסכום המסכם הסופי של החשבונית כולה ('סה"כ לתשלום' / 'סה"כ כולל מע"מ' בתחתית המסמך או בעמוד האחרון), ולא שורה בודדת!
-2. amount_gross הוא הסכום הסופי כולל מע״מ (בשקלים). amount_net הוא הסכום החייב/לפני מע״מ, ו-vat_amount הוא סכום המע״מ בשקלים.
-3. אם המע״מ הוא 0 (עוסק פטור, עסקה באילת, ביטוח, אגרה, ארנונה, או חשבונית חו״ל במט״ח ללא מע״מ ישראלי), הגדר vat_mode="exempt", vat_rate=0, vat_amount=0, ו-amount_net שווה ל-amount_gross.
-4. אם יש מע״מ רגיל (18% או 17%), הגדר vat_mode="standard". אם יש שילוב פריטים חייבים ופטורים באותה חשבונית (מע״מ חלקי), הגדר vat_mode="custom" ורשום את סכום המע״מ המדויק ב-vat_amount.`;
+1. בחשבונית מרכזת או מרובת שורות — קח תמיד את הסכום המסכם הסופי של המסמך כולו ('סה"כ לתשלום' / 'סה"כ כולל מע"מ').
+2. amount_gross הוא הסכום הסופי כולל מע״מ (בשקלים). amount_net הוא הסכום לפני מע״מ, ו-vat_amount הוא סכום המע״מ בשקלים.
+3. אם המע״מ הוא 0 (עוסק פטור, אילת, ביטוח, אגרה, ארנונה, או חו״ל במט״ח ללא מע״מ ישראלי), הגדר vat_mode="exempt", vat_rate=0, vat_amount=0, ו-amount_net שווה ל-amount_gross.
+4. אם יש מע״מ רגיל (18% או 17%), הגדר vat_mode="standard". אם יש מע״מ חלקי, הגדר vat_mode="custom".`;
 
   const mediaParts = [];
   if (Array.isArray(aiImages) && aiImages.length > 0) {
@@ -686,7 +698,6 @@ ${vehiclesDescription}
         return { ok: true, model: modelName, parsed: attempt.parsed };
       }
 
-      // אם המודל החזיר 400 בגלל פרמטר ב-generationConfig, ננסה מיד קונפיגורציה נקייה
       if (attempt.status === 400) {
         attempt = await sendGeminiGenerateRequest({
           apiKey,
@@ -698,7 +709,6 @@ ${vehiclesDescription}
           return { ok: true, model: modelName, parsed: attempt.parsed };
         }
 
-        // אם הקובץ הבינארי עצמו גרם ל-400 ויש לנו טקסט שחולץ מהקובץ — נפענח עם ה-AI דרך הטקסט
         if (mediaParts.length > 0 && extractedText && extractedText.length >= 20) {
           attempt = await sendGeminiGenerateRequest({
             apiKey,
@@ -714,7 +724,6 @@ ${vehiclesDescription}
 
       errorsLog.push(`${modelName} (HTTP ${attempt.status}): ${String(attempt.errorText || "").slice(0, 140)}`);
 
-      // במקרה של מפתח שגוי (401/403) אין טעם להמשיך למודלים אחרים
       if (attempt.status === 401 || attempt.status === 403) break;
     } catch (err) {
       errorsLog.push(`${modelName}: ${err?.message || "שגיאת תקשורת"}`);
@@ -731,10 +740,9 @@ function cleanGenericInvoiceFilename(fileName) {
   let s = String(fileName || "")
     .replace(/\.[^.]+$/, "")
     .replace(/[_-]+/g, " ");
-  // הסרת מילים גנריות ומספרי מסמך כדי שלא ייכנסו בטעות לשם הספק
   s = s
     .replace(/\b(?:SI|INV|REC|DOC|חש|קבלה|מס)\s*\d{4,14}\b/gi, "")
-    .replace(/הדפסת|חשבונית|מרכזת|מס|קבלה|מקור|העתק|חתומה|דיגיטלית|ממוחשבת|invoice|receipt|scan|whatsapp|image|img/gi, " ")
+    .replace(/הדפסת|חשבונית|חשבון|עסקה|מרכזת|מס|קבלה|מקור|העתק|חתומה|דיגיטלית|ממוחשבת|invoice|proforma|receipt|scan|whatsapp|image|img/gi, " ")
     .replace(/\b\d{4,14}\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -745,7 +753,11 @@ function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
   const fullText = String(extractedText || "");
   const combined = `${fullText}\n${fileName || ""}`;
 
-  // זיהוי ח.פ. אמיתי (מתחיל ב-51/52/55/56/57/58 או ע.מ.) והתעלמות ממספר הקצאה
+  const isProforma = /חשבון\s*עסקה|דרישת\s*תשלום|תעודת\s*משלוח|עסקה\s*מס|proforma/i.test(combined);
+  const hasReceipt = /קבלה|שובר\s*אשראי|אישור\s*תשלום|paid|receipt/i.test(combined);
+  const docKind = isProforma ? "proforma" : "tax_invoice";
+  const paymentStatus = isProforma ? "pending" : hasReceipt ? "paid" : "pending";
+
   let vendorTaxId = "";
   const companyIdRegex = /\b(5[125678]\d{7})\b/g;
   let tm;
@@ -762,7 +774,7 @@ function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
     invoiceNumber = fileInvCode[1].toUpperCase();
   } else {
     const invMatch =
-      /(?:חשבונית\s*(?:מס|מרכזת)?(?:\s*\/?\s*קבלה)?|מספר\s*מסמך|קבלה\s*מס['׳]?|invoice\s*(?:no|number|#)?)\s*[:#-]?\s*([A-Za-z]{0,4}\d{3,12})/i.exec(
+      /(?:חשבונית\s*(?:מס|מרכזת)?(?:\s*\/?\s*קבלה)?|חשבון\s*עסקה|מספר\s*מסמך|קבלה\s*מס['׳]?|invoice\s*(?:no|number|#)?)\s*[:#-]?\s*([A-Za-z]{0,4}\d{3,12})/i.exec(
         fullText,
       );
     if (invMatch) invoiceNumber = invMatch[1];
@@ -797,6 +809,8 @@ function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
   const cleanVendorFromFile = cleanGenericInvoiceFilename(fileName);
 
   return {
+    doc_kind: docKind,
+    payment_status: paymentStatus,
     vendor_name: cleanVendorFromFile,
     vendor_tax_id: vendorTaxId,
     invoice_number: invoiceNumber,
@@ -811,7 +825,7 @@ function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
     category: "warehouse_office",
     subcategory: "מתכלים למחסן (גאפה, כבלים, מחברים)",
     cost_group: "overhead",
-    payment_method: "credit_card",
+    payment_method: paymentStatus === "paid" ? "credit_card" : "offset",
     payment_ref: "",
     vehicle_plate: "",
     vehicle_id: "",
@@ -838,6 +852,7 @@ export async function ensureExpensesHubTables(db) {
       cost_group text NOT NULL DEFAULT 'overhead',
       category text NOT NULL DEFAULT 'general',
       subcategory text,
+      doc_kind text NOT NULL DEFAULT 'tax_invoice',
       vat_mode text NOT NULL DEFAULT 'standard',
       vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
       amount_net numeric(12, 2) NOT NULL DEFAULT 0,
@@ -874,6 +889,7 @@ export async function ensureExpensesHubTables(db) {
       ADD COLUMN IF NOT EXISTS cost_group text NOT NULL DEFAULT 'overhead',
       ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'general',
       ADD COLUMN IF NOT EXISTS subcategory text,
+      ADD COLUMN IF NOT EXISTS doc_kind text NOT NULL DEFAULT 'tax_invoice',
       ADD COLUMN IF NOT EXISTS vat_mode text NOT NULL DEFAULT 'standard',
       ADD COLUMN IF NOT EXISTS vat_rate numeric(5, 2) NOT NULL DEFAULT 18,
       ADD COLUMN IF NOT EXISTS amount_net numeric(12, 2) NOT NULL DEFAULT 0,
@@ -1119,13 +1135,13 @@ async function syncSubcontractorsAndLegacyExpenses(db) {
         await db.query(
           `INSERT INTO public.accounting_expenses (
              id, expense_date, charge_date, vendor_name, vendor_tax_id, description,
-             cost_group, category, subcategory, vat_mode, vat_rate,
+             cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
              amount_net, vat_amount, amount_gross, payment_method, invoice_number,
              payment_status, requires_invoice, event_id, subcontractor_assignment_id,
              legacy_finance_entry_id, source_type, notes
            ) VALUES (
              $1::uuid, $2::date, $2::date, $3, $4, $5,
-             'event_direct', 'subcontractors', 'קבלן משנה באירוע', $6, $7,
+             'event_direct', 'subcontractors', 'קבלן משנה באירוע', 'tax_invoice', $6, $7,
              $8, $9, $10, 'bank_transfer', $11,
              'paid', true, $12::uuid, $13::uuid,
              $14::uuid, 'subcontractor', $15
@@ -1183,12 +1199,12 @@ async function syncSubcontractorsAndLegacyExpenses(db) {
     await db.query(
       `INSERT INTO public.accounting_expenses (
          id, expense_date, charge_date, vendor_name, description,
-         cost_group, category, subcategory, vat_mode, vat_rate,
+         cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
          amount_net, vat_amount, amount_gross, payment_method, invoice_number,
          payment_status, requires_invoice, event_id, legacy_finance_entry_id, source_type
        ) VALUES (
          $1::uuid, $2::date, $2::date, $3, $4,
-         $5, 'general', 'הוצאה כללית', 'standard', 18,
+         $5, 'general', 'הוצאה כללית', 'tax_invoice', 'standard', 18,
          $6, $7, $8, 'bank_transfer', $9,
          $10, true, $11::uuid, $12::uuid, 'manual'
        )`,
@@ -1328,6 +1344,7 @@ async function fetchExpensesList(db, { year, month } = {}) {
             ae.cost_group,
             ae.category,
             ae.subcategory,
+            COALESCE(ae.doc_kind, 'tax_invoice') AS doc_kind,
             ae.vat_mode,
             ae.vat_rate,
             ae.amount_net,
@@ -1372,6 +1389,7 @@ async function fetchExpensesList(db, { year, month } = {}) {
 
   return rows.map((r) => ({
     ...r,
+    doc_kind: VALID_DOC_KINDS.includes(r.doc_kind) ? r.doc_kind : "tax_invoice",
     vat_rate: Number(r.vat_rate ?? 0),
     amount_net: toMoney(r.amount_net),
     vat_amount: toMoney(r.vat_amount),
@@ -1785,10 +1803,21 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       rawParsed = fallbackRegexExtract({ extractedText, fileName, ownTaxId });
     }
 
+    let docKind = VALID_DOC_KINDS.includes(rawParsed.doc_kind) ? rawParsed.doc_kind : "tax_invoice";
+    let paymentStatus = VALID_PAYMENT_STATUSES.includes(rawParsed.payment_status)
+      ? rawParsed.payment_status
+      : docKind === "proforma"
+        ? "pending"
+        : "paid";
+    if (docKind === "proforma" && paymentStatus === "paid") {
+      // חשבון עסקה הוא מעצם טבעו מסמך דרישת תשלום לפני חשבונית מס
+      paymentStatus = "pending";
+    }
+
     let vendorName = String(rawParsed.vendor_name ?? "").trim().slice(0, 160);
     if (
       /נס\s*סג[אה]|נס\s*מולטימדיה|n\s*&\s*s\s*multimedia/i.test(vendorName) ||
-      /^הדפסת\s*חשבונית|^חשבונית\s*מרכזת|^חשבונית\s*מס$/i.test(vendorName)
+      /^הדפסת\s*חשבונית|^חשבונית\s*מרכזת|^חשבונית\s*מס$|^חשבון\s*עסקה$/i.test(vendorName)
     ) {
       vendorName = "";
     }
@@ -1799,7 +1828,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     }
 
     const invoiceNumber = String(rawParsed.invoice_number ?? "")
-      .replace(/^(?:חשבונית\s*מרכזת|חשבונית\s*מס|חשבונית|קבלה|מספר|מס['׳]?|#)\s*/i, "")
+      .replace(/^(?:חשבונית\s*מרכזת|חשבונית\s*מס|חשבון\s*עסקה|חשבונית|קבלה|מספר|מס['׳]?|#)\s*/i, "")
       .trim()
       .slice(0, 80);
 
@@ -1894,9 +1923,14 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       subcategory = "דלק וטעינה";
     }
 
-    const paymentMethod = VALID_PAYMENT_METHODS.includes(rawParsed.payment_method)
+    let paymentMethod = VALID_PAYMENT_METHODS.includes(rawParsed.payment_method)
       ? rawParsed.payment_method
-      : "credit_card";
+      : paymentStatus === "pending"
+        ? "offset"
+        : "credit_card";
+    if (paymentStatus === "pending" && paymentMethod === "credit_card" && !rawParsed.payment_ref) {
+      paymentMethod = "offset";
+    }
     const paymentRef = String(rawParsed.payment_ref ?? "").trim().slice(0, 40);
 
     let description = String(rawParsed.description ?? "").trim().slice(0, 350);
@@ -1938,6 +1972,8 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         warning: aiWarning,
         duplicate_expense: duplicateExpense,
         extracted: {
+          doc_kind: docKind,
+          payment_status: paymentStatus,
           vendor_name: vendorName,
           vendor_tax_id: vendorTaxId,
           invoice_number: invoiceNumber,
@@ -1954,7 +1990,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
           payment_method: paymentMethod,
           payment_ref: paymentRef,
           vehicle_id: vehicleId || "",
-          requires_invoice: vatMode !== "exempt" || Boolean(invoiceNumber),
+          requires_invoice: docKind === "proforma" ? true : vatMode !== "exempt" || Boolean(invoiceNumber),
           description,
         },
       },
@@ -2005,12 +2041,17 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     const costGroup = VALID_COST_GROUPS.includes(body.cost_group) ? body.cost_group : "overhead";
     const category = String(body.category || "general").trim().slice(0, 60);
     const subcategory = String(body.subcategory ?? "").trim().slice(0, 100) || null;
-    const paymentMethod = VALID_PAYMENT_METHODS.includes(body.payment_method)
-      ? body.payment_method
-      : "bank_transfer";
+    const docKind = VALID_DOC_KINDS.includes(body.doc_kind) ? body.doc_kind : "tax_invoice";
     const paymentStatus = VALID_PAYMENT_STATUSES.includes(body.payment_status)
       ? body.payment_status
-      : "paid";
+      : docKind === "proforma"
+        ? "pending"
+        : "paid";
+    const paymentMethod = VALID_PAYMENT_METHODS.includes(body.payment_method)
+      ? body.payment_method
+      : paymentStatus === "pending"
+        ? "offset"
+        : "bank_transfer";
 
     const calc = computeVatBreakdown({
       amountGross: body.amount_gross,
@@ -2028,24 +2069,24 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     const requiresInvoice =
       body.requires_invoice !== undefined
         ? Boolean(body.requires_invoice)
-        : calc.vatMode !== "exempt" || category !== "employees";
+        : docKind === "proforma" || calc.vatMode !== "exempt" || category !== "employees";
 
     const newId = crypto.randomUUID();
     await db.query(
       `INSERT INTO public.accounting_expenses (
          id, expense_date, charge_date, vendor_name, vendor_tax_id, description,
-         cost_group, category, subcategory, vat_mode, vat_rate,
+         cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
          amount_net, vat_amount, amount_gross, payment_method, payment_ref,
          invoice_number, payment_status, requires_invoice, bank_reconciled,
          sent_to_cpa, event_id, vehicle_id, crew_member_id, user_id,
          source_type, notes, created_by, created_by_name
        ) VALUES (
          $1::uuid, $2::date, $3::date, $4, $5, $6,
-         $7, $8, $9, $10, $11,
-         $12, $13, $14, $15, $16,
-         $17, $18, $19, $20,
-         $21, $22::uuid, $23::uuid, $24::uuid, $25,
-         $26, $27, $28, $29
+         $7, $8, $9, $10, $11, $12,
+         $13, $14, $15, $16, $17,
+         $18, $19, $20, $21,
+         $22, $23::uuid, $24::uuid, $25::uuid, $26,
+         $27, $28, $29, $30
        )`,
       [
         newId,
@@ -2057,6 +2098,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         costGroup,
         category,
         subcategory,
+        docKind,
         calc.vatMode,
         calc.vatRate,
         calc.amountNet,
@@ -2116,6 +2158,11 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     const category = body.category !== undefined ? String(body.category).trim().slice(0, 60) : prev.category;
     const subcategory =
       body.subcategory !== undefined ? String(body.subcategory ?? "").trim().slice(0, 100) || null : prev.subcategory;
+    const docKind = VALID_DOC_KINDS.includes(body.doc_kind)
+      ? body.doc_kind
+      : VALID_DOC_KINDS.includes(prev.doc_kind)
+        ? prev.doc_kind
+        : "tax_invoice";
 
     let amountNet = toMoney(prev.amount_net);
     let vatAmount = toMoney(prev.vat_amount);
@@ -2155,24 +2202,25 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
            cost_group = $6,
            category = $7,
            subcategory = $8,
-           vat_mode = $9,
-           vat_rate = $10,
-           amount_net = $11,
-           vat_amount = $12,
-           amount_gross = $13,
-           payment_method = $14,
-           payment_ref = $15,
-           invoice_number = $16,
-           payment_status = $17,
-           requires_invoice = $18,
-           bank_reconciled = $19,
-           sent_to_cpa = $20,
-           event_id = $21::uuid,
-           vehicle_id = $22::uuid,
-           crew_member_id = $23::uuid,
-           notes = $24,
+           doc_kind = $9,
+           vat_mode = $10,
+           vat_rate = $11,
+           amount_net = $12,
+           vat_amount = $13,
+           amount_gross = $14,
+           payment_method = $15,
+           payment_ref = $16,
+           invoice_number = $17,
+           payment_status = $18,
+           requires_invoice = $19,
+           bank_reconciled = $20,
+           sent_to_cpa = $21,
+           event_id = $22::uuid,
+           vehicle_id = $23::uuid,
+           crew_member_id = $24::uuid,
+           notes = $25,
            updated_at = now()
-       WHERE id = $25::uuid`,
+       WHERE id = $26::uuid`,
       [
         expenseDate,
         chargeDate,
@@ -2182,6 +2230,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         costGroup,
         category,
         subcategory,
+        docKind,
         vatMode,
         vatRate,
         amountNet,
@@ -2453,6 +2502,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
                cost_group = $4,
                category = 'employees',
                subcategory = $5,
+               doc_kind = 'tax_invoice',
                vat_mode = $6,
                vat_rate = $7,
                amount_net = $8,
@@ -2483,13 +2533,13 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         await db.query(
           `INSERT INTO public.accounting_expenses (
              id, expense_date, charge_date, vendor_name, description,
-             cost_group, category, subcategory, vat_mode, vat_rate,
+             cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
              amount_net, vat_amount, amount_gross, payment_method, invoice_number,
              payment_status, requires_invoice, crew_member_id, user_id,
              payroll_month, source_type, notes, created_by, created_by_name
            ) VALUES (
-             $1::uuid, $2::date, $3::date, $4, $5,
-             $5, 'employees', $6, $7, $8,
+             $1::uuid, $2::date, $2::date, $3, $4,
+             $5, 'employees', $6, 'tax_invoice', $7, $8,
              $9, $10, $11, 'bank_transfer', $12,
              'paid', $13, $14::uuid, $15,
              $16, $17, $18, $19, $20
@@ -2652,13 +2702,13 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         await db.query(
           `INSERT INTO public.accounting_expenses (
              id, expense_date, charge_date, vendor_name, description,
-             cost_group, category, subcategory, vat_mode, vat_rate,
+             cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
              amount_net, vat_amount, amount_gross, payment_method, invoice_number,
              payment_status, requires_invoice, event_id, crew_member_id, user_id,
              source_type, created_by, created_by_name
            ) VALUES (
              $1::uuid, $2::date, $3::date, $4, $5,
-             $6, 'employees', 'החזר הוצאות עובד בשטח', $7, $8,
+             $6, 'employees', 'החזר הוצאות עובד בשטח', 'tax_invoice', $7, $8,
              $9, $10, $11, $12, $13,
              'paid', $14, $15::uuid, $16::uuid, $17,
              'reimbursement', $18, $19
@@ -2871,6 +2921,8 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         await db.query(
           `UPDATE public.accounting_expenses
            SET bank_reconciled = true,
+               payment_status = 'paid',
+               doc_kind = 'tax_invoice',
                bank_statement_ref = $1,
                import_hash = COALESCE(import_hash, $2),
                updated_at = now()
@@ -2906,13 +2958,13 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       await db.query(
         `INSERT INTO public.accounting_expenses (
            id, expense_date, charge_date, vendor_name, description,
-           cost_group, category, subcategory, vat_mode, vat_rate,
+           cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
            amount_net, vat_amount, amount_gross, payment_method, payment_ref,
            payment_status, requires_invoice, bank_reconciled, bank_statement_ref,
            event_id, vehicle_id, source_type, import_hash, created_by, created_by_name
          ) VALUES (
            $1::uuid, $2::date, $3::date, $4, $5,
-           $6, $7, $8, $9, $10,
+           $6, $7, $8, 'tax_invoice', $9, $10,
            $11, $12, $13, $14, $15,
            'paid', $16, true, $17,
            $18::uuid, $19::uuid, 'bank_import', $20, $21, $22
