@@ -11,14 +11,17 @@ import {
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   FileCheck2,
   FileText,
   Loader2,
   Paperclip,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   TrendingDown,
   Upload,
@@ -117,6 +120,35 @@ type ExpenseAttachedFileRow = {
   data_url: string;
   uploaded_by_name: string | null;
   created_at: string;
+};
+
+type ParsedInvoiceFields = {
+  vendor_name?: string;
+  vendor_tax_id?: string;
+  invoice_number?: string;
+  expense_date?: string;
+  charge_date?: string;
+  amount_gross?: number;
+  amount_net?: number;
+  vat_amount?: number;
+  vat_rate?: number;
+  vat_mode?: ExpenseVatMode;
+  category?: string;
+  subcategory?: string;
+  cost_group?: ExpenseCostGroup;
+  payment_method?: ExpensePaymentMethod;
+  payment_ref?: string;
+  vehicle_id?: string;
+  requires_invoice?: boolean;
+  description?: string;
+};
+
+type DuplicateExpenseNotice = {
+  id: string;
+  vendor_name: string;
+  expense_date: string;
+  amount_gross: number;
+  invoice_number: string;
 };
 
 export type ExpenseCategoryDef = {
@@ -314,10 +346,42 @@ export async function authedExpensesFetch(url: string, init?: RequestInit): Prom
   });
 }
 
+function readRawFileAsDataUrl(file: File, forcedMime?: string): Promise<{ file_name: string; mime: string; data_url: string } | { error: string }> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      if (!res.startsWith("data:")) {
+        resolve({ error: "קריאת הקובץ נכשלה" });
+        return;
+      }
+      const mime = forcedMime || file.type || "application/pdf";
+      let normalizedDataUrl = res;
+      const commaIdx = res.indexOf(",");
+      if (forcedMime && commaIdx > 0) {
+        normalizedDataUrl = `data:${forcedMime};base64,${res.slice(commaIdx + 1)}`;
+      }
+      resolve({
+        file_name: file.name || "invoice.pdf",
+        mime,
+        data_url: normalizedDataUrl,
+      });
+    };
+    reader.onerror = () => resolve({ error: "שגיאה בטעינת הקובץ" });
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function prepareExpenseFilePayload(
   file: File,
 ): Promise<{ file_name: string; mime: string; data_url: string } | { error: string }> {
-  if (file.type.startsWith("image/")) {
+  const lowerName = (file.name || "").toLowerCase();
+  const isPdf = file.type === "application/pdf" || lowerName.endsWith(".pdf");
+  const isImage =
+    file.type.startsWith("image/") ||
+    /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(lowerName);
+
+  if (isImage && !isPdf) {
     try {
       const bmp = await createImageBitmap(file);
       const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
@@ -327,16 +391,24 @@ export async function prepareExpenseFilePayload(
       const ctx = canvas.getContext("2d");
       if (!ctx) return { error: "לא הצלחנו לעבד את תמונת החשבונית" };
       ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-      let quality = 0.84;
+      let quality = 0.85;
       let dataUrl = canvas.toDataURL("image/jpeg", quality);
-      while (dataUrl.length > 2.5 * 1024 * 1024 && quality > 0.45) {
+      while (dataUrl.length > 2.6 * 1024 * 1024 && quality > 0.45) {
         quality -= 0.1;
         dataUrl = canvas.toDataURL("image/jpeg", quality);
       }
-      const safeName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+      const safeName = (file.name || "receipt").replace(/\.[^.]+$/, "") + ".jpg";
       return { file_name: safeName, mime: "image/jpeg", data_url: dataUrl };
     } catch {
-      return { error: "קריאת התמונה נכשלה — נסה קובץ אחר" };
+      if (file.size <= 5 * 1024 * 1024) {
+        const fallbackMime = lowerName.endsWith(".heic")
+          ? "image/heic"
+          : lowerName.endsWith(".png")
+            ? "image/png"
+            : file.type || "image/jpeg";
+        return readRawFileAsDataUrl(file, fallbackMime);
+      }
+      return { error: "קריאת התמונה נכשלה — נסה קובץ JPG או PNG" };
     }
   }
 
@@ -344,23 +416,33 @@ export async function prepareExpenseFilePayload(
     return { error: "קובץ ה-PDF גדול מ-5MB — נא לבחור קובץ קטן יותר" };
   }
 
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = typeof reader.result === "string" ? reader.result : "";
-      if (!res.startsWith("data:")) {
-        resolve({ error: "קריאת הקובץ נכשלה" });
-        return;
-      }
-      resolve({
-        file_name: file.name || "invoice.pdf",
-        mime: file.type || "application/pdf",
-        data_url: res,
-      });
-    };
-    reader.onerror = () => resolve({ error: "שגיאה בטעינת הקובץ" });
-    reader.readAsDataURL(file);
-  });
+  return readRawFileAsDataUrl(file, isPdf ? "application/pdf" : undefined);
+}
+
+async function extractPdfTextClientSide(file: File): Promise<string> {
+  const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  if (!isPdf) return "";
+  try {
+    const pdfjs = await import("pdfjs-dist");
+    if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+      pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+    }
+    const buf = await file.arrayBuffer();
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
+    const pagesToRead = Math.min(doc.numPages, 3);
+    const chunks: string[] = [];
+    for (let p = 1; p <= pagesToRead; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      const pageText = content.items
+        .map((it) => ("str" in it && typeof it.str === "string" ? it.str : ""))
+        .join(" ");
+      chunks.push(pageText);
+    }
+    return chunks.join("\n").trim();
+  } catch {
+    return "";
+  }
 }
 
 export function ExpensesLedgerPanel({
@@ -897,7 +979,7 @@ export function ExpensesLedgerPanel({
           </div>
         </div>
 
-        {/* פס סיכום סינון פעיל (למשל כשבודקים רכב מסוים או אירוע מסוים) */}
+        {/* פס סיכום סינון פעיל */}
         {hasLocalFilters && filtered.length > 0 ? (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs">
             <span className="font-bold text-indigo-950">
@@ -919,7 +1001,7 @@ export function ExpensesLedgerPanel({
             <EmptyState
               icon={TrendingDown}
               title={expenses.length === 0 ? "אין עדיין הוצאות רשומות בתקופה זו" : "לא נמצאו הוצאות לפי הסינון שנבחר"}
-              description="תשלומים לקבלני משנה ושכר עובדים נרשמים כאן אוטומטית, וניתן להוסיף הוצאה עם חשבונית או לייבא תדפיס בנק ואשראי."
+              description="תשלומים לקבלני משנה ושכר עובדים נרשמים כאן אוטומטית, וניתן להוסיף הוצאה עם סריקת חשבונית חכמה או לייבא תדפיס בנק ואשראי."
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {onOpenImportTab ? (
@@ -963,7 +1045,6 @@ export function ExpensesLedgerPanel({
                     const missingDoc = e.requires_invoice && !e.has_invoice_file;
                     return (
                       <tr key={e.id} className="transition-colors hover:bg-muted/35">
-                        {/* תאריך עסקה וחיוב */}
                         <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
                           <p className="num font-extrabold text-foreground">{dateShort(e.expense_date)}</p>
                           {e.charge_date && e.charge_date !== e.expense_date ? (
@@ -973,7 +1054,6 @@ export function ExpensesLedgerPanel({
                           ) : null}
                         </td>
 
-                        {/* ספק ופירוט */}
                         <td className="max-w-[260px] border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-extrabold text-foreground">{e.vendor_name}</span>
@@ -997,7 +1077,6 @@ export function ExpensesLedgerPanel({
                           ) : null}
                         </td>
 
-                        {/* קטגוריה ושיוך לרכב / אירוע */}
                         <td className="border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="flex flex-col items-start gap-1">
                             <span className="font-bold text-foreground">
@@ -1033,7 +1112,6 @@ export function ExpensesLedgerPanel({
                           </div>
                         </td>
 
-                        {/* לפני מע״מ ומע״מ */}
                         <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
                           <p className="num font-bold text-foreground">{money(e.amount_net)}</p>
                           {e.vat_mode === "exempt" || e.vat_amount === 0 ? (
@@ -1045,7 +1123,6 @@ export function ExpensesLedgerPanel({
                           )}
                         </td>
 
-                        {/* סה״כ כולל מע״מ ואמצעי תשלום */}
                         <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 align-middle">
                           <p className="num text-xs font-black text-rose-700">{money(e.amount_gross)}</p>
                           <p className="text-[10px] font-semibold text-muted-foreground">
@@ -1054,7 +1131,6 @@ export function ExpensesLedgerPanel({
                           </p>
                         </td>
 
-                        {/* קובץ חשבונית + התאמת בנק + רו״ח */}
                         <td className="whitespace-nowrap border-b border-border/70 px-2.5 py-2.5 text-center align-middle">
                           <div className="inline-flex items-center gap-1">
                             <button
@@ -1121,7 +1197,6 @@ export function ExpensesLedgerPanel({
                           </div>
                         </td>
 
-                        {/* פעולות */}
                         <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
                           <div className="inline-flex items-center gap-1">
                             <button
@@ -1256,7 +1331,7 @@ export function ExpensesLedgerPanel({
         )}
       </div>
 
-      {/* חלון הוספת / עריכת הוצאה */}
+      {/* חלון הוספת / עריכת הוצאה (עם פענוח חשבונית חכם) */}
       <ExpenseFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
@@ -1350,7 +1425,16 @@ function ExpenseFormDialog({
     mime: string;
     data_url: string;
   } | null>(null);
+  const [rawPdfText, setRawPdfText] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [aiParsing, setAiParsing] = useState(false);
+  const [aiFilled, setAiFilled] = useState(false);
+  const [aiWarning, setAiWarning] = useState<string | null>(null);
+  const [lastExtracted, setLastExtracted] = useState<ParsedInvoiceFields | null>(null);
+  const [duplicateNotice, setDuplicateNotice] = useState<DuplicateExpenseNotice | null>(null);
+  const [showDocPreview, setShowDocPreview] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1358,6 +1442,14 @@ function ExpenseFormDialog({
     if (!open) return;
     setError(null);
     setPendingFile(null);
+    setRawPdfText("");
+    setAiParsing(false);
+    setAiFilled(false);
+    setAiWarning(null);
+    setLastExtracted(null);
+    setDuplicateNotice(null);
+    setShowDocPreview(false);
+    setDragActive(false);
 
     if (expense) {
       setVendorName(expense.vendor_name);
@@ -1427,6 +1519,7 @@ function ExpenseFormDialog({
     setCostGroup(def.defaultCostGroup);
     const isExempt = def.defaultVatMode === "exempt" || EXEMPT_SUBCATEGORIES.has(firstSub);
     setVatMode(isExempt ? "exempt" : "standard");
+    if (!isExempt && Number(vatRate) <= 0) setVatRate("18");
     setRequiresInvoice(!isExempt);
   }
 
@@ -1437,6 +1530,7 @@ function ExpenseFormDialog({
       setRequiresInvoice(false);
     } else if (currentCatDef.defaultVatMode === "standard" && vatMode === "exempt") {
       setVatMode("standard");
+      if (Number(vatRate) <= 0) setVatRate("18");
       setRequiresInvoice(true);
     }
   }
@@ -1459,19 +1553,150 @@ function ExpenseFormDialog({
     return { net, vat: Math.round((val - net) * 100) / 100, gross: val };
   }, [amountInput, inputMode, vatMode, vatRate, customVatAmount]);
 
-  async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  function applyExtractedFields(ext: ParsedInvoiceFields, overwriteAll: boolean) {
+    const shouldReplace = !expense || overwriteAll;
+
+    if (ext.vendor_name && (shouldReplace || !vendorName.trim())) {
+      setVendorName(ext.vendor_name);
+    }
+    if (ext.vendor_tax_id && (shouldReplace || !vendorTaxId.trim())) {
+      setVendorTaxId(ext.vendor_tax_id);
+    }
+    if (ext.invoice_number && (shouldReplace || !invoiceNumber.trim())) {
+      setInvoiceNumber(ext.invoice_number);
+    }
+    if (ext.expense_date && shouldReplace) {
+      setExpenseDate(ext.expense_date);
+      setChargeDate(ext.charge_date || ext.expense_date);
+    }
+    if (ext.category && shouldReplace) {
+      const validCat = EXPENSE_CATEGORIES_TREE.find((c) => c.key === ext.category);
+      if (validCat) {
+        setCategory(validCat.key);
+        setSubcategory(ext.subcategory || validCat.subcategories[0] || "");
+      }
+    }
+    if (ext.cost_group && shouldReplace) {
+      setCostGroup(ext.cost_group);
+    }
+    if (typeof ext.amount_gross === "number" && ext.amount_gross > 0 && (shouldReplace || !(Number(amountInput) > 0))) {
+      setInputMode("gross");
+      setAmountInput(String(ext.amount_gross));
+    }
+    if (ext.vat_mode && shouldReplace) {
+      setVatMode(ext.vat_mode);
+      const nextRate = ext.vat_mode === "exempt" ? 0 : Number(ext.vat_rate) > 0 ? Number(ext.vat_rate) : 18;
+      setVatRate(String(nextRate));
+      if (ext.vat_mode === "custom" && typeof ext.vat_amount === "number") {
+        setCustomVatAmount(String(ext.vat_amount));
+      }
+    }
+    if (ext.payment_method && shouldReplace) {
+      setPaymentMethod(ext.payment_method);
+    }
+    if (ext.payment_ref && (shouldReplace || !paymentRef.trim())) {
+      setPaymentRef(ext.payment_ref);
+    }
+    if (ext.vehicle_id && (shouldReplace || !vehicleId)) {
+      setVehicleId(ext.vehicle_id);
+    }
+    if (typeof ext.requires_invoice === "boolean" && shouldReplace) {
+      setRequiresInvoice(ext.requires_invoice);
+    }
+    if (ext.description && (shouldReplace || !description.trim())) {
+      setDescription(ext.description);
+    }
+  }
+
+  async function runSmartExtract(
+    preparedFile: { file_name: string; mime: string; data_url: string },
+    pdfText: string,
+    forceOverwriteAll: boolean,
+  ) {
+    setAiParsing(true);
+    setAiWarning(null);
+    setDuplicateNotice(null);
+
+    try {
+      const res = await authedExpensesFetch("/api/accounting/expenses/parse-invoice", {
+        method: "POST",
+        body: JSON.stringify({
+          file_name: preparedFile.file_name,
+          mime: preparedFile.mime,
+          data_url: preparedFile.data_url,
+          extracted_text: pdfText,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+
+      if (!res.ok || !data?.ok || !data?.extracted) {
+        setAiWarning(data?.message || "הקובץ צורף, אך לא הצלחנו לחלץ ממנו שדות אוטומטית");
+        return;
+      }
+
+      const ext = data.extracted as ParsedInvoiceFields;
+      setLastExtracted(ext);
+      setAiFilled(Boolean(data.ai_used));
+      if (data.warning) {
+        setAiWarning(String(data.warning));
+      }
+
+      if (data.duplicate_expense && data.duplicate_expense.id !== expense?.id) {
+        setDuplicateNotice(data.duplicate_expense as DuplicateExpenseNotice);
+      }
+
+      applyExtractedFields(ext, forceOverwriteAll);
+
+      const summaryParts = [
+        ext.vendor_name || null,
+        typeof ext.amount_gross === "number" && ext.amount_gross > 0 ? money(ext.amount_gross) : null,
+      ].filter(Boolean);
+
+      toast.success(
+        summaryParts.length > 0
+          ? `החשבונית פוענחה אוטומטית: ${summaryParts.join(" · ")}`
+          : "החשבונית צורפה והנתונים שהתגלו מולאו בטופס",
+      );
+    } catch {
+      setAiWarning("הקובץ צורף בהצלחה — שגיאת תקשורת בפענוח האוטומטי");
+    } finally {
+      setAiParsing(false);
+    }
+  }
+
+  async function processPickedFile(file: File) {
     setFileBusy(true);
-    const prepared = await prepareExpenseFilePayload(file);
+    const [prepared, pdfText] = await Promise.all([
+      prepareExpenseFilePayload(file),
+      extractPdfTextClientSide(file),
+    ]);
     setFileBusy(false);
+
     if ("error" in prepared) {
       toast.error(prepared.error);
       return;
     }
+
     setPendingFile(prepared);
-    toast.success(`הקובץ "${prepared.file_name}" מוכן לשמירה`);
+    setRawPdfText(pdfText);
+    await runSmartExtract(prepared, pdfText, !expense);
+  }
+
+  async function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await processPickedFile(file);
+  }
+
+  function handleDropFile(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (fileBusy || aiParsing || busy) return;
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    void processPickedFile(file);
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -1504,7 +1729,7 @@ function ExpenseFormDialog({
         amount_gross: previewAmounts.gross,
         amount_net: previewAmounts.net,
         vat_mode: vatMode,
-        vat_rate: Number(vatRate) || 18,
+        vat_rate: vatMode === "exempt" ? 0 : Number(vatRate) || 18,
         vat_amount: previewAmounts.vat,
         payment_method: paymentMethod,
         payment_ref: paymentRef.trim(),
@@ -1516,6 +1741,7 @@ function ExpenseFormDialog({
         bank_reconciled: bankReconciled,
         sent_to_cpa: sentToCpa,
         notes: notes.trim(),
+        ...(!expense && aiFilled ? { source_type: "ai_scan" } : {}),
         ...(pendingFile ? { file: pendingFile } : {}),
       }),
     });
@@ -1537,25 +1763,27 @@ function ExpenseFormDialog({
     [events],
   );
 
+  const isScanning = fileBusy || aiParsing;
+
   return (
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!busy && !fileBusy) onOpenChange(v);
+        if (!busy && !isScanning) onOpenChange(v);
       }}
       title={expense ? "עריכת הוצאה" : "רישום הוצאה חדשה"}
-      description="סיווג קטגוריה, חילוץ מע״מ אוטומטי, שיוך לרכב או לאירוע וצירוף קובץ חשבונית מס"
+      description="סיווג קטגוריה, חילוץ מע״מ אוטומטי, שיוך לרכב או לאירוע ופענוח חכם של קובץ החשבונית"
       size="lg"
       footer={
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy || isScanning}>
             ביטול
           </Button>
           <Button
             type="submit"
             form="accounting-expense-form"
             className="bg-rose-700 text-white hover:bg-rose-800"
-            disabled={busy || fileBusy}
+            disabled={busy || isScanning}
           >
             {busy ? "שומר…" : expense ? "שמירת שינויים" : "שמור הוצאה"}
           </Button>
@@ -1565,9 +1793,153 @@ function ExpenseFormDialog({
       <form
         id="accounting-expense-form"
         onSubmit={handleSave}
-        className="max-h-[72vh] space-y-4 overflow-y-auto pe-1"
+        className="max-h-[74vh] space-y-4 overflow-y-auto pe-1"
       >
-        {/* שורה 1: ספק, אסמכתא ותאריכים */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,image/*"
+          onChange={onPickFile}
+          className="hidden"
+        />
+
+        {/* תיבה חכמה בראש הטופס להעלאה/גרירה ומילוי אוטומטי של כל השדות */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!dragActive) setDragActive(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setDragActive(false);
+          }}
+          onDrop={handleDropFile}
+          className={`rounded-xl border-2 p-3 transition-all ${
+            dragActive
+              ? "border-indigo-600 bg-indigo-50"
+              : pendingFile
+                ? "border-emerald-300 bg-emerald-50/70"
+                : "border-dashed border-indigo-300 bg-indigo-50/45 hover:border-indigo-400"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              {isScanning ? (
+                <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-950">
+                  <Loader2 className="size-4 shrink-0 animate-spin text-indigo-700" />
+                  <span>קורא ומפענח את החשבונית באמצעות AI — ממלא ספק, סכום, מע״מ, תאריך וקטגוריה…</span>
+                </div>
+              ) : pendingFile ? (
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-emerald-950">
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                    <span className="truncate">{pendingFile.file_name}</span>
+                    {aiFilled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200/80 px-2 py-0.5 text-[10px] font-black text-emerald-950">
+                        <Sparkles className="size-2.5" /> פוענח אוטומטית
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] font-medium text-emerald-900/80">
+                    בדוק שהנתונים שחולצו מדויקים ולחץ על ״שמור הוצאה״
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  <p className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950">
+                    <Sparkles className="size-4 shrink-0 text-indigo-700" />
+                    <span>מילוי אוטומטי חכם מחשבונית (PDF או תמונה)</span>
+                  </p>
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    בחר או גרור לכאן קובץ חשבונית / צילום קבלה — המערכת תחלץ ספק, ח.פ., מס׳ חשבונית, תאריך, סכום, מע״מ וקטגוריה
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pendingFile ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 bg-white px-2.5 text-xs font-bold"
+                    onClick={() => setShowDocPreview((v) => !v)}
+                  >
+                    {showDocPreview ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                    {showDocPreview ? "הסתר מסמך" : "הצג מסמך"}
+                  </Button>
+
+                  {expense && lastExtracted ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 bg-white px-2.5 text-xs font-bold text-indigo-900"
+                      onClick={() => {
+                        applyExtractedFields(lastExtracted, true);
+                        toast.success("כל שדות הטופס עודכנו לפי נתוני החשבונית");
+                      }}
+                    >
+                      <RefreshCw className="size-3.5" /> החל סכום ותאריך מהחשבונית
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
+
+              <Button
+                type="button"
+                size="sm"
+                disabled={isScanning}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-8 bg-indigo-700 px-3 text-xs font-extrabold text-white hover:bg-indigo-800"
+              >
+                {isScanning ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="size-3.5" />
+                )}
+                {pendingFile ? "החלף חשבונית" : "צרף חשבונית ומלא אוטומטית"}
+              </Button>
+            </div>
+          </div>
+
+          {aiWarning ? (
+            <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950">
+              ⚠️ {aiWarning}
+            </p>
+          ) : null}
+
+          {duplicateNotice ? (
+            <p className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-extrabold text-rose-900">
+              ⚠️ שימו לב: חשבונית מס׳ {duplicateNotice.invoice_number} כבר קיימת ביומן ({duplicateNotice.vendor_name} ·{" "}
+              {dateShort(duplicateNotice.expense_date)} · {money(duplicateNotice.amount_gross)})
+            </p>
+          ) : null}
+
+          {pendingFile && showDocPreview ? (
+            <div className="mt-3 overflow-hidden rounded-lg border border-border bg-white p-2">
+              {pendingFile.mime.includes("pdf") ? (
+                <iframe
+                  src={pendingFile.data_url}
+                  title={pendingFile.file_name}
+                  className="h-72 w-full rounded border border-border"
+                />
+              ) : (
+                <img
+                  src={pendingFile.data_url}
+                  alt={pendingFile.file_name}
+                  className="mx-auto max-h-72 w-auto rounded object-contain"
+                />
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        {/* שורה 1: ספק, אסמכתא וח.פ. */}
         <div className="grid gap-3 sm:grid-cols-4">
           <div className="sm:col-span-2">
             <Field label="שם ספק / בית עסק *" htmlFor="ex-vendor">
@@ -1678,12 +2050,18 @@ function ExpenseFormDialog({
                 onChange={(e) => {
                   const next = e.target.value as ExpenseVatMode;
                   setVatMode(next);
-                  if (next === "exempt") setRequiresInvoice(false);
-                  else setRequiresInvoice(true);
+                  if (next === "exempt") {
+                    setRequiresInvoice(false);
+                  } else {
+                    if (Number(vatRate) <= 0) setVatRate("18");
+                    setRequiresInvoice(true);
+                  }
                 }}
                 className="bg-white"
               >
-                <option value="standard">חייב מע״מ רגיל (18%)</option>
+                <option value="standard">
+                  חייב מע״מ רגיל ({Number(vatRate) === 17 ? "17%" : "18%"})
+                </option>
                 <option value="exempt">0% פטור / ללא מע״מ (ביטוח, שכר, אגרה)</option>
                 <option value="custom">מע״מ חלקי / הזנה ידנית</option>
               </Select>
@@ -1809,35 +2187,43 @@ function ExpenseFormDialog({
           />
         </Field>
 
-        {/* צירוף קובץ חשבונית + דגלי בקרה */}
+        {/* שורת הכפתור התחתונה: צירוף ופיענוח חשבונית + דגלי בקרה */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 p-3">
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf,image/*"
-              onChange={onPickFile}
-              className="hidden"
-            />
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={fileBusy}
+              disabled={isScanning}
               onClick={() => fileInputRef.current?.click()}
-              className="bg-background"
+              className="border-indigo-300 bg-background font-bold text-indigo-950 hover:bg-indigo-50"
             >
-              {fileBusy ? (
-                <Loader2 className="size-4 animate-spin" />
+              {isScanning ? (
+                <Loader2 className="size-4 animate-spin text-indigo-700" />
               ) : (
-                <Paperclip className="size-4 text-indigo-700" />
+                <Sparkles className="size-4 text-indigo-700" />
               )}
-              {pendingFile
-                ? `נבחר: ${pendingFile.file_name}`
-                : expense?.has_invoice_file
-                  ? "הוסף קובץ חשבונית נוסף"
-                  : "צרף חשבונית (PDF או תמונה)"}
+              {isScanning
+                ? "מפענח חשבונית…"
+                : pendingFile
+                  ? `נבחר: ${pendingFile.file_name}`
+                  : expense?.has_invoice_file
+                    ? "הוסף / סרוק חשבונית נוספת"
+                    : "צרף חשבונית (PDF או תמונה) — מילוי חכם"}
             </Button>
+
+            {pendingFile && !isScanning ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-8 px-2 text-xs font-bold text-indigo-800"
+                onClick={() => void runSmartExtract(pendingFile, rawPdfText, true)}
+                title="הרץ שוב פענוח חכם ודרוס את כל השדות בטופס"
+              >
+                <RefreshCw className="size-3.5" /> סרוק מחדש
+              </Button>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-foreground">
@@ -2030,7 +2416,7 @@ function ExpenseFilesDialog({
                 <img
                   src={f.data_url}
                   alt={f.file_name}
-                  className="max-h-[440px] w-auto mx-auto rounded-lg object-contain"
+                  className="mx-auto max-h-[440px] w-auto rounded-lg object-contain"
                 />
               )}
             </div>
