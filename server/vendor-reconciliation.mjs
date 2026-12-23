@@ -15,6 +15,17 @@ const VALID_MANUAL_ENTRY_TYPES = [
   "payment_from_vendor",   // העברה בנקאית / תקבול שקיבלנו מהספק לסגירת פער (לטובת הספק)
 ];
 
+const PAYMENT_METHOD_HE = {
+  credit_card: "כרטיס אשראי",
+  bank_transfer: "העברה בנקאית",
+  bit_paybox: "ביט / פייבוקס",
+  direct_debit: "הוראת קבע",
+  check: "צ׳ק",
+  cash: "מזומן",
+  offset: "קיזוז ספק",
+  other: "אחר",
+};
+
 function toUuidOrNull(val) {
   const clean = String(val ?? "").trim();
   return UUID_RE.test(clean) ? clean : null;
@@ -107,6 +118,7 @@ export async function ensureVendorReconciliationTables(db) {
     ALTER TABLE public.accounting_reconciliation_accounts ENABLE ROW LEVEL SECURITY;
 
     ALTER TABLE public.accounting_expenses
+      ADD COLUMN IF NOT EXISTS doc_kind text NOT NULL DEFAULT 'tax_invoice',
       ADD COLUMN IF NOT EXISTS reconciliation_account_id uuid;
     CREATE INDEX IF NOT EXISTS idx_acc_expenses_recon_acc
       ON public.accounting_expenses (reconciliation_account_id);
@@ -284,11 +296,15 @@ async function loadSharedSourceData(db) {
              ae.description,
              ae.category,
              ae.subcategory,
+             COALESCE(ae.doc_kind, 'tax_invoice') AS doc_kind,
              ae.vat_mode,
              ae.vat_rate,
              ae.amount_net,
              ae.vat_amount,
              ae.amount_gross,
+             ae.payment_method,
+             ae.payment_ref,
+             ae.payment_status,
              ae.invoice_number,
              ae.has_invoice_file,
              ae.event_id::text AS event_id,
@@ -400,7 +416,13 @@ function buildLedgerForAccount(account, shared) {
     if (ov) {
       const ovNet = toMoney(ov.amount_net);
       const ovGross = toMoney(ov.amount_gross);
-      if (row.direction === "vendor_credit") {
+      if (row.is_paid_separately) {
+        // שורה ששולמה בנפרד (אשראי/בנק) שומרת על השפעת קיזוז 0 כדי לא לעוות את יתרת החוב!
+        row.paid_separately_net = ovNet;
+        row.paid_separately_gross = ovGross;
+        row.vendor_credit_net = 0;
+        row.vendor_credit_gross = 0;
+      } else if (row.direction === "vendor_credit") {
         row.vendor_credit_net = ovNet;
         row.vendor_credit_gross = ovGross;
       } else {
@@ -422,13 +444,9 @@ function buildLedgerForAccount(account, shared) {
   // 1. תנועות ידניות, יתרות פתיחה והעברות בנקאיות של הכרטסת
   // ---------------------------------------------------------------------------
   const accManual = shared.manualEntries.filter((m) => m.account_id === account.id);
-  const manualLinkedExpenseIds = new Set(
-    accManual.map((m) => m.linked_expense_id).filter(Boolean),
-  );
 
   for (const m of accManual) {
     if (m.linked_expense_id) {
-      // אם השורה הידנית יצרה גם שורת הוצאה ביומן ההוצאות, היא תימשך מסעיף ההוצאות למניעת כפילות
       const existsInExp = shared.expenses.some((e) => e.id === m.linked_expense_id);
       if (existsInExp) continue;
     }
@@ -490,6 +508,13 @@ function buildLedgerForAccount(account, shared) {
       vendor_credit_gross: isVendorCredit ? gross : 0,
       our_credit_net: !isVendorCredit ? net : 0,
       our_credit_gross: !isVendorCredit ? gross : 0,
+      is_paid_separately: false,
+      settlement_mode: null,
+      doc_kind: null,
+      payment_status: null,
+      payment_method: m.payment_method || null,
+      paid_separately_net: 0,
+      paid_separately_gross: 0,
       vat_mode: m.vat_mode,
       event_id: m.linked_event_id || null,
       event_status: null,
@@ -512,10 +537,7 @@ function buildLedgerForAccount(account, shared) {
       return evQuotes.some((q) => q.client_id === account.client_id);
     });
 
-    const seenEventIds = new Set();
-
     for (const ev of matchedEvents) {
-      seenEventIds.add(ev.id);
       const evQuotes = quotesByEvent.get(ev.id) || [];
       const bestQuote = pickBestQuoteForEvent(evQuotes);
 
@@ -618,9 +640,10 @@ function buildLedgerForAccount(account, shared) {
         entry_type: "calendar_event",
         source_badge: "ביצוע אירוע (יומן)",
         title: ev.title || bestQuote?.subject || "ביצוע אירוע",
-        subtitle: [ev.venue, bestQuote ? `הצעה #${bestQuote.quote_number}` : null]
-          .filter(Boolean)
-          .join(" · ") || null,
+        subtitle:
+          [ev.venue, bestQuote ? `הצעה #${bestQuote.quote_number}` : null]
+            .filter(Boolean)
+            .join(" · ") || null,
         reference_number:
           evPaperless[0]?.doc_number || bestQuote?.quote_number || null,
         direction: "our_credit",
@@ -628,6 +651,13 @@ function buildLedgerForAccount(account, shared) {
         vendor_credit_gross: 0,
         our_credit_net: net,
         our_credit_gross: gross,
+        is_paid_separately: false,
+        settlement_mode: null,
+        doc_kind: null,
+        payment_status: null,
+        payment_method: null,
+        paid_separately_net: 0,
+        paid_separately_gross: 0,
         vat_mode: vatMode,
         event_id: ev.id,
         event_status: ev.status,
@@ -640,7 +670,6 @@ function buildLedgerForAccount(account, shared) {
       });
     }
 
-    // הצעות מחיר מאושרות של אותו לקוח שעדיין לא קושרו לאירוע ביומן
     const standaloneQuotes = shared.quotes.filter(
       (q) =>
         !q.event_id &&
@@ -678,6 +707,13 @@ function buildLedgerForAccount(account, shared) {
         vendor_credit_gross: 0,
         our_credit_net: net,
         our_credit_gross: gross,
+        is_paid_separately: false,
+        settlement_mode: null,
+        doc_kind: null,
+        payment_status: null,
+        payment_method: null,
+        paid_separately_net: 0,
+        paid_separately_gross: 0,
         vat_mode: qRate === 0 ? "exempt" : "standard",
         event_id: null,
         event_status: null,
@@ -701,7 +737,7 @@ function buildLedgerForAccount(account, shared) {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. הזמנות ציוד ושירותים מחלון ההוצאות (לטובת הספק)
+  // 3. הזמנות ציוד ושירותים מחלון ההוצאות (מבחין בין שולם בנפרד לבין פתוח לקיזוז)
   // ---------------------------------------------------------------------------
   const matchTokens = buildAccountMatchTokens(account, linkedClient, linkedSub);
   const accountTaxDigits =
@@ -750,18 +786,50 @@ function buildLedgerForAccount(account, shared) {
       coveredSubAssignmentIds.add(exp.subcontractor_assignment_id);
     }
 
+    const docKind = exp.doc_kind === "proforma" ? "proforma" : "tax_invoice";
+    const payStatus = exp.payment_status || "paid";
+    const payMethod = exp.payment_method || "bank_transfer";
+
+    // חשבונית ששולמה בנפרד (אשראי / העברה בנקאית / צ׳ק / מזומן) אינה מקזזת חוב בהתחשבנות!
+    const isPaidSeparately =
+      docKind !== "proforma" &&
+      payStatus === "paid" &&
+      payMethod !== "offset";
+
+    let settlementMode = "open_tax_invoice";
+    let sourceBadge = "חשבונית מס (טרם שולם)";
+    if (isPaidSeparately) {
+      settlementMode = "paid_separately";
+      sourceBadge = "חשבונית ששולמה בנפרד";
+    } else if (docKind === "proforma") {
+      settlementMode = "open_proforma";
+      sourceBadge = "חשבון עסקה (טרם שולם)";
+    } else if (payStatus === "paid" && payMethod === "offset") {
+      settlementMode = "settled_by_offset";
+      sourceBadge = "חשבונית מס (בקיזוז)";
+    }
+
+    const expNet = toMoney(exp.amount_net);
+    const expGross = toMoney(exp.amount_gross);
+
     const docs = [];
     if (exp.has_invoice_file || Number(exp.files_count) > 0) {
+      const prefix = docKind === "proforma" ? "חשבון עסקה" : "חשבונית ספק";
       docs.push({
         id: exp.id,
         kind: "expense_file",
         label: exp.invoice_number
-          ? `חשבונית ספק #${exp.invoice_number}`
-          : `חשבונית מצורפת (${exp.files_count || 1})`,
+          ? `${prefix} #${exp.invoice_number}`
+          : `${prefix} (${exp.files_count || 1})`,
         url: null,
         fetch_url: `/api/accounting/expenses/${exp.id}/files`,
       });
     }
+
+    const methodHe = PAYMENT_METHOD_HE[payMethod] || payMethod;
+    const paidDetail = isPaidSeparately
+      ? `שולם ב${methodHe}${exp.payment_ref ? ` (${exp.payment_ref})` : ""}`
+      : null;
 
     pushCandidate({
       row_key: `expense:${exp.id}`,
@@ -770,21 +838,24 @@ function buildLedgerForAccount(account, shared) {
       tx_date: toDateOrNull(exp.expense_date) || todayIso(),
       sort_priority: 15,
       created_at: exp.created_at,
-      category_kind: "equipment",
+      category_kind: isPaidSeparately ? "paid_separately" : "equipment",
       entry_type: "accounting_expense",
-      source_badge: manualLinkedExpenseIds.has(exp.id)
-        ? "הזמנת ציוד (הוצאות)"
-        : exp.source_type === "subcontractor"
-          ? "קבלן משנה (הוצאות)"
-          : "הזמנת ציוד / הוצאה",
+      source_badge: sourceBadge,
       title: exp.description || exp.subcategory || `הזמנת ציוד — ${exp.vendor_name}`,
-      subtitle: exp.vendor_name,
+      subtitle: [exp.vendor_name, paidDetail].filter(Boolean).join(" · "),
       reference_number: exp.invoice_number || null,
       direction: "vendor_credit",
-      vendor_credit_net: toMoney(exp.amount_net),
-      vendor_credit_gross: toMoney(exp.amount_gross),
+      vendor_credit_net: isPaidSeparately ? 0 : expNet,
+      vendor_credit_gross: isPaidSeparately ? 0 : expGross,
       our_credit_net: 0,
       our_credit_gross: 0,
+      is_paid_separately: isPaidSeparately,
+      settlement_mode: settlementMode,
+      doc_kind: docKind,
+      payment_status: payStatus,
+      payment_method: payMethod,
+      paid_separately_net: isPaidSeparately ? expNet : 0,
+      paid_separately_gross: isPaidSeparately ? expGross : 0,
       vat_mode: exp.vat_mode,
       event_id: exp.event_id || null,
       event_status: null,
@@ -798,7 +869,7 @@ function buildLedgerForAccount(account, shared) {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. חיובי קבלן משנה שטרם סומנו כ"שולם" (עדיין לא ב-accounting_expenses)
+  // 4. חיובי קבלן משנה שטרם סומנו כ"שולם" (פתוחים לקיזוז)
   // ---------------------------------------------------------------------------
   if (account.subcontractor_id) {
     const pendingSubs = shared.quoteSubs.filter(
@@ -828,7 +899,7 @@ function buildLedgerForAccount(account, shared) {
         created_at: qs.created_at,
         category_kind: "equipment",
         entry_type: "subcontractor_assignment",
-        source_badge: "הזמנת ציוד (קבלני משנה)",
+        source_badge: "הזמנת ציוד (טרם שולם)",
         title: qs.service_description || "השכרת ציוד / שירותי קבלן משנה",
         subtitle: [qs.event_title, qs.event_venue].filter(Boolean).join(" · ") || null,
         reference_number: qs.subcontractor_invoice_number || null,
@@ -837,6 +908,13 @@ function buildLedgerForAccount(account, shared) {
         vendor_credit_gross: toMoney(qs.amount_gross > 0 ? qs.amount_gross : qs.amount_net),
         our_credit_net: 0,
         our_credit_gross: 0,
+        is_paid_separately: false,
+        settlement_mode: "open_proforma",
+        doc_kind: "proforma",
+        payment_status: "pending",
+        payment_method: "offset",
+        paid_separately_net: 0,
+        paid_separately_gross: 0,
         vat_mode: qs.vat_mode === "exempt" ? "exempt" : "standard",
         event_id: qs.event_id || null,
         event_status: null,
@@ -863,6 +941,9 @@ function buildLedgerForAccount(account, shared) {
 
   let equipmentTotalNet = 0;
   let equipmentTotalGross = 0;
+  let paidSeparatelyCount = 0;
+  let paidSeparatelyNet = 0;
+  let paidSeparatelyGross = 0;
   let eventsTotalNet = 0;
   let eventsTotalGross = 0;
   let paidToVendorNet = 0;
@@ -873,11 +954,15 @@ function buildLedgerForAccount(account, shared) {
   let openingGross = 0;
 
   const ledgerRows = rawRows.map((row, index) => {
-    // חיובי = הזכיין חייב לנו (לטובתנו); שלילי = אנחנו חייבים לזכיין (לטובת הספק)
+    // חיובי = הזכיין/הספק חייב לנו (לטובתנו); שלילי = אנחנו חייבים לספק (לטובת הספק)
     runningNet = toMoney(runningNet + row.our_credit_net - row.vendor_credit_net);
     runningGross = toMoney(runningGross + row.our_credit_gross - row.vendor_credit_gross);
 
-    if (row.category_kind === "equipment") {
+    if (row.is_paid_separately) {
+      paidSeparatelyCount += 1;
+      paidSeparatelyNet = toMoney(paidSeparatelyNet + row.paid_separately_net);
+      paidSeparatelyGross = toMoney(paidSeparatelyGross + row.paid_separately_gross);
+    } else if (row.category_kind === "equipment") {
       equipmentTotalNet = toMoney(equipmentTotalNet + row.vendor_credit_net);
       equipmentTotalGross = toMoney(equipmentTotalGross + row.vendor_credit_gross);
     } else if (row.category_kind === "event") {
@@ -914,6 +999,9 @@ function buildLedgerForAccount(account, shared) {
       excluded_count: excludedRows.length,
       equipment_total_net: equipmentTotalNet,
       equipment_total_gross: equipmentTotalGross,
+      paid_separately_count: paidSeparatelyCount,
+      paid_separately_net: paidSeparatelyNet,
+      paid_separately_gross: paidSeparatelyGross,
       events_total_net: eventsTotalNet,
       events_total_gross: eventsTotalGross,
       paid_to_vendor_net: paidToVendorNet,
@@ -958,7 +1046,6 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
       }
     }
 
-    // רשימת הוצאות פנויות שניתן לקשר ידנית לכרטסת בלחיצה
     const unlinkedExpenses = shared.expenses
       .filter((e) => !e.reconciliation_account_id)
       .sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)))
@@ -968,6 +1055,9 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
         expense_date: e.expense_date,
         vendor_name: e.vendor_name,
         description: e.description,
+        doc_kind: e.doc_kind === "proforma" ? "proforma" : "tax_invoice",
+        payment_status: e.payment_status || "paid",
+        payment_method: e.payment_method || "bank_transfer",
         amount_net: toMoney(e.amount_net),
         amount_gross: toMoney(e.amount_gross),
         invoice_number: e.invoice_number,
@@ -988,7 +1078,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
   }
 
   // ---------------------------------------------------------------------------
-  // 2. יצירה או עדכון של תיק ספק/זכיין מתחשבן (לדוגמה: מלון אדרת)
+  // 2. יצירה או עדכון של תיק ספק/זכיין מתחשבן
   // ---------------------------------------------------------------------------
   if (method === "POST" && path === "/api/accounting/reconciliations/accounts") {
     let body = {};
@@ -996,7 +1086,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
 
     const displayName = String(body.display_name ?? "").trim().slice(0, 160);
     if (!displayName) {
-      return { status: 400, body: { ok: false, message: "נא להזין שם תיק התחשבנות (למשל: מלון אדרת — זכיין)" } };
+      return { status: 400, body: { ok: false, message: "נא להזין שם תיק התחשבנות" } };
     }
 
     const existingId = toUuidOrNull(body.id);
@@ -1063,7 +1153,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
   }
 
   // ---------------------------------------------------------------------------
-  // 3. הוספה / עדכון / מחיקה של תנועה בכרטסת (יתרת פתיחה, העברה, או הזמנת ציוד)
+  // 3. הוספה / עדכון / מחיקה של תנועה בכרטסת
   // ---------------------------------------------------------------------------
   if (method === "POST" && path === "/api/accounting/reconciliations/entries") {
     let body = {};
@@ -1100,7 +1190,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
       return { status: 422, body: { ok: false, message: "הקובץ המצורף גדול מדי (מקסימום כ-6MB)" } };
     }
 
-    // אם זו הזמנת ציוד חדשה והמשתמש ביקש לרשום אותה גם ביומן ההוצאות — רושמים ישירות ב-accounting_expenses
+    // הזמנת ציוד חדשה שנרשמת במקביל גם ביומן ההוצאות -> נשמרת כ"טרם שולם · לקיזוז"
     const existingEntryId = toUuidOrNull(body.id);
     if (!existingEntryId && entryType === "equipment_order" && body.also_record_in_expenses === true) {
       const accRows = await db.query(
@@ -1110,20 +1200,21 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
       const vendorName = accRows[0]?.display_name || "ספק מתחשבן";
       const vendorTaxId = accRows[0]?.tax_id || null;
       const newExpId = crypto.randomUUID();
+      const docKind = body.doc_kind === "tax_invoice" ? "tax_invoice" : "proforma";
 
       await db.query(
         `INSERT INTO public.accounting_expenses (
            id, expense_date, charge_date, vendor_name, vendor_tax_id, description,
-           cost_group, category, subcategory, vat_mode, vat_rate,
+           cost_group, category, subcategory, doc_kind, vat_mode, vat_rate,
            amount_net, vat_amount, amount_gross, payment_method, invoice_number,
            payment_status, has_invoice_file, requires_invoice, reconciliation_account_id,
            source_type, notes, created_by, created_by_name
          ) VALUES (
            $1::uuid, $2::date, $2::date, $3, $4, $5,
-           'event_direct', 'subcontractors', 'השכרת ציוד חסר (Subhire)', $6, $7,
-           $8, $9, $10, 'other', $11,
-           'paid', $12, $13, $14::uuid,
-           'manual', $15, $16, $17
+           'event_direct', 'subcontractors', 'השכרת ציוד חסר (Subhire)', $6, $7, $8,
+           $9, $10, $11, 'offset', $12,
+           'pending', $13, $14, $15::uuid,
+           'manual', $16, $17, $18
          )`,
         [
           newExpId,
@@ -1131,6 +1222,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
           vendorName,
           vendorTaxId,
           title,
+          docKind,
           calc.vatMode,
           calc.vatRate,
           calc.amountNet,
@@ -1138,7 +1230,7 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
           calc.amountGross,
           String(body.reference_number ?? "").trim().slice(0, 80) || null,
           hasFile,
-          calc.vatMode !== "exempt",
+          docKind === "proforma" ? true : calc.vatMode !== "exempt",
           accountId,
           String(body.notes ?? "").trim().slice(0, 1000) || null,
           caller.userId,
@@ -1256,7 +1348,6 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
     return { status: 200, body: { ok: true } };
   }
 
-  // שליפת קובץ מצורף של תנועה ידנית / העברה בנקאית
   const entryFileMatch = path.match(/^\/api\/accounting\/reconciliations\/entries\/([0-9a-fA-F-]{36})\/file$/);
   if (entryFileMatch && method === "GET") {
     const rows = await db.query(
@@ -1285,7 +1376,6 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
     };
   }
 
-  // שליפת קובץ מתוך event_accounting_files לתצוגה מקדימה בכרטסת
   const evFileMatch = path.match(/^\/api\/accounting\/reconciliations\/event-files\/([0-9a-fA-F-]{36})$/);
   if (evFileMatch && method === "GET") {
     const rows = await db
@@ -1317,7 +1407,82 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
   }
 
   // ---------------------------------------------------------------------------
-  // 4. קישור הוצאה קיימת מיומן ההוצאות לתיק ההתחשבנות / עדכון סכום מוסכם / הסתרת שורה
+  // 4. שינוי מהיר של מצב תשלום / קיזוז של שורת הוצאה מתוך הכרטסת
+  // ---------------------------------------------------------------------------
+  if (method === "POST" && path === "/api/accounting/reconciliations/expense-settlement") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+    const expenseId = toUuidOrNull(body.expense_id);
+    const mode = String(body.mode || "").trim();
+    if (!expenseId) {
+      return { status: 400, body: { ok: false, message: "חסר מזהה הוצאה" } };
+    }
+
+    const existing = await db.query(
+      `SELECT id, payment_method, invoice_number FROM public.accounting_expenses WHERE id = $1::uuid LIMIT 1`,
+      [expenseId],
+    );
+    if (!existing[0]) {
+      return { status: 404, body: { ok: false, message: "שורת ההוצאה לא נמצאה" } };
+    }
+
+    if (mode === "paid_separately") {
+      const prevMethod = existing[0].payment_method;
+      const nextMethod =
+        prevMethod && prevMethod !== "offset" ? prevMethod : "credit_card";
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET doc_kind = 'tax_invoice',
+             payment_status = 'paid',
+             payment_method = $1,
+             updated_at = now()
+         WHERE id = $2::uuid`,
+        [nextMethod, expenseId],
+      );
+    } else if (mode === "open_proforma") {
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET doc_kind = 'proforma',
+             payment_status = 'pending',
+             payment_method = 'offset',
+             requires_invoice = true,
+             updated_at = now()
+         WHERE id = $1::uuid`,
+        [expenseId],
+      );
+    } else if (mode === "settled_by_offset") {
+      const nextInv =
+        body.invoice_number !== undefined
+          ? String(body.invoice_number ?? "").trim().slice(0, 80) || existing[0].invoice_number
+          : existing[0].invoice_number;
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET doc_kind = 'tax_invoice',
+             payment_status = 'paid',
+             payment_method = 'offset',
+             invoice_number = $1,
+             updated_at = now()
+         WHERE id = $2::uuid`,
+        [nextInv, expenseId],
+      );
+    } else {
+      // open_tax_invoice (ברירת מחדל: פתוח לקיזוז)
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET doc_kind = 'tax_invoice',
+             payment_status = 'pending',
+             payment_method = 'offset',
+             updated_at = now()
+         WHERE id = $1::uuid`,
+        [expenseId],
+      );
+    }
+
+    return { status: 200, body: { ok: true } };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. קישור הוצאה קיימת / התאמת סכום מוסכם / הסתרת שורה
   // ---------------------------------------------------------------------------
   if (method === "POST" && path === "/api/accounting/reconciliations/link-expense") {
     let body = {};
@@ -1327,10 +1492,25 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
     if (!expenseId) {
       return { status: 400, body: { ok: false, message: "חסר מזהה הוצאה" } };
     }
-    await db.query(
-      `UPDATE public.accounting_expenses SET reconciliation_account_id = $1::uuid, updated_at = now() WHERE id = $2::uuid`,
-      [accountId, expenseId],
-    );
+    if (body.mark_for_offset === true) {
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET reconciliation_account_id = $1::uuid,
+             payment_status = 'pending',
+             payment_method = 'offset',
+             updated_at = now()
+         WHERE id = $2::uuid`,
+        [accountId, expenseId],
+      );
+    } else {
+      await db.query(
+        `UPDATE public.accounting_expenses
+         SET reconciliation_account_id = $1::uuid,
+             updated_at = now()
+         WHERE id = $2::uuid`,
+        [accountId, expenseId],
+      );
+    }
     return { status: 200, body: { ok: true } };
   }
 
@@ -1380,7 +1560,6 @@ export async function handleVendorReconciliationApi({ method, path, url, json, d
       ],
     );
 
-    // אם מדובר באירוע מהיומן שלא הוזן לו מחיר כלל, נעדכן גם את סכום האירוע
     if (sourceKind === "event" && UUID_RE.test(sourceId) && body.sync_event_amount === true) {
       await db.query(
         `UPDATE public.events SET total_amount = $1 WHERE id = $2::uuid AND COALESCE(total_amount, 0) = 0`,
