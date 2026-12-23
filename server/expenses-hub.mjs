@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,6 +19,94 @@ const VALID_PAYMENT_METHODS = [
   "other",
 ];
 const VALID_PAYMENT_STATUSES = ["paid", "pending", "scheduled"];
+
+const EXPENSE_CATEGORIES_CATALOG = [
+  {
+    key: "subcontractors",
+    cost_group: "event_direct",
+    subcategories: [
+      "קבלן משנה באירוע",
+      "השכרת ציוד חסר (Subhire)",
+      "גנרטור חיצוני",
+      "עמלת מפיק",
+      "הובלה חיצונית לאירוע",
+    ],
+  },
+  {
+    key: "employees",
+    cost_group: "payroll",
+    subcategories: [
+      "שכר תלוש ועלות מעסיק",
+      "פרילנסר טכנאי (חשבונית)",
+      "החזר הוצאות עובד בשטח",
+      "ביטוח לאומי ופנסיה",
+      "בגדי עבודה וציוד מיגון",
+    ],
+  },
+  {
+    key: "vehicles",
+    cost_group: "overhead",
+    subcategories: [
+      "דלק וטעינה",
+      "מוסך, צמיגים וטיפולים",
+      "ביטוח חובה ומקיף",
+      "רישוי וטסט",
+      "כבישי אגרה וחניה",
+      "שטיפה ואביזרי רכב",
+      "קנסות ודוחות",
+    ],
+  },
+  {
+    key: "food",
+    cost_group: "overhead",
+    subcategories: [
+      "ארוחות צוות ואש״ל",
+      "אוכל לצוות בהקמה/אירוע",
+      "כיבוד ושתייה למחסן/משרד",
+      "פגישות לקוחות",
+    ],
+  },
+  {
+    key: "warehouse_office",
+    cost_group: "overhead",
+    subcategories: [
+      "שכירות מחסן ומשרד",
+      "חשמל, מים וארנונה",
+      "מתכלים למחסן (גאפה, כבלים, מחברים)",
+      "מעבדה ותיקוני ציוד",
+      "תוכנות, ענן ותקשורת",
+      "רו״ח, ייעוץ משפטי וביטוח עסק",
+      "ניקיון וציוד משרדי",
+    ],
+  },
+  {
+    key: "equipment_capex",
+    cost_group: "capex",
+    subcategories: [
+      "מסכי לד ופרוססורים",
+      "מערכות הגברה וסאונד",
+      "תאורה ופנסים",
+      "במות, טראסים וקייסים",
+      "מחשבים וציוד שידור",
+      "רכישת רכב / משאית",
+    ],
+  },
+  {
+    key: "finance_tax",
+    cost_group: "capex",
+    subcategories: [
+      "עמלות בנק ואשראי",
+      "החזר הלוואה / ליסינג",
+      "תשלום מע״מ",
+      "מקדמות מס הכנסה",
+    ],
+  },
+  {
+    key: "general",
+    cost_group: "overhead",
+    subcategories: ["הוצאה כללית", "פרסום ושיווק", "מתנות ואירוח", "שונות"],
+  },
+];
 
 const DEFAULT_AUTO_RULES = [
   {
@@ -166,6 +255,25 @@ const DEFAULT_AUTO_RULES = [
   },
 ];
 
+function resolveGeminiApiKey(env) {
+  const direct =
+    env?.GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    env?.GOOGLE_GEMINI_API_KEY ||
+    process.env.GOOGLE_GEMINI_API_KEY ||
+    "";
+  if (String(direct).trim()) return String(direct).trim();
+
+  try {
+    const raw = fs.readFileSync(".env", "utf8");
+    const m = /^\s*GEMINI_API_KEY\s*=\s*["']?([^"'\r\n#]+)["']?/m.exec(raw);
+    if (m?.[1]) return m[1].trim();
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
 function toUuidOrNull(val) {
   const clean = String(val ?? "").trim();
   return UUID_RE.test(clean) ? clean : null;
@@ -179,8 +287,23 @@ function toDateOrNull(val) {
     const d = String(val.getDate()).padStart(2, "0");
     return `${y}-${m}-${d}`;
   }
-  const s = String(val).trim().slice(0, 10);
-  return ISO_DATE_RE.test(s) ? s : null;
+  const raw = String(val).trim();
+  const s = raw.slice(0, 10);
+  if (ISO_DATE_RE.test(s)) return s;
+
+  // תמיכה בפורמט ישראלי DD/MM/YYYY או DD.MM.YYYY
+  const il = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/.exec(raw);
+  if (il) {
+    const d = il[1].padStart(2, "0");
+    const m = il[2].padStart(2, "0");
+    let y = il[3];
+    if (y.length === 2) y = Number(y) > 70 ? `19${y}` : `20${y}`;
+    const candidate = `${y}-${m}-${d}`;
+    if (ISO_DATE_RE.test(candidate) && Number(m) >= 1 && Number(m) <= 12 && Number(d) >= 1 && Number(d) <= 31) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function todayIso() {
@@ -192,6 +315,11 @@ function currentMonthKey() {
 }
 
 function toMoney(val) {
+  if (typeof val === "string") {
+    const cleaned = val.replace(/[₪$€£,\s]/g, "").trim();
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
+  }
   const num = Number(val);
   if (!Number.isFinite(num)) return 0;
   return Math.round(num * 100) / 100;
@@ -268,6 +396,276 @@ function calcEntryMinutesServer(workDateStr, startTime, endTime, breakMinutes, n
   if (total < 0) total += 1440;
   const brk = Math.max(0, Math.round(Number(breakMinutes) || 0));
   return Math.max(0, total - brk);
+}
+
+function extractPlateDigitsCandidates(text) {
+  const out = new Set();
+  if (!text) return out;
+  // מספרי רישוי ישראליים בני 7 או 8 ספרות עם מקפים או רצופים
+  const dashed = /\b(\d{2,3})-(\d{2,3})-(\d{2,3})\b/g;
+  let m;
+  while ((m = dashed.exec(text)) !== null) {
+    const digits = `${m[1]}${m[2]}${m[3]}`;
+    if (digits.length === 7 || digits.length === 8) out.add(digits);
+  }
+  const plain = /\b(\d{7,8})\b/g;
+  while ((m = plain.exec(text)) !== null) {
+    out.add(m[1]);
+  }
+  return out;
+}
+
+function matchVehicleFromTextOrPlate(vehicles, plateHint, combinedText) {
+  if (!Array.isArray(vehicles) || !vehicles.length) return null;
+  const cleanHintDigits = String(plateHint ?? "").replace(/\D/g, "");
+  const textPlates = extractPlateDigitsCandidates(`${plateHint || ""} ${combinedText || ""}`);
+
+  for (const v of vehicles) {
+    const vText = `${v.name || ""} ${v.notes || ""}`;
+    const vPlates = extractPlateDigitsCandidates(vText);
+    if (cleanHintDigits.length >= 7 && vPlates.has(cleanHintDigits)) {
+      return v.id;
+    }
+    for (const p of vPlates) {
+      if (textPlates.has(p)) return v.id;
+    }
+  }
+  return null;
+}
+
+function parseJsonFromModelText(rawText) {
+  const trimmed = String(rawText ?? "").trim();
+  if (!trimmed) return null;
+  const stripped = trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {
+    const firstBrace = stripped.indexOf("{");
+    const lastBrace = stripped.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+async function callGeminiInvoiceExtractor({
+  apiKey,
+  mimeType,
+  base64Data,
+  fileName,
+  extractedText,
+  ownCompanyName,
+  ownTaxId,
+  vehicles,
+}) {
+  const catalogDescription = EXPENSE_CATEGORIES_CATALOG.map(
+    (c) => `- category: "${c.key}" (default cost_group: "${c.cost_group}") -> subcategories: [${c.subcategories.map((s) => `"${s}"`).join(", ")}]`,
+  ).join("\n");
+
+  const vehiclesDescription = vehicles.length
+    ? vehicles.map((v) => `- id: "${v.id}", name: "${v.name}"${v.notes ? `, notes: "${v.notes}"` : ""}`).join("\n")
+    : "אין רכבים מוגדרים";
+
+  const buyerWarning = [
+    "חשוב מאוד — אל תתבלבל בין הספק לבין הלקוח/הרוכש:",
+    `החברה שלנו (הרוכש/הלקוח שלו הופקה החשבונית) היא: "${ownCompanyName || "נס מולטימדיה"}" / "נס סגא לדים ומולטימדיה בע״מ" / "נס מולטימדיה" / "N&S Multimedia"${ownTaxId ? ` (ח.פ./ע.מ. שלנו: ${ownTaxId})` : ""}.`,
+    "לעולם אל תרשום את החברה שלנו או את הח.פ. שלנו בשדות vendor_name או vendor_tax_id! חלץ אך ורק את שם הספק/בית העסק שהנפיק את החשבונית ואת הח.פ./ע.מ. של הספק.",
+  ].join("\n");
+
+  const prompt = `אתה מערכת הנהלת חשבונות מומחית בישראל עבור חברת הפקות, הגברה, תאורה ומסכי לד.
+נתח את מסמך ההוצאה המצורף (חשבונית מס / חשבונית מס קבלה / קבלה / חשבון) וחלץ ממנו את כל הנתונים לאובייקט JSON תקני בלבד.
+
+${buyerWarning}
+
+שם הקובץ: "${fileName || "invoice"}"
+${extractedText ? `טקסט שחולץ מהקובץ לעזר:\n"""\n${String(extractedText).slice(0, 3500)}\n"""\n` : ""}
+
+רשימת הקטגוריות ותתי-הקטגוריות המותרות בלבד:
+${catalogDescription}
+
+רשימת רכבי החברה (לשיוך אוטומטי אם מופיע מספר רכב / רישוי בחשבונית דלק, מוסך, כביש אגרה, חניה או ביטוח):
+${vehiclesDescription}
+
+החזר אובייקט JSON בלבד במבנה המדויק הבא (ללא טקסט נוסף):
+{
+  "vendor_name": "שם הספק / בית העסק המנפיק בעברית או באנגלית נקייה",
+  "vendor_tax_id": "מספר ח.פ. או עוסק מורשה בן 9 ספרות של הספק בלבד (או מחרוזת ריקה אם לא מופיע)",
+  "invoice_number": "מספר החשבונית / הקבלה / האסמכתא בלבד (ללא מילים מיותרות)",
+  "expense_date": "תאריך החשבונית בפורמט YYYY-MM-DD",
+  "charge_date": "תאריך לתשלום/חיוב בפורמט YYYY-MM-DD אם מצוין במפורש, אחרת אותו ערך כמו expense_date",
+  "currency": "ILS או USD או EUR",
+  "original_foreign_amount": 0,
+  "amount_gross": 0,
+  "amount_net": 0,
+  "vat_amount": 0,
+  "vat_rate": 18,
+  "vat_mode": "standard או exempt או custom",
+  "category": "אחד ממפתחות הקטגוריה ברשימה למעלה",
+  "subcategory": "אחת מתתי-הקטגוריות המתאימות ביותר מתוך הרשימה למעלה",
+  "cost_group": "event_direct או payroll או overhead או capex",
+  "payment_method": "credit_card או bank_transfer או bit_paybox או direct_debit או check או cash או other",
+  "payment_ref": "4 ספרות אחרונות של כרטיס אשראי או מספר צ׳ק אם מופיעים במסמך, אחרת מחרוזת ריקה",
+  "vehicle_plate": "מספר רישוי רכב אם מופיע במסמך, אחרת מחרוזת ריקה",
+  "vehicle_id": "ה-id של הרכב המתאים מרשימת רכבי החברה אם זוהה בוודאות, אחרת מחרוזת ריקה",
+  "description": "פירוט תמציתי וברור בעברית של מה נרכש או עבור מה החשבונית (עד 140 תווים)"
+}
+
+כללים לחישוב סכומים ומע״מ:
+1. amount_gross הוא הסכום הסופי לתשלום כולל מע״מ (בשקלים). אם החשבונית במט״ח בלבד ולא מופיע סכום בשקלים, רשום את הסכום במט״ח ב-original_foreign_amount וגם ב-amount_gross והגדר vat_mode="exempt".
+2. אם החשבונית פטורה ממע״מ / עוסק פטור / ארנונה / ביטוח / רישוי / חו״ל (סכום המע״מ הוא 0), הגדר vat_mode="exempt", vat_rate=0, vat_amount=0, ו-amount_net שווה ל-amount_gross.
+3. אם יש מע״מ רגיל (18% או 17% בחשבוניות ישנות), הגדר vat_mode="standard" וחלץ את amount_net, vat_amount ו-amount_gross כפי שמופיעים בחשבונית.
+4. אם המע״מ בחשבונית הוא חלקי/מעורב (למשל שילוב פריטים עם מע״מ ובלי מע״מ), הגדר vat_mode="custom" ורשום את סכום המע״מ המדויק ב-vat_amount.`;
+
+  const preferredModel = String(process.env.GEMINI_MODEL || "").trim();
+  const modelsToTry = Array.from(
+    new Set([preferredModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"].filter(Boolean)),
+  );
+
+  const parts = [];
+  if (base64Data && mimeType) {
+    parts.push({
+      inline_data: {
+        mime_type: mimeType,
+        data: base64Data,
+      },
+    });
+  }
+  parts.push({ text: prompt });
+
+  let lastError = "שגיאה בפנייה ל-Gemini";
+
+  for (const modelName of modelsToTry) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        signal: AbortSignal.timeout(28_000),
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => "");
+        lastError = `HTTP ${res.status}: ${errTxt.slice(0, 180)}`;
+        // אם המודל הספציפי לא זמין לחשבון, ננסה את המודל הבא ברשימה
+        if (res.status === 404 || res.status === 400) continue;
+        break;
+      }
+
+      const payload = await res.json();
+      const textOut =
+        payload?.candidates?.[0]?.content?.parts
+          ?.map((p) => (typeof p?.text === "string" ? p.text : ""))
+          .join("\n") || "";
+      const parsed = parseJsonFromModelText(textOut);
+      if (parsed && typeof parsed === "object") {
+        return { ok: true, model: modelName, parsed };
+      }
+      lastError = "המודל החזיר תשובה שאינה JSON תקין";
+    } catch (err) {
+      lastError = err?.message || "שגיאת תקשורת מול Gemini API";
+    }
+  }
+
+  return { ok: false, error: lastError };
+}
+
+function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
+  const fullText = String(extractedText || "");
+  const baseName = String(fileName || "")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  const combined = `${fullText}\n${baseName}`;
+
+  let vendorTaxId = "";
+  const taxRegex = /(?:ע\.?מ\.?|ח\.?פ\.?|עוסק מורשה|חברה פרטית)[^\d]{0,14}(\d{9})/gi;
+  let tm;
+  while ((tm = taxRegex.exec(fullText)) !== null) {
+    if (!ownTaxId || tm[1] !== ownTaxId) {
+      vendorTaxId = tm[1];
+      break;
+    }
+  }
+
+  let invoiceNumber = "";
+  const invMatch =
+    /(?:חשבונית\s*מס(?:\s*\/?\s*קבלה)?|מספר\s*מסמך|קבלה\s*מס['׳]?|invoice\s*(?:no|number|#)?)\s*[:#-]?\s*(\d{3,12})/i.exec(
+      fullText,
+    );
+  if (invMatch) invoiceNumber = invMatch[1];
+
+  let expenseDate = todayIso();
+  const ilDate = /(\d{1,2})[./-](\d{1,2})[./-](202\d)/.exec(combined);
+  if (ilDate) {
+    const cand = toDateOrNull(`${ilDate[1]}/${ilDate[2]}/${ilDate[3]}`);
+    if (cand) expenseDate = cand;
+  } else {
+    const isoDate = /(202\d-\d{2}-\d{2})/.exec(combined);
+    if (isoDate) expenseDate = isoDate[1];
+  }
+
+  let amountGross = 0;
+  const totalRegex =
+    /(?:סה"?כ\s*לתשלום|סה"?כ\s*כולל\s*מע"?מ|סך\s*הכל\s*לתשלום|total\s*(?:due|amount)?)\s*[:₪$]?\s*([\d,]+\.\d{2}|[\d,]{2,8})/gi;
+  let m;
+  while ((m = totalRegex.exec(fullText)) !== null) {
+    const val = toMoney(m[1]);
+    if (val > amountGross && val < 2_000_000) amountGross = val;
+  }
+  if (amountGross === 0) {
+    const shekelRegex = /₪\s*([\d,]+\.\d{2})/g;
+    while ((m = shekelRegex.exec(fullText)) !== null) {
+      const val = toMoney(m[1]);
+      if (val > amountGross && val < 2_000_000) amountGross = val;
+    }
+  }
+
+  const firstCleanLine = fullText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(
+      (l) =>
+        l.length >= 3 &&
+        l.length <= 55 &&
+        !/חשבונית|תאריך|מקור|העתק|נס מולטימדיה|נס סגא/i.test(l),
+    );
+
+  return {
+    vendor_name: firstCleanLine || baseName.slice(0, 60) || "",
+    vendor_tax_id: vendorTaxId,
+    invoice_number: invoiceNumber,
+    expense_date: expenseDate,
+    charge_date: expenseDate,
+    currency: "ILS",
+    amount_gross: amountGross,
+    amount_net: 0,
+    vat_amount: 0,
+    vat_rate: 18,
+    vat_mode: "standard",
+    category: "warehouse_office",
+    subcategory: "מתכלים למחסן (גאפה, כבלים, מחברים)",
+    cost_group: "overhead",
+    payment_method: "credit_card",
+    payment_ref: "",
+    vehicle_plate: "",
+    vehicle_id: "",
+    description: "",
+  };
 }
 
 export async function ensureExpensesHubTables(db) {
@@ -1040,7 +1438,6 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     let travelPay = 0;
     let wageAdditions = 0;
 
-    // קיבוץ שעות לפי תאריך עבודה כדי לחשב מינימום יומי פעם אחת ליום
     const minutesByDay = new Map();
 
     for (const en of wEntries) {
@@ -1150,10 +1547,265 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
   };
 }
 
-export async function handleExpensesHubApi({ method, path, url, json, db, caller }) {
+export async function handleExpensesHubApi({ method, path, url, json, db, caller, env }) {
   if (!path.startsWith("/api/accounting/expenses")) return null;
 
   await ensureExpensesHubTables(db);
+
+  // ---------------------------------------------------------------------------
+  // 0. פענוח חכם של חשבונית (PDF או תמונה) באמצעות GEMINI_API_KEY
+  // ---------------------------------------------------------------------------
+  if (method === "POST" && path === "/api/accounting/expenses/parse-invoice") {
+    let body = {};
+    try { body = json() || {}; } catch { body = {}; }
+
+    const dataUrl = String(body.data_url ?? "").trim();
+    const fileName = String(body.file_name ?? "invoice").trim();
+    const extractedText = String(body.extracted_text ?? "").trim();
+
+    if (!dataUrl.startsWith("data:") && !extractedText) {
+      return { status: 400, body: { ok: false, message: "לא התקבל קובץ חשבונית לפענוח" } };
+    }
+
+    let mimeType = "";
+    let base64Data = "";
+    if (dataUrl.startsWith("data:")) {
+      const m = /^data:([^;]+);base64,(.+)$/s.exec(dataUrl);
+      if (m) {
+        mimeType = m[1].trim().toLowerCase();
+        base64Data = m[2].replace(/\s+/g, "");
+      }
+    }
+
+    const [companyRows, rules, vehicles] = await Promise.all([
+      db.query(`SELECT company_name, tax_id FROM public.company_settings LIMIT 1`).catch(() => []),
+      db
+        .query(
+          `SELECT keyword, vendor_display, cost_group, category, subcategory,
+                  vat_mode, requires_invoice, default_vehicle_id::text AS default_vehicle_id
+           FROM public.accounting_expense_rules
+           WHERE is_active = true`,
+        )
+        .catch(() => []),
+      db
+        .query(
+          `SELECT id::text AS id, name, notes
+           FROM public.company_vehicles
+           WHERE is_active IS DISTINCT FROM false
+           ORDER BY sort_order ASC, name ASC`,
+        )
+        .catch(() => []),
+    ]);
+
+    const ownCompanyName = String(companyRows[0]?.company_name || "נס מולטימדיה").trim();
+    const ownTaxId = String(companyRows[0]?.tax_id || "").replace(/\D/g, "");
+
+    const geminiKey = resolveGeminiApiKey(env);
+    let aiUsed = false;
+    let aiWarning = null;
+    let rawParsed = null;
+
+    if (geminiKey) {
+      const aiRes = await callGeminiInvoiceExtractor({
+        apiKey: geminiKey,
+        mimeType,
+        base64Data,
+        fileName,
+        extractedText,
+        ownCompanyName,
+        ownTaxId,
+        vehicles,
+      });
+      if (aiRes.ok && aiRes.parsed) {
+        aiUsed = true;
+        rawParsed = aiRes.parsed;
+      } else {
+        aiWarning = aiRes.error || "פענוח ה-AI לא החזיר תוצאה — בוצע חילוץ טקסט בסיסי";
+      }
+    } else {
+      aiWarning = "משתנה GEMINI_API_KEY אינו מוגדר בסביבת השרת — בוצע חילוץ טקסט מקומי בלבד";
+    }
+
+    if (!rawParsed) {
+      rawParsed = fallbackRegexExtract({ extractedText, fileName, ownTaxId });
+    }
+
+    // ניקוי ואימות של הנתונים שחולצו
+    let vendorName = String(rawParsed.vendor_name ?? "").trim().slice(0, 160);
+    if (/נס\s*סגא|נס\s*מולטימדיה|n\s*&\s*s\s*multimedia/i.test(vendorName)) {
+      vendorName = "";
+    }
+
+    let vendorTaxId = String(rawParsed.vendor_tax_id ?? "").replace(/\D/g, "").slice(0, 9);
+    if (ownTaxId && vendorTaxId === ownTaxId) {
+      vendorTaxId = "";
+    }
+
+    const invoiceNumber = String(rawParsed.invoice_number ?? "")
+      .replace(/^(?:חשבונית|קבלה|מספר|מס['׳]?|#)\s*/i, "")
+      .trim()
+      .slice(0, 80);
+
+    const expenseDate = toDateOrNull(rawParsed.expense_date) || todayIso();
+    const chargeDate = toDateOrNull(rawParsed.charge_date) || expenseDate;
+
+    const currency = String(rawParsed.currency || "ILS").trim().toUpperCase();
+    const foreignAmt = toMoney(rawParsed.original_foreign_amount);
+
+    let amountGross = Math.max(0, toMoney(rawParsed.amount_gross));
+    let amountNet = Math.max(0, toMoney(rawParsed.amount_net));
+    let vatAmount = Math.max(0, toMoney(rawParsed.vat_amount));
+    let vatMode = VALID_VAT_MODES.includes(rawParsed.vat_mode) ? rawParsed.vat_mode : "standard";
+    let vatRate = Number(rawParsed.vat_rate);
+    if (!Number.isFinite(vatRate) || vatRate < 0) vatRate = 18;
+
+    if (amountGross === 0 && amountNet > 0) {
+      amountGross = vatAmount > 0 ? toMoney(amountNet + vatAmount) : amountNet;
+    }
+
+    if (currency !== "ILS" && currency !== "NIS" && vatAmount === 0) {
+      vatMode = "exempt";
+      vatRate = 0;
+    } else if (vatMode === "exempt" || (vatAmount === 0 && amountNet > 0 && Math.abs(amountGross - amountNet) < 0.5)) {
+      vatMode = "exempt";
+      vatRate = 0;
+      vatAmount = 0;
+      amountNet = amountGross;
+    } else if (amountGross > 0 && vatAmount > 0) {
+      const expected18 = amountGross - amountGross / 1.18;
+      const expected17 = amountGross - amountGross / 1.17;
+      if (Math.abs(vatAmount - expected18) <= 1.5) {
+        vatMode = "standard";
+        vatRate = 18;
+        amountNet = toMoney(amountGross / 1.18);
+        vatAmount = toMoney(amountGross - amountNet);
+      } else if (Math.abs(vatAmount - expected17) <= 1.5) {
+        vatMode = "standard";
+        vatRate = 17;
+        amountNet = toMoney(amountGross / 1.17);
+        vatAmount = toMoney(amountGross - amountNet);
+      } else if (vatAmount < amountGross) {
+        vatMode = "custom";
+        amountNet = toMoney(amountGross - vatAmount);
+      }
+    }
+
+    // אימות קטגוריה ותת-קטגוריה מול העץ של המערכת
+    const foundCat =
+      EXPENSE_CATEGORIES_CATALOG.find((c) => c.key === rawParsed.category) ||
+      EXPENSE_CATEGORIES_CATALOG.find((c) => c.key === "warehouse_office");
+    let category = foundCat.key;
+    let subcategory = foundCat.subcategories.includes(rawParsed.subcategory)
+      ? rawParsed.subcategory
+      : foundCat.subcategories[0] || "";
+    let costGroup = VALID_COST_GROUPS.includes(rawParsed.cost_group)
+      ? rawParsed.cost_group
+      : foundCat.cost_group;
+
+    // התאמה לחוקים הקבועים שהמשתמש הגדיר במערכת (נותן עדיפות להעדפות המשתמש)
+    const searchHay = `${vendorName} ${rawParsed.description || ""} ${extractedText}`.toLowerCase();
+    const matchedRule = rules.find(
+      (r) => r.keyword && searchHay.includes(String(r.keyword).toLowerCase()),
+    );
+
+    let vehicleId = toUuidOrNull(rawParsed.vehicle_id);
+    if (vehicleId && !vehicles.some((v) => v.id === vehicleId)) {
+      vehicleId = null;
+    }
+    if (!vehicleId) {
+      vehicleId = matchVehicleFromTextOrPlate(
+        vehicles,
+        rawParsed.vehicle_plate,
+        `${rawParsed.description || ""} ${extractedText}`,
+      );
+    }
+
+    if (matchedRule) {
+      if (!vendorName && matchedRule.vendor_display) vendorName = matchedRule.vendor_display;
+      category = matchedRule.category || category;
+      subcategory = matchedRule.subcategory || subcategory;
+      costGroup = VALID_COST_GROUPS.includes(matchedRule.cost_group) ? matchedRule.cost_group : costGroup;
+      if (matchedRule.vat_mode === "exempt" && vatAmount === 0) {
+        vatMode = "exempt";
+        vatRate = 0;
+      }
+      if (!vehicleId && toUuidOrNull(matchedRule.default_vehicle_id)) {
+        vehicleId = matchedRule.default_vehicle_id;
+      }
+    }
+
+    if (vehicleId && category === "general") {
+      category = "vehicles";
+      subcategory = "דלק וטעינה";
+    }
+
+    const paymentMethod = VALID_PAYMENT_METHODS.includes(rawParsed.payment_method)
+      ? rawParsed.payment_method
+      : "credit_card";
+    const paymentRef = String(rawParsed.payment_ref ?? "").trim().slice(0, 40);
+
+    let description = String(rawParsed.description ?? "").trim().slice(0, 350);
+    if (currency !== "ILS" && currency !== "NIS" && (foreignAmt > 0 || amountGross > 0)) {
+      const shownForeign = foreignAmt > 0 ? foreignAmt : amountGross;
+      const fxNote = `חשבונית במט״ח (${shownForeign} ${currency}) — ודא סכום חיוב בש״ח`;
+      description = description ? `${description} · ${fxNote}` : fxNote;
+    }
+
+    // בדיקת כפילות מול הוצאות קיימות ביומן
+    let duplicateExpense = null;
+    if (invoiceNumber && invoiceNumber.length >= 3) {
+      const dupRows = await db
+        .query(
+          `SELECT id::text AS id, vendor_name, expense_date::text AS expense_date, amount_gross, invoice_number
+           FROM public.accounting_expenses
+           WHERE invoice_number = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [invoiceNumber],
+        )
+        .catch(() => []);
+      if (dupRows[0]) {
+        duplicateExpense = {
+          id: dupRows[0].id,
+          vendor_name: dupRows[0].vendor_name,
+          expense_date: dupRows[0].expense_date,
+          amount_gross: toMoney(dupRows[0].amount_gross),
+          invoice_number: dupRows[0].invoice_number,
+        };
+      }
+    }
+
+    return {
+      status: 200,
+      headers: { "cache-control": "no-store" },
+      body: {
+        ok: true,
+        ai_used: aiUsed,
+        warning: aiWarning,
+        duplicate_expense: duplicateExpense,
+        extracted: {
+          vendor_name: vendorName,
+          vendor_tax_id: vendorTaxId,
+          invoice_number: invoiceNumber,
+          expense_date: expenseDate,
+          charge_date: chargeDate,
+          amount_gross: amountGross,
+          amount_net: amountNet,
+          vat_amount: vatAmount,
+          vat_rate: vatRate,
+          vat_mode: vatMode,
+          category,
+          subcategory,
+          cost_group: costGroup,
+          payment_method: paymentMethod,
+          payment_ref: paymentRef,
+          vehicle_id: vehicleId || "",
+          requires_invoice: vatMode !== "exempt" || Boolean(invoiceNumber),
+          description,
+        },
+      },
+    };
+  }
 
   if (method === "GET" && path === "/api/accounting/expenses") {
     await syncSubcontractorsAndLegacyExpenses(db);
