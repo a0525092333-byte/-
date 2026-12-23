@@ -6,6 +6,17 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
 
 let expensesTablesReady = false;
+let cachedGeminiModels = { list: null, fetchedAt: 0 };
+
+const GEMINI_INLINE_MIMES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+]);
 
 const VALID_COST_GROUPS = ["event_direct", "payroll", "overhead", "capex"];
 const VALID_VAT_MODES = ["standard", "exempt", "custom"];
@@ -274,6 +285,69 @@ function resolveGeminiApiKey(env) {
   return "";
 }
 
+async function discoverGeminiModels(apiKey) {
+  const preferredEnvModel = String(process.env.GEMINI_MODEL || "").trim().replace(/^models\//, "");
+  const now = Date.now();
+
+  if (cachedGeminiModels.list?.length && now - cachedGeminiModels.fetchedAt < 30 * 60_000) {
+    return preferredEnvModel
+      ? Array.from(new Set([preferredEnvModel, ...cachedGeminiModels.list]))
+      : cachedGeminiModels.list;
+  }
+
+  const fallbackDefaults = [
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+  ];
+
+  try {
+    const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(listUrl, { signal: AbortSignal.timeout(10_000) });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      const rawModels = Array.isArray(data?.models) ? data.models : [];
+      const scored = [];
+
+      for (const m of rawModels) {
+        const methods = Array.isArray(m?.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+        if (!methods.includes("generateContent")) continue;
+
+        const id = String(m?.name || "").replace(/^models\//, "").trim();
+        if (!id.startsWith("gemini-")) continue;
+        if (id.startsWith("gemini-1.")) continue;
+        if (/tts|imagen|veo|embedding|aqa|robotics|computer-use|learnlm|audio|-image|image-generation/i.test(id)) {
+          continue;
+        }
+
+        let score = 40;
+        if (id === "gemini-2.5-flash") score = 100;
+        else if (/^gemini-3(\.\d+)?-flash/.test(id) && !id.includes("lite")) score = 96;
+        else if (id === "gemini-flash-latest") score = 92;
+        else if (/^gemini-2\.5-flash/.test(id) && !id.includes("lite")) score = 88;
+        else if (/^gemini-.*-flash/.test(id) && !id.includes("lite") && !id.startsWith("gemini-2.0")) score = 84;
+        else if (/^gemini-2\.5-flash-lite/.test(id) || /^gemini-3.*-flash-lite/.test(id)) score = 78;
+        else if (id === "gemini-2.5-pro" || /^gemini-3(\.\d+)?-pro/.test(id) || id === "gemini-pro-latest") score = 74;
+        else if (id.startsWith("gemini-2.0-flash")) score = 50;
+
+        scored.push({ id, score });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      const topList = Array.from(new Set(scored.map((s) => s.id))).slice(0, 5);
+      if (topList.length > 0) {
+        cachedGeminiModels = { list: topList, fetchedAt: now };
+        return preferredEnvModel ? Array.from(new Set([preferredEnvModel, ...topList])) : topList;
+      }
+    }
+  } catch {
+    /* ignore and use fallbackDefaults */
+  }
+
+  return preferredEnvModel ? Array.from(new Set([preferredEnvModel, ...fallbackDefaults])) : fallbackDefaults;
+}
+
 function toUuidOrNull(val) {
   const clean = String(val ?? "").trim();
   return UUID_RE.test(clean) ? clean : null;
@@ -291,7 +365,6 @@ function toDateOrNull(val) {
   const s = raw.slice(0, 10);
   if (ISO_DATE_RE.test(s)) return s;
 
-  // תמיכה בפורמט ישראלי DD/MM/YYYY או DD.MM.YYYY
   const il = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/.exec(raw);
   if (il) {
     const d = il[1].padStart(2, "0");
@@ -316,7 +389,8 @@ function currentMonthKey() {
 
 function toMoney(val) {
   if (typeof val === "string") {
-    const cleaned = val.replace(/[₪$€£,\s]/g, "").trim();
+    let cleaned = val.replace(/[₪$€£,\s]/g, "").trim();
+    if (cleaned.endsWith("-")) cleaned = `-${cleaned.slice(0, -1)}`;
     const parsed = Number(cleaned);
     return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
   }
@@ -401,7 +475,6 @@ function calcEntryMinutesServer(workDateStr, startTime, endTime, breakMinutes, n
 function extractPlateDigitsCandidates(text) {
   const out = new Set();
   if (!text) return out;
-  // מספרי רישוי ישראליים בני 7 או 8 ספרות עם מקפים או רצופים
   const dashed = /\b(\d{2,3})-(\d{2,3})-(\d{2,3})\b/g;
   let m;
   while ((m = dashed.exec(text)) !== null) {
@@ -456,8 +529,49 @@ function parseJsonFromModelText(rawText) {
   }
 }
 
+function parseDataUrlInlinePart(dataUrl) {
+  const m = /^data:([^;]+);base64,(.+)$/s.exec(String(dataUrl ?? "").trim());
+  if (!m) return null;
+  let mime = m[1].trim().toLowerCase();
+  if (mime === "image/jpg") mime = "image/jpeg";
+  if (!GEMINI_INLINE_MIMES.has(mime)) return null;
+  const b64 = m[2].replace(/\s+/g, "");
+  if (!b64) return null;
+  return { inlineData: { mimeType: mime, data: b64 } };
+}
+
+async function sendGeminiGenerateRequest({ apiKey, modelName, parts, genConfig }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(45_000),
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: genConfig,
+    }),
+  });
+
+  if (!res.ok) {
+    const errTxt = await res.text().catch(() => "");
+    return { ok: false, status: res.status, errorText: errTxt };
+  }
+
+  const payload = await res.json().catch(() => null);
+  const textOut =
+    payload?.candidates?.[0]?.content?.parts
+      ?.map((p) => (typeof p?.text === "string" ? p.text : ""))
+      .join("\n") || "";
+  const parsed = parseJsonFromModelText(textOut);
+  if (parsed && typeof parsed === "object") {
+    return { ok: true, parsed };
+  }
+  return { ok: false, status: 200, errorText: "תשובת המודל לא הכילה JSON תקין" };
+}
+
 async function callGeminiInvoiceExtractor({
   apiKey,
+  aiImages,
   mimeType,
   base64Data,
   fileName,
@@ -467,7 +581,10 @@ async function callGeminiInvoiceExtractor({
   vehicles,
 }) {
   const catalogDescription = EXPENSE_CATEGORIES_CATALOG.map(
-    (c) => `- category: "${c.key}" (default cost_group: "${c.cost_group}") -> subcategories: [${c.subcategories.map((s) => `"${s}"`).join(", ")}]`,
+    (c) =>
+      `- category: "${c.key}" (default cost_group: "${c.cost_group}") -> subcategories: [${c.subcategories
+        .map((s) => `"${s}"`)
+        .join(", ")}]`,
   ).join("\n");
 
   const vehiclesDescription = vehicles.length
@@ -475,32 +592,33 @@ async function callGeminiInvoiceExtractor({
     : "אין רכבים מוגדרים";
 
   const buyerWarning = [
-    "חשוב מאוד — אל תתבלבל בין הספק לבין הלקוח/הרוכש:",
-    `החברה שלנו (הרוכש/הלקוח שלו הופקה החשבונית) היא: "${ownCompanyName || "נס מולטימדיה"}" / "נס סגא לדים ומולטימדיה בע״מ" / "נס מולטימדיה" / "N&S Multimedia"${ownTaxId ? ` (ח.פ./ע.מ. שלנו: ${ownTaxId})` : ""}.`,
-    "לעולם אל תרשום את החברה שלנו או את הח.פ. שלנו בשדות vendor_name או vendor_tax_id! חלץ אך ורק את שם הספק/בית העסק שהנפיק את החשבונית ואת הח.פ./ע.מ. של הספק.",
+    "חשוב מאוד — הפרד בין הספק המנפיק לבין הלקוח/הרוכש:",
+    `1. החברה שלנו (הלקוח שלה הופקה החשבונית, מופיעה לרוב אחרי 'לכבוד') היא: "${ownCompanyName || "נס מולטימדיה"}" / "נס סגא לדים ומולטימדיה בע״מ" / "נס סגה לדים" / "נס מולטימדיה" / "N&S Multimedia"${ownTaxId ? ` (ח.פ./ע.מ. שלנו: ${ownTaxId})` : ""}. לעולם אל תרשום את החברה שלנו או את הח.פ. שלנו בתור הספק!`,
+    "2. שים לב לרפורמת 'חשבוניות ישראל': בחשבוניות מופיע לעיתים 'מספר הקצאה' (9 ספרות מרשות המסים). אל תבלבל בין מספר הקצאה לבין ח.פ./ע.מ. של הספק! ח.פ. של חברה בישראל מתחיל לרוב ב-51 או 52 (או עוסק מורשה בן 9 ספרות ליד הכיתוב ע.מ. / עוסק מורשה / ח.פ. בראש או בתחתית המסמך).",
+    "3. לעולם אל תעתיק מילים גנריות משם הקובץ כמו 'הדפסת חשבונית מרכזת' לתוך vendor_name. חלץ את שם החברה/הספק האמיתי מהמסמך עצמו (מהלוגו, הכותרת העליונה או שורת פרטי העסק).",
   ].join("\n");
 
-  const prompt = `אתה מערכת הנהלת חשבונות מומחית בישראל עבור חברת הפקות, הגברה, תאורה ומסכי לד.
-נתח את מסמך ההוצאה המצורף (חשבונית מס / חשבונית מס קבלה / קבלה / חשבון) וחלץ ממנו את כל הנתונים לאובייקט JSON תקני בלבד.
+  const prompt = `אתה רואה חשבון ומערכת OCR מומחית לחשבוניות מס, חשבוניות מרכזות, קבלות ומסמכי הוצאות בישראל עבור חברת הפקות מולטימדיה, הגברה, תאורה ומסכי לד.
+קרא ביסודיות את המסמך המצורף (תמונות עמודי המסמך ו/או הטקסט שחולץ ממנו) וחלץ את כל הנתונים לאובייקט JSON תקני בלבד.
 
 ${buyerWarning}
 
-שם הקובץ: "${fileName || "invoice"}"
-${extractedText ? `טקסט שחולץ מהקובץ לעזר:\n"""\n${String(extractedText).slice(0, 3500)}\n"""\n` : ""}
+שם הקובץ המקורי: "${fileName || "invoice"}"
+${extractedText ? `טקסט שחולץ מהקובץ (שים לב: בקובצי PDF בעברית ייתכן שחלק מהטקסט מופיע בסדר תווים ויזואלי הפוך, הסתמך בראש ובראשונה על תמונות העמודים אם מצורפות):\n"""\n${String(extractedText).slice(0, 7500)}\n"""\n` : ""}
 
 רשימת הקטגוריות ותתי-הקטגוריות המותרות בלבד:
 ${catalogDescription}
 
-רשימת רכבי החברה (לשיוך אוטומטי אם מופיע מספר רכב / רישוי בחשבונית דלק, מוסך, כביש אגרה, חניה או ביטוח):
+רשימת רכבי החברה (לשיוך אוטומטי אם מופיע מספר רישוי של רכב בחשבונית דלק, מוסך, כביש 6, חניה או ביטוח):
 ${vehiclesDescription}
 
-החזר אובייקט JSON בלבד במבנה המדויק הבא (ללא טקסט נוסף):
+החזר אובייקט JSON בלבד במבנה המדויק הבא:
 {
-  "vendor_name": "שם הספק / בית העסק המנפיק בעברית או באנגלית נקייה",
-  "vendor_tax_id": "מספר ח.פ. או עוסק מורשה בן 9 ספרות של הספק בלבד (או מחרוזת ריקה אם לא מופיע)",
-  "invoice_number": "מספר החשבונית / הקבלה / האסמכתא בלבד (ללא מילים מיותרות)",
-  "expense_date": "תאריך החשבונית בפורמט YYYY-MM-DD",
-  "charge_date": "תאריך לתשלום/חיוב בפורמט YYYY-MM-DD אם מצוין במפורש, אחרת אותו ערך כמו expense_date",
+  "vendor_name": "שם הספק / בית העסק המנפיק בלבד",
+  "vendor_tax_id": "מספר ח.פ. או עוסק מורשה בן 9 ספרות של הספק בלבד (ללא מספר הקצאה וללא הח.פ. שלנו)",
+  "invoice_number": "מספר החשבונית / החשבונית המרכזת / הקבלה בלבד (לדוגמה SI266020039 או 104892)",
+  "expense_date": "תאריך הפקת החשבונית בפורמט YYYY-MM-DD",
+  "charge_date": "תאריך לתשלום / תאריך ערך / חיוב בפורמט YYYY-MM-DD אם מופיע, אחרת זהה ל-expense_date",
   "currency": "ILS או USD או EUR",
   "original_foreign_amount": 0,
   "amount_gross": 0,
@@ -512,90 +630,126 @@ ${vehiclesDescription}
   "subcategory": "אחת מתתי-הקטגוריות המתאימות ביותר מתוך הרשימה למעלה",
   "cost_group": "event_direct או payroll או overhead או capex",
   "payment_method": "credit_card או bank_transfer או bit_paybox או direct_debit או check או cash או other",
-  "payment_ref": "4 ספרות אחרונות של כרטיס אשראי או מספר צ׳ק אם מופיעים במסמך, אחרת מחרוזת ריקה",
+  "payment_ref": "4 ספרות אחרונות של כרטיס אשראי או מספר צ׳ק אם מצוינים במסמך, אחרת מחרוזת ריקה",
   "vehicle_plate": "מספר רישוי רכב אם מופיע במסמך, אחרת מחרוזת ריקה",
-  "vehicle_id": "ה-id של הרכב המתאים מרשימת רכבי החברה אם זוהה בוודאות, אחרת מחרוזת ריקה",
-  "description": "פירוט תמציתי וברור בעברית של מה נרכש או עבור מה החשבונית (עד 140 תווים)"
+  "vehicle_id": "ה-id של הרכב המתאים מרשימת רכבי החברה אם זוהה, אחרת מחרוזת ריקה",
+  "description": "פירוט קצר וברור בעברית של מה נרכש או השירות בחשבונית (עד 140 תווים)"
 }
 
-כללים לחישוב סכומים ומע״מ:
-1. amount_gross הוא הסכום הסופי לתשלום כולל מע״מ (בשקלים). אם החשבונית במט״ח בלבד ולא מופיע סכום בשקלים, רשום את הסכום במט״ח ב-original_foreign_amount וגם ב-amount_gross והגדר vat_mode="exempt".
-2. אם החשבונית פטורה ממע״מ / עוסק פטור / ארנונה / ביטוח / רישוי / חו״ל (סכום המע״מ הוא 0), הגדר vat_mode="exempt", vat_rate=0, vat_amount=0, ו-amount_net שווה ל-amount_gross.
-3. אם יש מע״מ רגיל (18% או 17% בחשבוניות ישנות), הגדר vat_mode="standard" וחלץ את amount_net, vat_amount ו-amount_gross כפי שמופיעים בחשבונית.
-4. אם המע״מ בחשבונית הוא חלקי/מעורב (למשל שילוב פריטים עם מע״מ ובלי מע״מ), הגדר vat_mode="custom" ורשום את סכום המע״מ המדויק ב-vat_amount.`;
+כללים קריטיים לסכומים ומע״מ:
+1. בחשבונית מרכזת או מרובת שורות/תעודות משלוח — קח תמיד את הסכום המסכם הסופי של החשבונית כולה ('סה"כ לתשלום' / 'סה"כ כולל מע"מ' בתחתית המסמך או בעמוד האחרון), ולא שורה בודדת!
+2. amount_gross הוא הסכום הסופי כולל מע״מ (בשקלים). amount_net הוא הסכום החייב/לפני מע״מ, ו-vat_amount הוא סכום המע״מ בשקלים.
+3. אם המע״מ הוא 0 (עוסק פטור, עסקה באילת, ביטוח, אגרה, ארנונה, או חשבונית חו״ל במט״ח ללא מע״מ ישראלי), הגדר vat_mode="exempt", vat_rate=0, vat_amount=0, ו-amount_net שווה ל-amount_gross.
+4. אם יש מע״מ רגיל (18% או 17%), הגדר vat_mode="standard". אם יש שילוב פריטים חייבים ופטורים באותה חשבונית (מע״מ חלקי), הגדר vat_mode="custom" ורשום את סכום המע״מ המדויק ב-vat_amount.`;
 
-  const preferredModel = String(process.env.GEMINI_MODEL || "").trim();
-  const modelsToTry = Array.from(
-    new Set([preferredModel, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"].filter(Boolean)),
-  );
-
-  const parts = [];
-  if (base64Data && mimeType) {
-    parts.push({
-      inline_data: {
-        mime_type: mimeType,
-        data: base64Data,
-      },
-    });
+  const mediaParts = [];
+  if (Array.isArray(aiImages) && aiImages.length > 0) {
+    for (const imgUrl of aiImages.slice(0, 4)) {
+      const part = parseDataUrlInlinePart(imgUrl);
+      if (part) mediaParts.push(part);
+    }
   }
-  parts.push({ text: prompt });
-
-  let lastError = "שגיאה בפנייה ל-Gemini";
-
-  for (const modelName of modelsToTry) {
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        signal: AbortSignal.timeout(28_000),
-        body: JSON.stringify({
-          contents: [{ role: "user", parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-          },
-        }),
+  if (mediaParts.length === 0 && base64Data && mimeType) {
+    const cleanMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+    if (GEMINI_INLINE_MIMES.has(cleanMime)) {
+      mediaParts.push({
+        inlineData: {
+          mimeType: cleanMime,
+          data: base64Data,
+        },
       });
-
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => "");
-        lastError = `HTTP ${res.status}: ${errTxt.slice(0, 180)}`;
-        // אם המודל הספציפי לא זמין לחשבון, ננסה את המודל הבא ברשימה
-        if (res.status === 404 || res.status === 400) continue;
-        break;
-      }
-
-      const payload = await res.json();
-      const textOut =
-        payload?.candidates?.[0]?.content?.parts
-          ?.map((p) => (typeof p?.text === "string" ? p.text : ""))
-          .join("\n") || "";
-      const parsed = parseJsonFromModelText(textOut);
-      if (parsed && typeof parsed === "object") {
-        return { ok: true, model: modelName, parsed };
-      }
-      lastError = "המודל החזיר תשובה שאינה JSON תקין";
-    } catch (err) {
-      lastError = err?.message || "שגיאת תקשורת מול Gemini API";
     }
   }
 
-  return { ok: false, error: lastError };
+  const modelsToTry = await discoverGeminiModels(apiKey);
+  const errorsLog = [];
+
+  for (const modelName of modelsToTry) {
+    try {
+      const primaryConfig = {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+      };
+      if (modelName.startsWith("gemini-2.5-flash")) {
+        primaryConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const fullParts = [...mediaParts, { text: prompt }];
+      let attempt = await sendGeminiGenerateRequest({
+        apiKey,
+        modelName,
+        parts: fullParts,
+        genConfig: primaryConfig,
+      });
+
+      if (attempt.ok) {
+        return { ok: true, model: modelName, parsed: attempt.parsed };
+      }
+
+      // אם המודל החזיר 400 בגלל פרמטר ב-generationConfig, ננסה מיד קונפיגורציה נקייה
+      if (attempt.status === 400) {
+        attempt = await sendGeminiGenerateRequest({
+          apiKey,
+          modelName,
+          parts: fullParts,
+          genConfig: { temperature: 0.1 },
+        });
+        if (attempt.ok) {
+          return { ok: true, model: modelName, parsed: attempt.parsed };
+        }
+
+        // אם הקובץ הבינארי עצמו גרם ל-400 ויש לנו טקסט שחולץ מהקובץ — נפענח עם ה-AI דרך הטקסט
+        if (mediaParts.length > 0 && extractedText && extractedText.length >= 20) {
+          attempt = await sendGeminiGenerateRequest({
+            apiKey,
+            modelName,
+            parts: [{ text: prompt }],
+            genConfig: { temperature: 0.1, responseMimeType: "application/json" },
+          });
+          if (attempt.ok) {
+            return { ok: true, model: modelName, parsed: attempt.parsed };
+          }
+        }
+      }
+
+      errorsLog.push(`${modelName} (HTTP ${attempt.status}): ${String(attempt.errorText || "").slice(0, 140)}`);
+
+      // במקרה של מפתח שגוי (401/403) אין טעם להמשיך למודלים אחרים
+      if (attempt.status === 401 || attempt.status === 403) break;
+    } catch (err) {
+      errorsLog.push(`${modelName}: ${err?.message || "שגיאת תקשורת"}`);
+    }
+  }
+
+  return {
+    ok: false,
+    error: errorsLog[0] || "לא הצלחנו לפענח את המסמך מול שירות ה-AI",
+  };
+}
+
+function cleanGenericInvoiceFilename(fileName) {
+  let s = String(fileName || "")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[_-]+/g, " ");
+  // הסרת מילים גנריות ומספרי מסמך כדי שלא ייכנסו בטעות לשם הספק
+  s = s
+    .replace(/\b(?:SI|INV|REC|DOC|חש|קבלה|מס)\s*\d{4,14}\b/gi, "")
+    .replace(/הדפסת|חשבונית|מרכזת|מס|קבלה|מקור|העתק|חתומה|דיגיטלית|ממוחשבת|invoice|receipt|scan|whatsapp|image|img/gi, " ")
+    .replace(/\b\d{4,14}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s.length >= 2 ? s.slice(0, 60) : "";
 }
 
 function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
   const fullText = String(extractedText || "");
-  const baseName = String(fileName || "")
-    .replace(/\.[^.]+$/, "")
-    .replace(/[_-]+/g, " ")
-    .trim();
-  const combined = `${fullText}\n${baseName}`;
+  const combined = `${fullText}\n${fileName || ""}`;
 
+  // זיהוי ח.פ. אמיתי (מתחיל ב-51/52/55/56/57/58 או ע.מ.) והתעלמות ממספר הקצאה
   let vendorTaxId = "";
-  const taxRegex = /(?:ע\.?מ\.?|ח\.?פ\.?|עוסק מורשה|חברה פרטית)[^\d]{0,14}(\d{9})/gi;
+  const companyIdRegex = /\b(5[125678]\d{7})\b/g;
   let tm;
-  while ((tm = taxRegex.exec(fullText)) !== null) {
+  while ((tm = companyIdRegex.exec(fullText)) !== null) {
     if (!ownTaxId || tm[1] !== ownTaxId) {
       vendorTaxId = tm[1];
       break;
@@ -603,50 +757,47 @@ function fallbackRegexExtract({ extractedText, fileName, ownTaxId }) {
   }
 
   let invoiceNumber = "";
-  const invMatch =
-    /(?:חשבונית\s*מס(?:\s*\/?\s*קבלה)?|מספר\s*מסמך|קבלה\s*מס['׳]?|invoice\s*(?:no|number|#)?)\s*[:#-]?\s*(\d{3,12})/i.exec(
-      fullText,
-    );
-  if (invMatch) invoiceNumber = invMatch[1];
+  const fileInvCode = /\b(SI\d{6,12}|INV[-_]?\d{4,12})\b/i.exec(combined);
+  if (fileInvCode) {
+    invoiceNumber = fileInvCode[1].toUpperCase();
+  } else {
+    const invMatch =
+      /(?:חשבונית\s*(?:מס|מרכזת)?(?:\s*\/?\s*קבלה)?|מספר\s*מסמך|קבלה\s*מס['׳]?|invoice\s*(?:no|number|#)?)\s*[:#-]?\s*([A-Za-z]{0,4}\d{3,12})/i.exec(
+        fullText,
+      );
+    if (invMatch) invoiceNumber = invMatch[1];
+  }
 
   let expenseDate = todayIso();
-  const ilDate = /(\d{1,2})[./-](\d{1,2})[./-](202\d)/.exec(combined);
+  const ilDate = /\b(\d{1,2})[./-](\d{1,2})[./-](202\d)\b/.exec(combined);
   if (ilDate) {
     const cand = toDateOrNull(`${ilDate[1]}/${ilDate[2]}/${ilDate[3]}`);
     if (cand) expenseDate = cand;
   } else {
-    const isoDate = /(202\d-\d{2}-\d{2})/.exec(combined);
+    const isoDate = /\b(202\d-\d{2}-\d{2})\b/.exec(combined);
     if (isoDate) expenseDate = isoDate[1];
   }
 
   let amountGross = 0;
   const totalRegex =
-    /(?:סה"?כ\s*לתשלום|סה"?כ\s*כולל\s*מע"?מ|סך\s*הכל\s*לתשלום|total\s*(?:due|amount)?)\s*[:₪$]?\s*([\d,]+\.\d{2}|[\d,]{2,8})/gi;
+    /(?:סה"?כ\s*לתשלום|סה"?כ\s*כולל\s*מע"?מ|סך\s*הכל\s*לתשלום|כ"?הס|total\s*(?:due|amount)?)\s*[:₪$]?\s*([\d,]+\.\d{2}|[\d,]{2,8})/gi;
   let m;
   while ((m = totalRegex.exec(fullText)) !== null) {
     const val = toMoney(m[1]);
     if (val > amountGross && val < 2_000_000) amountGross = val;
   }
   if (amountGross === 0) {
-    const shekelRegex = /₪\s*([\d,]+\.\d{2})/g;
-    while ((m = shekelRegex.exec(fullText)) !== null) {
+    const decimalMatches = /\b(\d{1,3}(?:,\d{3})*\.\d{2})\b/g;
+    while ((m = decimalMatches.exec(fullText)) !== null) {
       const val = toMoney(m[1]);
-      if (val > amountGross && val < 2_000_000) amountGross = val;
+      if (val > amountGross && val < 500_000) amountGross = val;
     }
   }
 
-  const firstCleanLine = fullText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find(
-      (l) =>
-        l.length >= 3 &&
-        l.length <= 55 &&
-        !/חשבונית|תאריך|מקור|העתק|נס מולטימדיה|נס סגא/i.test(l),
-    );
+  const cleanVendorFromFile = cleanGenericInvoiceFilename(fileName);
 
   return {
-    vendor_name: firstCleanLine || baseName.slice(0, 60) || "",
+    vendor_name: cleanVendorFromFile,
     vendor_tax_id: vendorTaxId,
     invoice_number: invoiceNumber,
     expense_date: expenseDate,
@@ -1234,8 +1385,8 @@ async function attachFileToExpense(db, expenseId, filePayload, caller) {
   if (!filePayload || typeof filePayload !== "object") return null;
   const dataUrl = String(filePayload.data_url || "").trim();
   if (!dataUrl.startsWith("data:")) return null;
-  if (dataUrl.length > 9 * 1024 * 1024) {
-    throw new Error("קובץ החשבונית גדול מדי (מקסימום כ-6MB)");
+  if (dataUrl.length > 15 * 1024 * 1024) {
+    throw new Error("קובץ החשבונית גדול מדי (מקסימום כ-10MB)");
   }
   const fileName = String(filePayload.file_name || "invoice.pdf").trim().slice(0, 200);
   const mime = String(filePayload.mime || "application/octet-stream").trim().slice(0, 100);
@@ -1553,18 +1704,21 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
   await ensureExpensesHubTables(db);
 
   // ---------------------------------------------------------------------------
-  // 0. פענוח חכם של חשבונית (PDF או תמונה) באמצעות GEMINI_API_KEY
+  // 0. פענוח חכם של כל סוגי החשבוניות והמסמכים באמצעות GEMINI_API_KEY
   // ---------------------------------------------------------------------------
   if (method === "POST" && path === "/api/accounting/expenses/parse-invoice") {
     let body = {};
     try { body = json() || {}; } catch { body = {}; }
 
     const dataUrl = String(body.data_url ?? "").trim();
+    const aiImages = Array.isArray(body.ai_images)
+      ? body.ai_images.filter((s) => typeof s === "string" && s.startsWith("data:image/"))
+      : [];
     const fileName = String(body.file_name ?? "invoice").trim();
     const extractedText = String(body.extracted_text ?? "").trim();
 
-    if (!dataUrl.startsWith("data:") && !extractedText) {
-      return { status: 400, body: { ok: false, message: "לא התקבל קובץ חשבונית לפענוח" } };
+    if (!dataUrl.startsWith("data:") && aiImages.length === 0 && !extractedText) {
+      return { status: 400, body: { ok: false, message: "לא התקבל קובץ או תוכן מסמך לפענוח" } };
     }
 
     let mimeType = "";
@@ -1608,6 +1762,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     if (geminiKey) {
       const aiRes = await callGeminiInvoiceExtractor({
         apiKey: geminiKey,
+        aiImages,
         mimeType,
         base64Data,
         fileName,
@@ -1630,9 +1785,11 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       rawParsed = fallbackRegexExtract({ extractedText, fileName, ownTaxId });
     }
 
-    // ניקוי ואימות של הנתונים שחולצו
     let vendorName = String(rawParsed.vendor_name ?? "").trim().slice(0, 160);
-    if (/נס\s*סגא|נס\s*מולטימדיה|n\s*&\s*s\s*multimedia/i.test(vendorName)) {
+    if (
+      /נס\s*סג[אה]|נס\s*מולטימדיה|n\s*&\s*s\s*multimedia/i.test(vendorName) ||
+      /^הדפסת\s*חשבונית|^חשבונית\s*מרכזת|^חשבונית\s*מס$/i.test(vendorName)
+    ) {
       vendorName = "";
     }
 
@@ -1642,7 +1799,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     }
 
     const invoiceNumber = String(rawParsed.invoice_number ?? "")
-      .replace(/^(?:חשבונית|קבלה|מספר|מס['׳]?|#)\s*/i, "")
+      .replace(/^(?:חשבונית\s*מרכזת|חשבונית\s*מס|חשבונית|קבלה|מספר|מס['׳]?|#)\s*/i, "")
       .trim()
       .slice(0, 80);
 
@@ -1650,11 +1807,11 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     const chargeDate = toDateOrNull(rawParsed.charge_date) || expenseDate;
 
     const currency = String(rawParsed.currency || "ILS").trim().toUpperCase();
-    const foreignAmt = toMoney(rawParsed.original_foreign_amount);
+    const foreignAmt = Math.abs(toMoney(rawParsed.original_foreign_amount));
 
-    let amountGross = Math.max(0, toMoney(rawParsed.amount_gross));
-    let amountNet = Math.max(0, toMoney(rawParsed.amount_net));
-    let vatAmount = Math.max(0, toMoney(rawParsed.vat_amount));
+    let amountGross = Math.abs(toMoney(rawParsed.amount_gross));
+    let amountNet = Math.abs(toMoney(rawParsed.amount_net));
+    let vatAmount = Math.abs(toMoney(rawParsed.vat_amount));
     let vatMode = VALID_VAT_MODES.includes(rawParsed.vat_mode) ? rawParsed.vat_mode : "standard";
     let vatRate = Number(rawParsed.vat_rate);
     if (!Number.isFinite(vatRate) || vatRate < 0) vatRate = 18;
@@ -1690,7 +1847,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       }
     }
 
-    // אימות קטגוריה ותת-קטגוריה מול העץ של המערכת
     const foundCat =
       EXPENSE_CATEGORIES_CATALOG.find((c) => c.key === rawParsed.category) ||
       EXPENSE_CATEGORIES_CATALOG.find((c) => c.key === "warehouse_office");
@@ -1702,8 +1858,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       ? rawParsed.cost_group
       : foundCat.cost_group;
 
-    // התאמה לחוקים הקבועים שהמשתמש הגדיר במערכת (נותן עדיפות להעדפות המשתמש)
-    const searchHay = `${vendorName} ${rawParsed.description || ""} ${extractedText}`.toLowerCase();
+    const searchHay = `${vendorName} ${rawParsed.description || ""}`.toLowerCase();
     const matchedRule = rules.find(
       (r) => r.keyword && searchHay.includes(String(r.keyword).toLowerCase()),
     );
@@ -1751,7 +1906,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       description = description ? `${description} · ${fxNote}` : fxNote;
     }
 
-    // בדיקת כפילות מול הוצאות קיימות ביומן
     let duplicateExpense = null;
     if (invoiceNumber && invoiceNumber.length >= 3) {
       const dupRows = await db
@@ -2334,7 +2488,7 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
              payment_status, requires_invoice, crew_member_id, user_id,
              payroll_month, source_type, notes, created_by, created_by_name
            ) VALUES (
-             $1::uuid, $2::date, $2::date, $3, $4,
+             $1::uuid, $2::date, $3::date, $4, $5,
              $5, 'employees', $6, $7, $8,
              $9, $10, $11, 'bank_transfer', $12,
              'paid', $13, $14::uuid, $15,
