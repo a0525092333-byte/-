@@ -1,16 +1,17 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, ArrowLeft, Ban, Car, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   Clock, Copy, Crown, ExternalLink, FileText, Loader2, Maximize2, MessageCircle, Minimize2, PackagePlus,
-  PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2, Truck, Users, X,
+  PanelLeftClose, PanelLeftOpen, Pencil, Phone, PhoneOff, Plus, RefreshCw, RotateCcw, Send, Trash2, Truck, Users, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
 import { dataApiToken, db } from "@/integrations/neon/client";
+import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
 import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +24,7 @@ import { assignableCrew } from "@/lib/crew";
 import {
   CrewMemberScheduleDialog, CrewSelfServiceView, DailyWhatsappDialog, EquipmentChangeDialog,
   TASK_ROLE_OPTIONS, TASK_TYPE_META, TASK_TYPE_ORDER, UnavailabilityDialog,
-  buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
+  WORKER_OFFICE_HOURS_FOOTER, buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
   encodeTaskOpsNotes, formatTaskTypesLabel, getTaskTypes,
   normalizeWaPhone, taskDisplayTitle,
 } from "./office-window";
@@ -195,48 +196,86 @@ function groupDayTasksByEvent(dayTasks: DispatchTask[], dayDate: string): DayEve
   return out;
 }
 
-async function sendAutomaticWhatsappViaServer(
-  rawPhone: string | null | undefined,
-  message: string,
-): Promise<{ ok: boolean; error?: string }> {
-  const cleanPhone = normalizeWaPhone(rawPhone);
-  if (!cleanPhone) {
-    return { ok: false, error: "מספר הטלפון חסר או לא תקין" };
+async function resolveWhatsappAuthToken(): Promise<string | null> {
+  let token = await getAccessToken().catch(() => null);
+  if (!token && !currentUser()) {
+    await refreshSession().catch(() => null);
+    token = await getAccessToken().catch(() => null);
   }
-  const trimmedMsg = message.trim();
-  if (!trimmedMsg) {
-    return { ok: false, error: "תוכן ההודעה ריק" };
-  }
-  try {
-    const token = await dataApiToken();
-    const headers = new Headers({ "content-type": "application/json" });
-    if (token) headers.set("authorization", `Bearer ${token}`);
+  return token ?? (await dataApiToken().catch(() => null));
+}
 
-    const res = await fetch("/api/whatsapp/send", {
+type WhatsappApiStatus = {
+  loading: boolean;
+  configured: boolean;
+  authorized: boolean;
+  state: string;
+  message: string;
+};
+
+type BulkRecipientPayload = {
+  member_id: string;
+  member_name: string;
+  phone: string;
+  message: string;
+  task_ids: string[];
+};
+
+type BulkSendItemResult = {
+  member_id: string;
+  member_name: string;
+  ok: boolean;
+  error?: string;
+};
+
+async function sendTaskWhatsappBulkViaServer(recipients: BulkRecipientPayload[]): Promise<{
+  ok: boolean;
+  queued?: boolean;
+  sentCount: number;
+  failedCount: number;
+  results: BulkSendItemResult[];
+  errorMessage?: string;
+}> {
+  try {
+    const token = await resolveWhatsappAuthToken();
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json",
+    };
+    if (token) headers.authorization = `Bearer ${token}`;
+
+    const res = await fetch("/api/whatsapp/send-bulk", {
       method: "POST",
       headers,
       credentials: "include",
-      body: JSON.stringify({
-        phone: cleanPhone,
-        message: trimmedMsg,
-      }),
+      body: JSON.stringify({ recipients }),
     });
-
     const data = await res.json().catch(() => null);
-    if (!res.ok || data?.ok === false) {
+    if (!res.ok || !data?.ok) {
       return {
         ok: false,
-        error:
-          data?.message ||
-          data?.error ||
-          `שליחת הוואטסאפ האוטומטית נכשלה (קוד ${res.status})`,
+        sentCount: 0,
+        failedCount: recipients.length,
+        results: [],
+        errorMessage: data?.message || `השליחה האוטומטית נכשלה (קוד ${res.status})`,
       };
     }
-    return { ok: true };
+
+    const items: BulkSendItemResult[] = Array.isArray(data.results) ? data.results : [];
+    return {
+      ok: true,
+      queued: Boolean(data.queued),
+      sentCount: Number(data.sentCount || 0),
+      failedCount: Number(data.failedCount || 0),
+      results: items,
+    };
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : "שגיאת תקשורת מול שרת הוואטסאפ",
+      sentCount: 0,
+      failedCount: recipients.length,
+      results: [],
+      errorMessage: err instanceof Error ? err.message : "שגיאת תקשורת מול שרת הוואטסאפ",
     };
   }
 }
@@ -320,6 +359,7 @@ function buildConsolidatedTaskWhatsappMessage(params: {
     for (const row of sortedCrew) {
       const member = crewMap.get(row.crew_member_id);
       const name = member?.full_name || "איש צוות";
+      const kosherTag = member?.no_smartphone ? " [ללא וואטסאפ]" : "";
       const isLead = row.task_roles?.some((r) => r.includes("ראש צוות"));
       const roles = row.task_roles?.length ? ` (${row.task_roles.join(" · ")})` : "";
       let rideNote = "";
@@ -335,7 +375,7 @@ function buildConsolidatedTaskWhatsappMessage(params: {
         rideNote = ` · נוסע ב-${primaryVehicleName}`;
       }
       const pNote = row.personal_note?.trim() ? ` — דגש: ${row.personal_note.trim()}` : "";
-      lines.push(`• ${isLead ? "★ " : ""}${name}${roles}${rideNote}${pNote}`);
+      lines.push(`• ${isLead ? "★ " : ""}${name}${kosherTag}${roles}${rideNote}${pNote}`);
     }
   }
 
@@ -351,6 +391,7 @@ function buildConsolidatedTaskWhatsappMessage(params: {
     lines.push("", `📄 דוח אירוע: ${origin}/events/${task.event_id}/crew-sheet`);
   }
 
+  lines.push("", WORKER_OFFICE_HOURS_FOOTER);
   return lines.join("\n");
 }
 
@@ -640,7 +681,7 @@ export function OfficeBoard() {
     },
   });
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     for (const k of [
       ["dispatch_tasks"],
       ["dispatch_task_crew"],
@@ -654,7 +695,7 @@ export function OfficeBoard() {
     ]) {
       void qc.invalidateQueries({ queryKey: k });
     }
-  };
+  }, [qc]);
 
   function handleManualRefresh() {
     setManualSpin(true);
@@ -674,7 +715,7 @@ export function OfficeBoard() {
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [editorOpen, taskWaTargetId]);
+  }, [editorOpen, taskWaTargetId, refreshAll]);
 
   const initialLoading =
     (!eventsQ.data && eventsQ.isLoading) ||
@@ -1333,9 +1374,11 @@ export function OfficeBoard() {
             const taskTypes = getTaskTypes(task);
             const roundMeta = TASK_TYPE_META[taskTypes[0]];
             const tc = crewByTask.get(task.id) ?? [];
-            const sentCount = tc.filter((c) => Boolean(c.whatsapp_sent_at)).length;
-            const allSent = tc.length > 0 && sentCount === tc.length;
-            const someSent = sentCount > 0 && sentCount < tc.length;
+            const waTargetRows = tc.filter((c) => !crewMap.get(c.crew_member_id)?.no_smartphone);
+            const effectiveRowsForBadge = waTargetRows.length > 0 ? waTargetRows : tc;
+            const sentCount = effectiveRowsForBadge.filter((c) => Boolean(c.whatsapp_sent_at)).length;
+            const allSent = effectiveRowsForBadge.length > 0 && sentCount === effectiveRowsForBadge.length;
+            const someSent = sentCount > 0 && sentCount < effectiveRowsForBadge.length;
             const vNames = [
               task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name : null,
               ...(task.extra_vehicle_ids ?? []).map((vid) => vehicleMap.get(vid)?.name),
@@ -1407,12 +1450,14 @@ export function OfficeBoard() {
                           tc.length === 0
                             ? "שליחת סידור עבודה אוטומטית בוואטסאפ למשימה זו"
                             : allSent
-                              ? `סידור המשימה נשלח בוואטסאפ לכל הצוות (${sentCount}/${tc.length}) — לחץ לשליחה חוזרת`
-                              : `שלח סידור עבודה אוטומטית בוואטסאפ למשימה זו (${sentCount}/${tc.length} נשלחו)`
+                              ? `סידור המשימה נשלח בוואטסאפ לכל הצוות (${sentCount}/${effectiveRowsForBadge.length}) — לחץ לשליחה חוזרת`
+                              : `שלח סידור עבודה אוטומטית בוואטסאפ למשימה זו (${sentCount}/${effectiveRowsForBadge.length} נשלחו)`
                         }
                       >
                         <MessageCircle className="size-2.5" />
-                        <span>{allSent ? "נשלח ✓" : someSent ? `${sentCount}/${tc.length}` : "וואטסאפ"}</span>
+                        <span>
+                          {allSent ? "נשלח ✓" : someSent ? `${sentCount}/${effectiveRowsForBadge.length}` : "וואטסאפ"}
+                        </span>
                       </button>
                     ) : null}
                   </div>
@@ -1501,7 +1546,6 @@ export function OfficeBoard() {
 
   return (
     <div className="space-y-2">
-      {/* כותרת עליונה + סרגל רכבים ועובדים דביק (Sticky) בראש העמוד כך שלא ייעלמו בגלילת הלוח */}
       <div className="sticky top-0 z-30 space-y-1.5 bg-background/95 pb-1 backdrop-blur-xs">
         <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-xs ${fullscreen ? "lg:ps-24" : ""}`}>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -2048,7 +2092,7 @@ export function OfficeBoard() {
         ) : null}
       </div>
 
-      {/* חלון עריכת משימה: סרגל עובדים ורכבים קבוע מתחת לכותרת | ימין = טבלת משימות היום | שמאל = טופס השיבוץ */}
+      {/* חלון עריכת משימה */}
       {editorOpen && typeof document !== "undefined"
         ? createPortal(
             <div className="fixed inset-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-2.5 lg:p-4">
@@ -2516,6 +2560,7 @@ export function OfficeBoard() {
           setTaskWaTargetId(null);
           setTaskWaFallback(null);
         }}
+        onRefresh={refreshAll}
         onMarkedSent={(assignmentIds, sent) => {
           if (taskWaFallback && activeWaTask && taskWaFallback.task.id === activeWaTask.id) {
             const stamp = sent ? new Date().toISOString() : null;
@@ -2586,6 +2631,7 @@ function SingleTaskWhatsappDialog({
   onSelectTask,
   onEditTask,
   onClose,
+  onRefresh,
   onMarkedSent,
 }: {
   task: DispatchTask | null;
@@ -2599,8 +2645,16 @@ function SingleTaskWhatsappDialog({
   onSelectTask: (t: DispatchTask) => void;
   onEditTask: (t: DispatchTask) => void;
   onClose: () => void;
+  onRefresh: () => void;
   onMarkedSent: (assignmentIds: string[], sent: boolean) => void;
 }) {
+  const [apiStatus, setApiStatus] = useState<WhatsappApiStatus>({
+    loading: false,
+    configured: false,
+    authorized: false,
+    state: "idle",
+    message: "",
+  });
   const [mode, setMode] = useState<"personal" | "consolidated">("personal");
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const [customWorkerTexts, setCustomWorkerTexts] = useState<Record<string, string>>({});
@@ -2608,12 +2662,56 @@ function SingleTaskWhatsappDialog({
   const [consolidatedPhone, setConsolidatedPhone] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [sendingRowId, setSendingRowId] = useState<string | null>(null);
-  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [sendingConsolidated, setSendingConsolidated] = useState(false);
   const [markingBusy, setMarkingBusy] = useState(false);
   const [localSentStamps, setLocalSentStamps] = useState<Record<string, string | null>>({});
+  const [queuedRowIds, setQueuedRowIds] = useState<Record<string, boolean>>({});
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://www.nsmm.work";
+
+  const checkApiStatus = useCallback(async () => {
+    setApiStatus((s) => ({ ...s, loading: true }));
+    try {
+      const token = await resolveWhatsappAuthToken();
+      const headers: Record<string, string> = { accept: "application/json" };
+      if (token) headers.authorization = `Bearer ${token}`;
+      const res = await fetch("/api/whatsapp/status", { method: "GET", headers, credentials: "include" });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        setApiStatus({
+          loading: false,
+          configured: Boolean(data.configured),
+          authorized: Boolean(data.authorized),
+          state: String(data.state || ""),
+          message: String(data.message || ""),
+        });
+      } else {
+        setApiStatus({
+          loading: false,
+          configured: false,
+          authorized: false,
+          state: "error",
+          message: data?.message || "לא הצלחנו לבדוק את חיבור ה-API",
+        });
+      }
+    } catch {
+      setApiStatus({
+        loading: false,
+        configured: false,
+        authorized: false,
+        state: "error",
+        message: "לא הצלחנו להגיע לשרת הוואטסאפ",
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (task) {
+      void checkApiStatus();
+    }
+  }, [Boolean(task), checkApiStatus]);
 
   const effectiveCrewMapForTask = useMemo(() => {
     const next = new Map(crewByTask);
@@ -2647,10 +2745,14 @@ function SingleTaskWhatsappDialog({
 
   const leadRow = useMemo(
     () =>
-      sortedCrewRows.find((r) => r.task_roles?.some((role) => role.includes("ראש צוות"))) ??
+      sortedCrewRows.find((r) => {
+        const m = crewMap.get(r.crew_member_id);
+        return !m?.no_smartphone && r.task_roles?.some((role) => role.includes("ראש צוות"));
+      }) ??
+      sortedCrewRows.find((r) => !crewMap.get(r.crew_member_id)?.no_smartphone) ??
       sortedCrewRows[0] ??
       null,
-    [sortedCrewRows],
+    [sortedCrewRows, crewMap],
   );
   const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
 
@@ -2661,30 +2763,52 @@ function SingleTaskWhatsappDialog({
     setConsolidatedPhone(leadMember?.phone ?? "");
     setCopiedKey(null);
     setLocalSentStamps({});
+    setQueuedRowIds({});
+    setRowErrors({});
   }, [task?.id, defaultConsolidatedMessage, leadMember?.phone]);
+
+  // כשיש הודעות בתור שליחה ברקע — נרענן אוטומטית כל 6 שניות עד שכולן יסומנו כנשלחו
+  const hasActiveQueuedRows = useMemo(
+    () =>
+      sortedCrewRows.some(
+        (r) => queuedRowIds[r.id] && !r.whatsapp_sent_at && !localSentStamps[r.id],
+      ),
+    [sortedCrewRows, queuedRowIds, localSentStamps],
+  );
+
+  useEffect(() => {
+    if (!task || !hasActiveQueuedRows) return;
+    const timer = setInterval(() => {
+      onRefresh();
+      void checkApiStatus();
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [task, hasActiveQueuedRows, onRefresh, checkApiStatus]);
 
   if (!task) return null;
 
   const currentTask: DispatchTask = task;
-  const isAnySending = Boolean(sendingRowId || bulkProgress || sendingConsolidated || markingBusy);
+  const isAnySending = Boolean(sendingRowId || bulkBusy || sendingConsolidated || markingBusy);
 
   function effectiveSentAt(row: DispatchTaskCrew): string | null {
+    if (row.whatsapp_sent_at) return row.whatsapp_sent_at;
     if (Object.prototype.hasOwnProperty.call(localSentStamps, row.id)) {
       return localSentStamps[row.id] ?? null;
     }
-    return row.whatsapp_sent_at ?? null;
+    return null;
   }
 
   const taskTitle = taskDisplayTitle(currentTask, eventsMap);
   const taskTypesLabel = formatTaskTypesLabel(getTaskTypes(currentTask));
   const scheduleStr = formatTaskScheduleHeader(currentTask);
-  const sentCount = sortedCrewRows.filter((r) => Boolean(effectiveSentAt(r))).length;
 
   const sendableRows = sortedCrewRows.filter((r) => {
     const m = crewMap.get(r.crew_member_id);
-    return Boolean(normalizeWaPhone(m?.phone));
+    return Boolean(normalizeWaPhone(m?.phone)) && !m?.no_smartphone;
   });
-  const unsentSendableRows = sendableRows.filter((r) => !effectiveSentAt(r));
+  const offlineCount = sortedCrewRows.filter((r) => Boolean(crewMap.get(r.crew_member_id)?.no_smartphone)).length;
+  const sentCount = sendableRows.filter((r) => Boolean(effectiveSentAt(r))).length;
+  const unsentSendableRows = sendableRows.filter((r) => !effectiveSentAt(r) && !queuedRowIds[r.id]);
 
   function getWorkerMessage(member: CrewMember): string {
     if (customWorkerTexts[member.id] !== undefined) {
@@ -2712,6 +2836,9 @@ function SingleTaskWhatsappDialog({
       for (const id of cleanIds) next[id] = stamp;
       return next;
     });
+    if (!sent) {
+      setQueuedRowIds({});
+    }
     const { error } = await db
       .from("dispatch_task_crew")
       .update({ whatsapp_sent_at: stamp })
@@ -2725,73 +2852,143 @@ function SingleTaskWhatsappDialog({
   }
 
   async function handleSendPersonalAuto(row: DispatchTaskCrew, member: CrewMember) {
-    const msg = getWorkerMessage(member);
-    if (!normalizeWaPhone(member.phone)) {
+    const waPhone = normalizeWaPhone(member.phone);
+    if (!waPhone) {
       toast.error(`ל-${member.full_name} אין מספר טלפון תקין בכרטיס העובד`);
+      return;
+    }
+    if (member.no_smartphone) {
+      toast.info(`${member.full_name} מסומן כטלפון כשר / ללא וואטסאפ`);
       return;
     }
 
     setSendingRowId(row.id);
-    const res = await sendAutomaticWhatsappViaServer(member.phone, msg);
+    setRowErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[row.id];
+      return copy;
+    });
+
+    const msg = getWorkerMessage(member);
+    const res = await sendTaskWhatsappBulkViaServer([
+      {
+        member_id: member.id,
+        member_name: member.full_name,
+        phone: waPhone,
+        message: msg,
+        task_ids: [currentTask.id],
+      },
+    ]);
     setSendingRowId(null);
 
     if (!res.ok) {
-      toast.error(`שליחה ל-${member.full_name} נכשלה: ${res.error}`);
+      const errMsg = res.errorMessage || "שליחה נכשלה";
+      setRowErrors((prev) => ({ ...prev, [row.id]: errMsg }));
+      toast.error(`שליחה ל-${member.full_name} נכשלה: ${errMsg}`);
       return;
     }
 
+    const itemRes = res.results[0];
+    if (res.sentCount === 0 || (itemRes && !itemRes.ok)) {
+      const errMsg = itemRes?.error || "השליחה נכשלה מול Green-API";
+      setRowErrors((prev) => ({ ...prev, [row.id]: errMsg }));
+      toast.error(`שליחה ל-${member.full_name} נכשלה: ${errMsg}`);
+      return;
+    }
+
+    const nowStamp = new Date().toISOString();
+    setLocalSentStamps((prev) => ({ ...prev, [row.id]: nowStamp }));
     toast.success(`סידור המשימה נשלח אוטומטית בוואטסאפ ל-${member.full_name}`);
-    await persistSentFlag([row.id], true);
+    onMarkedSent([row.id], true);
   }
 
   async function handleSendAllTaskCrewAuto(onlyUnsent: boolean) {
     const targets = onlyUnsent ? unsentSendableRows : sendableRows;
     if (!targets.length) {
-      toast.info("אין אנשי צוות עם מספר טלפון תקין לשליחה במשימה זו");
+      toast.info("אין אנשי צוות עם וואטסאפ פעיל לשליחה במשימה זו");
       return;
     }
 
-    setBulkProgress({ current: 0, total: targets.length });
-    const succeededIds: string[] = [];
-    const failedNames: string[] = [];
+    const recipientsPayload: BulkRecipientPayload[] = [];
+    const rowIdByMemberId = new Map<string, string>();
 
-    for (let i = 0; i < targets.length; i++) {
-      const row = targets[i];
+    for (const row of targets) {
       const member = crewMap.get(row.crew_member_id);
-      if (!member) continue;
-      setBulkProgress({ current: i + 1, total: targets.length });
-      const msg = getWorkerMessage(member);
-      const res = await sendAutomaticWhatsappViaServer(member.phone, msg);
-      if (res.ok) {
-        succeededIds.push(row.id);
-        const nowStamp = new Date().toISOString();
-        setLocalSentStamps((prev) => ({ ...prev, [row.id]: nowStamp }));
-      } else {
-        failedNames.push(`${member.full_name} (${res.error || "שגיאה"})`);
+      const waPhone = normalizeWaPhone(member?.phone);
+      if (!member || !waPhone || member.no_smartphone) continue;
+      rowIdByMemberId.set(member.id, row.id);
+      recipientsPayload.push({
+        member_id: member.id,
+        member_name: member.full_name,
+        phone: waPhone,
+        message: getWorkerMessage(member),
+        task_ids: [currentTask.id],
+      });
+    }
+
+    if (!recipientsPayload.length) return;
+
+    setBulkBusy(true);
+    setRowErrors({});
+    const res = await sendTaskWhatsappBulkViaServer(recipientsPayload);
+    setBulkBusy(false);
+
+    if (!res.ok) {
+      toast.error(res.errorMessage || "השליחה האוטומטית נכשלה");
+      return;
+    }
+
+    const nextErrors: Record<string, string> = {};
+    const succeededRowIds: string[] = [];
+    for (const r of res.results) {
+      const rId = rowIdByMemberId.get(r.member_id);
+      if (!rId) continue;
+      if (r.ok) {
+        succeededRowIds.push(rId);
+      } else if (r.error) {
+        nextErrors[rId] = r.error;
       }
     }
-
-    setBulkProgress(null);
-
-    if (succeededIds.length > 0) {
-      await persistSentFlag(succeededIds, true);
+    if (Object.keys(nextErrors).length > 0) {
+      setRowErrors(nextErrors);
     }
 
-    if (failedNames.length === 0) {
-      toast.success(`סידור המשימה נשלח אוטומטית ל-${succeededIds.length} אנשי צוות`);
-    } else if (succeededIds.length > 0) {
-      toast.warning(`נשלח ל-${succeededIds.length}, נכשל עבור: ${failedNames.join(" · ")}`);
+    if (res.queued) {
+      setQueuedRowIds((prev) => {
+        const next = { ...prev };
+        for (const rId of succeededRowIds) next[rId] = true;
+        return next;
+      });
+      toast.success(
+        `${res.sentCount} הודעות למשימה נכנסו לתור שליחה בטוח ברקע (יגיעו לצוות בהדרגה בדקות הקרובות)`,
+      );
+      void checkApiStatus();
+    } else if (res.sentCount > 0 && res.failedCount === 0) {
+      const nowStamp = new Date().toISOString();
+      setLocalSentStamps((prev) => {
+        const next = { ...prev };
+        for (const rId of succeededRowIds) next[rId] = nowStamp;
+        return next;
+      });
+      toast.success(`סידור המשימה נשלח אוטומטית ל-${res.sentCount} אנשי צוות!`);
+      onMarkedSent(succeededRowIds, true);
+    } else if (res.sentCount > 0 && res.failedCount > 0) {
+      toast.warning(`נשלחו ${res.sentCount} הודעות, ו-${res.failedCount} נכשלו`);
+      onRefresh();
     } else {
-      toast.error(`השליחה האוטומטית נכשלה: ${failedNames[0]}`);
+      toast.error("אף הודעה לא נשלחה — בדוק את חיבור ה-Green-API ומספרי הטלפון");
     }
   }
 
-  function handleOpenManualExternal(phone: string | null | undefined, text: string) {
+  async function handleOpenManualExternal(row: DispatchTaskCrew | null, phone: string | null | undefined, text: string) {
     const cleanPhone = normalizeWaPhone(phone);
     const url = cleanPhone
       ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
       : `https://wa.me/?text=${encodeURIComponent(text)}`;
     window.open(url, "_blank", "noopener,noreferrer");
+    if (row && cleanPhone) {
+      await persistSentFlag([row.id], true);
+    }
   }
 
   async function handleCopyText(key: string, text: string, successToast: string) {
@@ -2806,33 +3003,51 @@ function SingleTaskWhatsappDialog({
   }
 
   async function handleSendConsolidatedAuto() {
-    if (!normalizeWaPhone(consolidatedPhone)) {
+    const cleanPhone = normalizeWaPhone(consolidatedPhone);
+    if (!cleanPhone) {
       toast.error("נא להזין או לבחור מספר טלפון תקין לשליחה אוטומטית");
-      return;
-    }
-    setSendingConsolidated(true);
-    const res = await sendAutomaticWhatsappViaServer(consolidatedPhone, consolidatedText);
-    setSendingConsolidated(false);
-
-    if (!res.ok) {
-      toast.error(`השליחה האוטומטית נכשלה: ${res.error}`);
       return;
     }
 
     const matchedRow = sortedCrewRows.find((r) => {
       const m = crewMap.get(r.crew_member_id);
-      return normalizeWaPhone(m?.phone) === normalizeWaPhone(consolidatedPhone);
+      return normalizeWaPhone(m?.phone) === cleanPhone;
     });
-    const matchedName = matchedRow ? crewMap.get(matchedRow.crew_member_id)?.full_name : null;
+    const matchedMember = matchedRow ? crewMap.get(matchedRow.crew_member_id) : null;
+
+    setSendingConsolidated(true);
+    const res = await sendTaskWhatsappBulkViaServer([
+      {
+        member_id: matchedMember?.id ?? "",
+        member_name: matchedMember?.full_name ?? "נמען מרוכז",
+        phone: cleanPhone,
+        message: consolidatedText,
+        task_ids: matchedMember ? [currentTask.id] : [],
+      },
+    ]);
+    setSendingConsolidated(false);
+
+    if (!res.ok) {
+      toast.error(res.errorMessage || "השליחה האוטומטית נכשלה");
+      return;
+    }
+
+    const itemRes = res.results[0];
+    if (res.sentCount === 0 || (itemRes && !itemRes.ok)) {
+      toast.error(`השליחה האוטומטית נכשלה: ${itemRes?.error || "שגיאת Green-API"}`);
+      return;
+    }
 
     toast.success(
-      matchedName
-        ? `סידור המשימה המרוכז נשלח אוטומטית ל-${matchedName}`
+      matchedMember
+        ? `סידור המשימה המרוכז נשלח אוטומטית ל-${matchedMember.full_name}`
         : "סידור המשימה המרוכז נשלח אוטומטית בוואטסאפ",
     );
 
     if (matchedRow) {
-      await persistSentFlag([matchedRow.id], true);
+      const nowStamp = new Date().toISOString();
+      setLocalSentStamps((prev) => ({ ...prev, [matchedRow.id]: nowStamp }));
+      onMarkedSent([matchedRow.id], true);
     }
   }
 
@@ -2842,7 +3057,7 @@ function SingleTaskWhatsappDialog({
       onOpenChange={(v) => {
         if (!v && !isAnySending) onClose();
       }}
-      title={`שליחה אוטומטית של סידור למשימה — ${taskTitle}`}
+      title={`שליחת סידור למשימה — ${taskTitle}`}
       description={`${weekdayShort(currentTask.task_date)} ${dateShort(currentTask.task_date)} · ${taskTypesLabel}${scheduleStr ? ` · ${scheduleStr}` : ""}`}
       size="lg"
       footer={
@@ -2878,7 +3093,44 @@ function SingleTaskWhatsappDialog({
         </div>
       }
     >
-      <div className="max-h-[72vh] space-y-3.5 overflow-y-auto pe-1">
+      <div className="max-h-[72vh] space-y-3 overflow-y-auto pe-1">
+        {/* חיווי חי של חיבור הוואטסאפ המשרדי (Green-API) */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+            apiStatus.authorized
+              ? "border-emerald-300 bg-emerald-50/65"
+              : "border-amber-200 bg-amber-50/60"
+          }`}
+        >
+          <div className="flex items-center gap-2 text-xs">
+            <span
+              className={`size-2.5 shrink-0 rounded-full ${
+                apiStatus.loading
+                  ? "animate-pulse bg-slate-400"
+                  : apiStatus.authorized
+                    ? "bg-emerald-600"
+                    : "bg-amber-500"
+              }`}
+            />
+            <span className="font-bold text-foreground">
+              {apiStatus.loading
+                ? "בודק חיבור לוואטסאפ המשרדי…"
+                : apiStatus.message || "סטטוס חיבור לא ידוע"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onRefresh();
+              void checkApiStatus();
+            }}
+            disabled={apiStatus.loading || isAnySending}
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+          >
+            <RefreshCw className={`size-3 ${apiStatus.loading ? "animate-spin" : ""}`} /> רענן חיבור
+          </button>
+        </div>
+
         {/* פס מעבר מהיר בין משימות של אותו יום — לשליחת כל משימה בנפרד ברצף */}
         {sameDayTasks.length > 1 ? (
           <div className="rounded-xl border border-border bg-muted/30 p-2">
@@ -2888,12 +3140,14 @@ function SingleTaskWhatsappDialog({
             <div className="flex flex-wrap gap-1.5">
               {sameDayTasks.map((tItem, idx) => {
                 const isActive = tItem.id === currentTask.id;
-                const tCrew = tItem.id === currentTask.id ? sortedCrewRows : crewByTask.get(tItem.id) ?? [];
+                const tCrewRaw = tItem.id === currentTask.id ? sortedCrewRows : crewByTask.get(tItem.id) ?? [];
+                const tCrewEligible = tCrewRaw.filter((c) => !crewMap.get(c.crew_member_id)?.no_smartphone);
+                const tTarget = tCrewEligible.length > 0 ? tCrewEligible : tCrewRaw;
                 const tSent =
                   tItem.id === currentTask.id
                     ? sentCount
-                    : tCrew.filter((c) => Boolean(c.whatsapp_sent_at)).length;
-                const tAllSent = tCrew.length > 0 && tSent === tCrew.length;
+                    : tTarget.filter((c) => Boolean(c.whatsapp_sent_at)).length;
+                const tAllSent = tTarget.length > 0 && tSent === tTarget.length;
                 const tSched = formatTaskScheduleHeader(tItem);
                 return (
                   <button
@@ -2919,13 +3173,13 @@ function SingleTaskWhatsappDialog({
                       >
                         ✓
                       </span>
-                    ) : tCrew.length > 0 ? (
+                    ) : tTarget.length > 0 ? (
                       <span
                         className={`num rounded px-1 text-[10px] font-bold ${
                           isActive ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"
                         }`}
                       >
-                        {tSent}/{tCrew.length}
+                        {tSent}/{tTarget.length}
                       </span>
                     ) : null}
                   </button>
@@ -2948,7 +3202,7 @@ function SingleTaskWhatsappDialog({
             }`}
           >
             <MessageCircle className="size-3.5 text-emerald-600" />
-            שליחה אוטומטית לצוות המשימה ({sentCount}/{sortedCrewRows.length})
+            שליחה אוטומטית לצוות המשימה ({sentCount}/{sendableRows.length})
           </button>
           <button
             type="button"
@@ -2984,75 +3238,80 @@ function SingleTaskWhatsappDialog({
           ) : (
             <div className="space-y-2.5">
               {/* פס שליחה אוטומטית מרוכזת לכל צוות המשימה בלחיצה אחת */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
-                <div className="text-xs">
-                  <span className="font-extrabold text-emerald-950">
-                    שליחה אוטומטית ברקע מהמערכת (ללא פתיחת חלון חיצוני)
-                  </span>
-                  <p className="text-[11px] text-emerald-800">
-                    {sendableRows.length === 0
-                      ? "לאף עובד במשימה לא מוגדר מספר טלפון בכרטיס העובד"
-                      : `נשלחו ${sentCount} מתוך ${sortedCrewRows.length} עובדים במשימה זו`}
-                  </p>
-                </div>
+              {sendableRows.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                  <div className="text-xs">
+                    <span className="font-extrabold text-emerald-950">
+                      שליחה אוטומטית למשימה זו בלבד דרך הוואטסאפ המשרדי
+                    </span>
+                    <p className="text-[11px] text-emerald-800">
+                      נשלחו {sentCount} מתוך {sendableRows.length} עובדים עם וואטסאפ
+                      {offlineCount > 0 ? ` · ${offlineCount} ללא וואטסאפ (תזכורת לראש צוות)` : ""}
+                    </p>
+                  </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {unsentSendableRows.length > 0 ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={isAnySending}
-                      className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
-                      onClick={() => void handleSendAllTaskCrewAuto(true)}
-                    >
-                      {bulkProgress ? (
-                        <>
-                          <Loader2 className="size-3.5 animate-spin" />
-                          שולח {bulkProgress.current}/{bulkProgress.total}…
-                        </>
-                      ) : (
-                        <>
-                          <Send className="size-3.5" />
-                          {sentCount > 0
-                            ? `שלח אוטומטית למי שטרם נשלח (${unsentSendableRows.length})`
-                            : `שלח אוטומטית לכל צוות המשימה (${unsentSendableRows.length})`}
-                        </>
-                      )}
-                    </Button>
-                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {unsentSendableRows.length > 0 ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isAnySending || !apiStatus.authorized}
+                        className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
+                        onClick={() => void handleSendAllTaskCrewAuto(true)}
+                      >
+                        {bulkBusy ? (
+                          <>
+                            <Loader2 className="size-3.5 animate-spin" />
+                            שולח…
+                          </>
+                        ) : (
+                          <>
+                            <Send className="size-3.5" />
+                            {sentCount > 0
+                              ? `שלח אוטומטית למי שטרם נשלח (${unsentSendableRows.length})`
+                              : `שלח אוטומטית לכל צוות המשימה (${unsentSendableRows.length})`}
+                          </>
+                        )}
+                      </Button>
+                    ) : null}
 
-                  {sendableRows.length > 0 && unsentSendableRows.length < sendableRows.length ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={isAnySending}
-                      className="h-8 border-emerald-300 bg-white text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-                      onClick={() => void handleSendAllTaskCrewAuto(false)}
-                    >
-                      {bulkProgress ? (
-                        <>
-                          <Loader2 className="size-3.5 animate-spin" />
-                          שולח {bulkProgress.current}/{bulkProgress.total}…
-                        </>
-                      ) : (
-                        <>
-                          <Send className="size-3.5" />
-                          שלח שוב לכולם ({sendableRows.length})
-                        </>
-                      )}
-                    </Button>
-                  ) : null}
+                    {unsentSendableRows.length < sendableRows.length ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isAnySending || !apiStatus.authorized}
+                        className="h-8 border-emerald-300 bg-white text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                        onClick={() => void handleSendAllTaskCrewAuto(false)}
+                      >
+                        {bulkBusy ? (
+                          <>
+                            <Loader2 className="size-3.5 animate-spin" />
+                            שולח…
+                          </>
+                        ) : (
+                          <>
+                            <Send className="size-3.5" />
+                            שלח שוב לכולם ({sendableRows.length})
+                          </>
+                        )}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               {sortedCrewRows.map((row) => {
                 const member = crewMap.get(row.crew_member_id);
                 if (!member) return null;
                 const phone = normalizeWaPhone(member.phone);
+                const noWhatsapp = Boolean(member.no_smartphone);
+                const canReceiveWa = Boolean(phone) && !noWhatsapp;
                 const isLead = row.task_roles?.some((r) => r.includes("ראש צוות"));
                 const rowSentStamp = effectiveSentAt(row);
                 const isSent = Boolean(rowSentStamp);
+                const isQueued = Boolean(queuedRowIds[row.id]) && !isSent;
+                const rowError = rowErrors[row.id];
                 const isExpanded = expandedMemberId === member.id;
                 const isRowSending = sendingRowId === row.id;
                 const msgText = getWorkerMessage(member);
@@ -3061,7 +3320,15 @@ function SingleTaskWhatsappDialog({
                   <div
                     key={row.id}
                     className={`rounded-xl border p-3 transition-colors ${
-                      isSent ? "border-emerald-200 bg-emerald-50/35" : "border-border bg-card"
+                      noWhatsapp
+                        ? "border-amber-200 bg-amber-50/35"
+                        : rowError
+                          ? "border-red-300 bg-red-50/35"
+                          : isSent
+                            ? "border-emerald-200 bg-emerald-50/35"
+                            : isQueued
+                              ? "border-sky-200 bg-sky-50/35"
+                              : "border-border bg-card"
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3084,9 +3351,22 @@ function SingleTaskWhatsappDialog({
                               🚗 רכב אישי
                             </span>
                           ) : null}
-                          {isSent ? (
+                          {noWhatsapp ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.2 text-[10.5px] font-bold text-amber-950">
+                              <PhoneOff className="size-3" /> טלפון כשר / ללא וואטסאפ (מתוזכר לראש צוות)
+                            </span>
+                          ) : isSent ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10.5px] font-extrabold text-emerald-900">
                               <Check className="size-3" /> נשלח ({formatSentTimeShort(rowSentStamp)})
+                            </span>
+                          ) : isQueued ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.2 text-[10.5px] font-extrabold text-sky-900">
+                              <Loader2 className="size-3 animate-spin" /> בתור שליחה…
+                            </span>
+                          ) : null}
+                          {rowError ? (
+                            <span className="rounded-full bg-red-100 px-2 py-0.2 text-[10.5px] font-bold text-red-800">
+                              נכשל: {rowError}
                             </span>
                           ) : null}
                         </div>
@@ -3130,41 +3410,68 @@ function SingleTaskWhatsappDialog({
                           )}
                         </Button>
 
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-8 px-2 text-xs text-muted-foreground"
-                          disabled={!phone || isAnySending}
-                          onClick={() => handleOpenManualExternal(member.phone, msgText)}
-                          title="פתיחה ידנית באפליקציית וואטסאפ חיצונית (גיבוי)"
-                        >
-                          <ExternalLink className="size-3.5" />
-                        </Button>
+                        {noWhatsapp ? (
+                          member.phone ? (
+                            <Button
+                              asChild
+                              variant="outline"
+                              size="sm"
+                              className="h-8 border-amber-300 bg-white text-xs text-amber-950 hover:bg-amber-50"
+                            >
+                              <a href={`tel:${member.phone}`}>
+                                <Phone className="size-3.5 text-amber-700" /> חיוג
+                              </a>
+                            </Button>
+                          ) : null
+                        ) : apiStatus.authorized && canReceiveWa ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 px-2 text-xs text-muted-foreground"
+                              disabled={isAnySending}
+                              onClick={() => void handleOpenManualExternal(row, member.phone, msgText)}
+                              title="פתיחה ידנית באפליקציית וואטסאפ חיצונית (גיבוי)"
+                            >
+                              <ExternalLink className="size-3.5" />
+                            </Button>
 
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!phone || isAnySending}
-                          className={`h-8 text-xs font-bold text-white ${
-                            isSent
-                              ? "bg-emerald-700 hover:bg-emerald-800"
-                              : "bg-emerald-600 hover:bg-emerald-700"
-                          }`}
-                          onClick={() => void handleSendPersonalAuto(row, member)}
-                        >
-                          {isRowSending ? (
-                            <>
-                              <Loader2 className="size-3.5 animate-spin" />
-                              שולח…
-                            </>
-                          ) : (
-                            <>
-                              <Send className="size-3.5" />
-                              {isSent ? "שלח שוב אוטומטית" : "שלח אוטומטית"}
-                            </>
-                          )}
-                        </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isAnySending}
+                              className={`h-8 text-xs font-bold text-white ${
+                                isSent
+                                  ? "bg-emerald-700 hover:bg-emerald-800"
+                                  : "bg-emerald-600 hover:bg-emerald-700"
+                              }`}
+                              onClick={() => void handleSendPersonalAuto(row, member)}
+                            >
+                              {isRowSending ? (
+                                <>
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                  שולח…
+                                </>
+                              ) : (
+                                <>
+                                  <Send className="size-3.5" />
+                                  {isSent ? "שלח שוב אוטומטית" : "שלח אוטומטית"}
+                                </>
+                              )}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!phone || isAnySending}
+                            className="h-8 bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-700"
+                            onClick={() => void handleOpenManualExternal(row, member.phone, msgText)}
+                          >
+                            <MessageCircle className="size-3.5" /> פתח בוואטסאפ
+                          </Button>
+                        )}
                       </div>
                     </div>
 
@@ -3230,10 +3537,10 @@ function SingleTaskWhatsappDialog({
               ) : null}
             </div>
 
-            {sortedCrewRows.length > 0 ? (
+            {sendableRows.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-bold text-muted-foreground">בחירת נמען מהמשימה:</span>
-                {sortedCrewRows.map((r) => {
+                {sendableRows.map((r) => {
                   const m = crewMap.get(r.crew_member_id);
                   if (!m?.phone) return null;
                   const activeChip = normalizeWaPhone(consolidatedPhone) === normalizeWaPhone(m.phone);
@@ -3273,7 +3580,7 @@ function SingleTaskWhatsappDialog({
               <Button
                 type="button"
                 size="sm"
-                disabled={!normalizeWaPhone(consolidatedPhone) || isAnySending}
+                disabled={!normalizeWaPhone(consolidatedPhone) || isAnySending || !apiStatus.authorized}
                 className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
                 onClick={() => void handleSendConsolidatedAuto()}
               >
@@ -3325,7 +3632,7 @@ function SingleTaskWhatsappDialog({
                 size="sm"
                 variant="ghost"
                 className="text-xs text-muted-foreground"
-                onClick={() => handleOpenManualExternal(null, consolidatedText)}
+                onClick={() => void handleOpenManualExternal(null, null, consolidatedText)}
               >
                 <ExternalLink className="size-3.5" />
                 פתיחה ידנית בוואטסאפ חיצוני
