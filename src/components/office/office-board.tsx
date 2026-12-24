@@ -4,13 +4,13 @@ import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle, ArrowLeft, Ban, Car, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
-  Clock, Copy, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
+  Clock, Copy, Crown, ExternalLink, FileText, Loader2, Maximize2, MessageCircle, Minimize2, PackagePlus,
   PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2, Truck, Users, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
-import { db } from "@/integrations/neon/client";
+import { dataApiToken, db } from "@/integrations/neon/client";
 import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -193,6 +193,52 @@ function groupDayTasksByEvent(dayTasks: DispatchTask[], dayDate: string): DayEve
   }
   out.sort((a, b) => a.primaryTime.localeCompare(b.primaryTime));
   return out;
+}
+
+async function sendAutomaticWhatsappViaServer(
+  rawPhone: string | null | undefined,
+  message: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanPhone = normalizeWaPhone(rawPhone);
+  if (!cleanPhone) {
+    return { ok: false, error: "מספר הטלפון חסר או לא תקין" };
+  }
+  const trimmedMsg = message.trim();
+  if (!trimmedMsg) {
+    return { ok: false, error: "תוכן ההודעה ריק" };
+  }
+  try {
+    const token = await dataApiToken();
+    const headers = new Headers({ "content-type": "application/json" });
+    if (token) headers.set("authorization", `Bearer ${token}`);
+
+    const res = await fetch("/api/whatsapp/send", {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({
+        phone: cleanPhone,
+        message: trimmedMsg,
+      }),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.ok === false) {
+      return {
+        ok: false,
+        error:
+          data?.message ||
+          data?.error ||
+          `שליחת הוואטסאפ האוטומטית נכשלה (קוד ${res.status})`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "שגיאת תקשורת מול שרת הוואטסאפ",
+    };
+  }
 }
 
 function buildConsolidatedTaskWhatsappMessage(params: {
@@ -1359,10 +1405,10 @@ export function OfficeBoard() {
                         }`}
                         title={
                           tc.length === 0
-                            ? "שליחת סידור עבודה בוואטסאפ למשימה זו"
+                            ? "שליחת סידור עבודה אוטומטית בוואטסאפ למשימה זו"
                             : allSent
-                              ? `סידור המשימה נשלח בוואטסאפ לכל הצוות (${sentCount}/${tc.length}) — לחץ לשליחה חוזרת או קבוצתית`
-                              : `שלח סידור עבודה בוואטסאפ למשימה זו (${sentCount}/${tc.length} נשלחו)`
+                              ? `סידור המשימה נשלח בוואטסאפ לכל הצוות (${sentCount}/${tc.length}) — לחץ לשליחה חוזרת`
+                              : `שלח סידור עבודה אוטומטית בוואטסאפ למשימה זו (${sentCount}/${tc.length} נשלחו)`
                         }
                       >
                         <MessageCircle className="size-2.5" />
@@ -1547,7 +1593,7 @@ export function OfficeBoard() {
                   }
                   openTaskWaDialog(selectedDayTasks[0]);
                 }}
-                title="שליחת סידור עבודה בוואטסאפ לכל משימה בנפרד"
+                title="שליחת סידור עבודה אוטומטית בוואטסאפ לכל משימה בנפרד"
               >
                 <MessageCircle className="size-3.5 text-emerald-700" /> סידור לפי משימה ({selectedDayTasks.length})
               </Button>
@@ -2427,7 +2473,7 @@ export function OfficeBoard() {
                           className="border-emerald-300 bg-emerald-50 font-extrabold text-emerald-900 hover:bg-emerald-100"
                           onClick={handleOpenWaFromModal}
                           disabled={saving}
-                          title="שליחת סידור עבודה בוואטסאפ למשימה זו בלבד"
+                          title="שליחת סידור עבודה אוטומטית בוואטסאפ למשימה זו בלבד"
                         >
                           <MessageCircle className="size-4 text-emerald-700" />
                           {!form.id || isFormDirty ? "שמור ושלח סידור למשימה" : "שלח סידור למשימה"}
@@ -2447,7 +2493,7 @@ export function OfficeBoard() {
           )
         : null}
 
-      {/* חלון שליחת סידור עבודה בוואטסאפ למשימה ספציפית בנפרד */}
+      {/* חלון שליחת סידור עבודה אוטומטית בוואטסאפ למשימה ספציפית בנפרד */}
       <SingleTaskWhatsappDialog
         task={activeWaTask}
         crewRows={activeWaCrew}
@@ -2559,8 +2605,13 @@ function SingleTaskWhatsappDialog({
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const [customWorkerTexts, setCustomWorkerTexts] = useState<Record<string, string>>({});
   const [consolidatedText, setConsolidatedText] = useState("");
+  const [consolidatedPhone, setConsolidatedPhone] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [sendingRowId, setSendingRowId] = useState<string | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{ current: number; total: number } | null>(null);
+  const [sendingConsolidated, setSendingConsolidated] = useState(false);
   const [markingBusy, setMarkingBusy] = useState(false);
+  const [localSentStamps, setLocalSentStamps] = useState<Record<string, string | null>>({});
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://www.nsmm.work";
 
@@ -2594,28 +2645,46 @@ function SingleTaskWhatsappDialog({
     });
   }, [task, sortedCrewRows, eventsMap, clientsMap, crewMap, vehicleMap, origin]);
 
+  const leadRow = useMemo(
+    () =>
+      sortedCrewRows.find((r) => r.task_roles?.some((role) => role.includes("ראש צוות"))) ??
+      sortedCrewRows[0] ??
+      null,
+    [sortedCrewRows],
+  );
+  const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
+
   useEffect(() => {
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
     setConsolidatedText(defaultConsolidatedMessage);
+    setConsolidatedPhone(leadMember?.phone ?? "");
     setCopiedKey(null);
-  }, [task?.id, defaultConsolidatedMessage]);
+    setLocalSentStamps({});
+  }, [task?.id, defaultConsolidatedMessage, leadMember?.phone]);
 
   if (!task) return null;
 
   const currentTask: DispatchTask = task;
+  const isAnySending = Boolean(sendingRowId || bulkProgress || sendingConsolidated || markingBusy);
+
+  function effectiveSentAt(row: DispatchTaskCrew): string | null {
+    if (Object.prototype.hasOwnProperty.call(localSentStamps, row.id)) {
+      return localSentStamps[row.id] ?? null;
+    }
+    return row.whatsapp_sent_at ?? null;
+  }
 
   const taskTitle = taskDisplayTitle(currentTask, eventsMap);
   const taskTypesLabel = formatTaskTypesLabel(getTaskTypes(currentTask));
   const scheduleStr = formatTaskScheduleHeader(currentTask);
-  const sentCount = sortedCrewRows.filter((r) => Boolean(r.whatsapp_sent_at)).length;
+  const sentCount = sortedCrewRows.filter((r) => Boolean(effectiveSentAt(r))).length;
 
-  const leadRow =
-    sortedCrewRows.find((r) => r.task_roles?.some((role) => role.includes("ראש צוות"))) ??
-    sortedCrewRows[0] ??
-    null;
-  const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
-  const leadPhone = normalizeWaPhone(leadMember?.phone);
+  const sendableRows = sortedCrewRows.filter((r) => {
+    const m = crewMap.get(r.crew_member_id);
+    return Boolean(normalizeWaPhone(m?.phone));
+  });
+  const unsentSendableRows = sendableRows.filter((r) => !effectiveSentAt(r));
 
   function getWorkerMessage(member: CrewMember): string {
     if (customWorkerTexts[member.id] !== undefined) {
@@ -2638,32 +2707,91 @@ function SingleTaskWhatsappDialog({
     if (!cleanIds.length) return;
     setMarkingBusy(true);
     const stamp = sent ? new Date().toISOString() : null;
+    setLocalSentStamps((prev) => {
+      const next = { ...prev };
+      for (const id of cleanIds) next[id] = stamp;
+      return next;
+    });
     const { error } = await db
       .from("dispatch_task_crew")
       .update({ whatsapp_sent_at: stamp })
       .in("id", cleanIds);
     setMarkingBusy(false);
     if (error) {
-      toast.error("לא הצלחנו לעדכן את סימון השליחה");
+      toast.error("לא הצלחנו לעדכן את סימון השליחה במסד הנתונים");
       return;
     }
     onMarkedSent(cleanIds, sent);
   }
 
-  async function handleSendPersonal(row: DispatchTaskCrew, member: CrewMember) {
+  async function handleSendPersonalAuto(row: DispatchTaskCrew, member: CrewMember) {
     const msg = getWorkerMessage(member);
-    const phone = normalizeWaPhone(member.phone);
-    if (phone) {
-      window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
-      await persistSentFlag([row.id], true);
-    } else {
-      try {
-        await navigator.clipboard.writeText(msg);
-        toast.info(`ל-${member.full_name} אין מספר טלפון — ההודעה הועתקה ללוח`);
-      } catch {
-        toast.error(`ל-${member.full_name} אין מספר טלפון מוגדר`);
+    if (!normalizeWaPhone(member.phone)) {
+      toast.error(`ל-${member.full_name} אין מספר טלפון תקין בכרטיס העובד`);
+      return;
+    }
+
+    setSendingRowId(row.id);
+    const res = await sendAutomaticWhatsappViaServer(member.phone, msg);
+    setSendingRowId(null);
+
+    if (!res.ok) {
+      toast.error(`שליחה ל-${member.full_name} נכשלה: ${res.error}`);
+      return;
+    }
+
+    toast.success(`סידור המשימה נשלח אוטומטית בוואטסאפ ל-${member.full_name}`);
+    await persistSentFlag([row.id], true);
+  }
+
+  async function handleSendAllTaskCrewAuto(onlyUnsent: boolean) {
+    const targets = onlyUnsent ? unsentSendableRows : sendableRows;
+    if (!targets.length) {
+      toast.info("אין אנשי צוות עם מספר טלפון תקין לשליחה במשימה זו");
+      return;
+    }
+
+    setBulkProgress({ current: 0, total: targets.length });
+    const succeededIds: string[] = [];
+    const failedNames: string[] = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const row = targets[i];
+      const member = crewMap.get(row.crew_member_id);
+      if (!member) continue;
+      setBulkProgress({ current: i + 1, total: targets.length });
+      const msg = getWorkerMessage(member);
+      const res = await sendAutomaticWhatsappViaServer(member.phone, msg);
+      if (res.ok) {
+        succeededIds.push(row.id);
+        const nowStamp = new Date().toISOString();
+        setLocalSentStamps((prev) => ({ ...prev, [row.id]: nowStamp }));
+      } else {
+        failedNames.push(`${member.full_name} (${res.error || "שגיאה"})`);
       }
     }
+
+    setBulkProgress(null);
+
+    if (succeededIds.length > 0) {
+      await persistSentFlag(succeededIds, true);
+    }
+
+    if (failedNames.length === 0) {
+      toast.success(`סידור המשימה נשלח אוטומטית ל-${succeededIds.length} אנשי צוות`);
+    } else if (succeededIds.length > 0) {
+      toast.warning(`נשלח ל-${succeededIds.length}, נכשל עבור: ${failedNames.join(" · ")}`);
+    } else {
+      toast.error(`השליחה האוטומטית נכשלה: ${failedNames[0]}`);
+    }
+  }
+
+  function handleOpenManualExternal(phone: string | null | undefined, text: string) {
+    const cleanPhone = normalizeWaPhone(phone);
+    const url = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 
   async function handleCopyText(key: string, text: string, successToast: string) {
@@ -2677,27 +2805,44 @@ function SingleTaskWhatsappDialog({
     }
   }
 
-  async function handleSendConsolidatedToLead() {
-    if (!leadMember || !leadPhone) {
-      toast.info("לא נמצא טלפון לראש הצוות — ההודעה תיפתח לבחירת איש קשר בוואטסאפ");
-      window.open(`https://wa.me/?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
+  async function handleSendConsolidatedAuto() {
+    if (!normalizeWaPhone(consolidatedPhone)) {
+      toast.error("נא להזין או לבחור מספר טלפון תקין לשליחה אוטומטית");
       return;
     }
-    window.open(`https://wa.me/${leadPhone}?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
-    await persistSentFlag([leadRow.id], true);
-  }
+    setSendingConsolidated(true);
+    const res = await sendAutomaticWhatsappViaServer(consolidatedPhone, consolidatedText);
+    setSendingConsolidated(false);
 
-  function handleOpenWhatsAppPicker() {
-    window.open(`https://wa.me/?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
+    if (!res.ok) {
+      toast.error(`השליחה האוטומטית נכשלה: ${res.error}`);
+      return;
+    }
+
+    const matchedRow = sortedCrewRows.find((r) => {
+      const m = crewMap.get(r.crew_member_id);
+      return normalizeWaPhone(m?.phone) === normalizeWaPhone(consolidatedPhone);
+    });
+    const matchedName = matchedRow ? crewMap.get(matchedRow.crew_member_id)?.full_name : null;
+
+    toast.success(
+      matchedName
+        ? `סידור המשימה המרוכז נשלח אוטומטית ל-${matchedName}`
+        : "סידור המשימה המרוכז נשלח אוטומטית בוואטסאפ",
+    );
+
+    if (matchedRow) {
+      await persistSentFlag([matchedRow.id], true);
+    }
   }
 
   return (
     <Dialog
       open={Boolean(task)}
       onOpenChange={(v) => {
-        if (!v) onClose();
+        if (!v && !isAnySending) onClose();
       }}
-      title={`שליחת סידור בוואטסאפ למשימה — ${taskTitle}`}
+      title={`שליחה אוטומטית של סידור למשימה — ${taskTitle}`}
       description={`${weekdayShort(currentTask.task_date)} ${dateShort(currentTask.task_date)} · ${taskTypesLabel}${scheduleStr ? ` · ${scheduleStr}` : ""}`}
       size="lg"
       footer={
@@ -2707,6 +2852,7 @@ function SingleTaskWhatsappDialog({
               type="button"
               size="sm"
               variant="outline"
+              disabled={isAnySending}
               onClick={() => onEditTask(currentTask)}
             >
               <Pencil className="size-3.5" /> עריכת משימה וצוות
@@ -2716,7 +2862,7 @@ function SingleTaskWhatsappDialog({
                 type="button"
                 size="sm"
                 variant="ghost"
-                disabled={markingBusy}
+                disabled={isAnySending}
                 onClick={() => void persistSentFlag(sortedCrewRows.map((r) => r.id), false)}
                 title="איפוס סימוני נשלח למשימה זו"
               >
@@ -2725,19 +2871,7 @@ function SingleTaskWhatsappDialog({
             ) : null}
           </div>
           <div className="flex items-center gap-2">
-            {sortedCrewRows.length > 0 && sentCount < sortedCrewRows.length ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={markingBusy}
-                className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
-                onClick={() => void persistSentFlag(sortedCrewRows.map((r) => r.id), true)}
-              >
-                <Check className="size-3.5 text-emerald-700" /> סמן הכל כנשלח ({sortedCrewRows.length})
-              </Button>
-            ) : null}
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button type="button" variant="outline" disabled={isAnySending} onClick={onClose}>
               סגירה
             </Button>
           </div>
@@ -2755,13 +2889,17 @@ function SingleTaskWhatsappDialog({
               {sameDayTasks.map((tItem, idx) => {
                 const isActive = tItem.id === currentTask.id;
                 const tCrew = tItem.id === currentTask.id ? sortedCrewRows : crewByTask.get(tItem.id) ?? [];
-                const tSent = tCrew.filter((c) => Boolean(c.whatsapp_sent_at)).length;
+                const tSent =
+                  tItem.id === currentTask.id
+                    ? sentCount
+                    : tCrew.filter((c) => Boolean(c.whatsapp_sent_at)).length;
                 const tAllSent = tCrew.length > 0 && tSent === tCrew.length;
                 const tSched = formatTaskScheduleHeader(tItem);
                 return (
                   <button
                     key={tItem.id}
                     type="button"
+                    disabled={isAnySending}
                     onClick={() => onSelectTask(tItem)}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-all ${
                       isActive
@@ -2797,10 +2935,11 @@ function SingleTaskWhatsappDialog({
           </div>
         ) : null}
 
-        {/* מתג מצב: שליחה אישית לכל עובד במשימה vs הודעה מרוכזת למשימה/קבוצה */}
+        {/* מתג מצב: שליחה אישית אוטומטית לכל עובד במשימה vs הודעה מרוכזת למשימה */}
         <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
           <button
             type="button"
+            disabled={isAnySending}
             onClick={() => setMode("personal")}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition-all ${
               mode === "personal"
@@ -2809,10 +2948,11 @@ function SingleTaskWhatsappDialog({
             }`}
           >
             <MessageCircle className="size-3.5 text-emerald-600" />
-            שליחה אישית לכל עובד במשימה ({sentCount}/{sortedCrewRows.length})
+            שליחה אוטומטית לצוות המשימה ({sentCount}/{sortedCrewRows.length})
           </button>
           <button
             type="button"
+            disabled={isAnySending}
             onClick={() => setMode("consolidated")}
             className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition-all ${
               mode === "consolidated"
@@ -2821,7 +2961,7 @@ function SingleTaskWhatsappDialog({
             }`}
           >
             <Users className="size-3.5 text-indigo-600" />
-            הודעה מרוכזת למשימה (קבוצה / ר״צ)
+            הודעה מרוכזת למשימה (ר״צ / קבוצה)
           </button>
         </div>
 
@@ -2830,7 +2970,7 @@ function SingleTaskWhatsappDialog({
             <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/60 p-6 text-center">
               <p className="text-sm font-bold text-amber-950">טרם שובצו אנשי צוות למשימה זו</p>
               <p className="mt-1 text-xs text-amber-800">
-                ניתן לשבץ עובדים למשימה או לעבור ללשונית ״הודעה מרוכזת למשימה״ כדי להעתיק את פרטי המשימה.
+                ניתן לשבץ עובדים למשימה או לעבור ללשונית ״הודעה מרוכזת למשימה״.
               </p>
               <Button
                 type="button"
@@ -2842,14 +2982,79 @@ function SingleTaskWhatsappDialog({
               </Button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
+              {/* פס שליחה אוטומטית מרוכזת לכל צוות המשימה בלחיצה אחת */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                <div className="text-xs">
+                  <span className="font-extrabold text-emerald-950">
+                    שליחה אוטומטית ברקע מהמערכת (ללא פתיחת חלון חיצוני)
+                  </span>
+                  <p className="text-[11px] text-emerald-800">
+                    {sendableRows.length === 0
+                      ? "לאף עובד במשימה לא מוגדר מספר טלפון בכרטיס העובד"
+                      : `נשלחו ${sentCount} מתוך ${sortedCrewRows.length} עובדים במשימה זו`}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {unsentSendableRows.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isAnySending}
+                      className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
+                      onClick={() => void handleSendAllTaskCrewAuto(true)}
+                    >
+                      {bulkProgress ? (
+                        <>
+                          <Loader2 className="size-3.5 animate-spin" />
+                          שולח {bulkProgress.current}/{bulkProgress.total}…
+                        </>
+                      ) : (
+                        <>
+                          <Send className="size-3.5" />
+                          {sentCount > 0
+                            ? `שלח אוטומטית למי שטרם נשלח (${unsentSendableRows.length})`
+                            : `שלח אוטומטית לכל צוות המשימה (${unsentSendableRows.length})`}
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
+
+                  {sendableRows.length > 0 && unsentSendableRows.length < sendableRows.length ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isAnySending}
+                      className="h-8 border-emerald-300 bg-white text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                      onClick={() => void handleSendAllTaskCrewAuto(false)}
+                    >
+                      {bulkProgress ? (
+                        <>
+                          <Loader2 className="size-3.5 animate-spin" />
+                          שולח {bulkProgress.current}/{bulkProgress.total}…
+                        </>
+                      ) : (
+                        <>
+                          <Send className="size-3.5" />
+                          שלח שוב לכולם ({sendableRows.length})
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
               {sortedCrewRows.map((row) => {
                 const member = crewMap.get(row.crew_member_id);
                 if (!member) return null;
                 const phone = normalizeWaPhone(member.phone);
                 const isLead = row.task_roles?.some((r) => r.includes("ראש צוות"));
-                const isSent = Boolean(row.whatsapp_sent_at);
+                const rowSentStamp = effectiveSentAt(row);
+                const isSent = Boolean(rowSentStamp);
                 const isExpanded = expandedMemberId === member.id;
+                const isRowSending = sendingRowId === row.id;
                 const msgText = getWorkerMessage(member);
 
                 return (
@@ -2881,7 +3086,7 @@ function SingleTaskWhatsappDialog({
                           ) : null}
                           {isSent ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10.5px] font-extrabold text-emerald-900">
-                              <Check className="size-3" /> נשלח ({formatSentTimeShort(row.whatsapp_sent_at)})
+                              <Check className="size-3" /> נשלח ({formatSentTimeShort(rowSentStamp)})
                             </span>
                           ) : null}
                         </div>
@@ -2897,6 +3102,7 @@ function SingleTaskWhatsappDialog({
                           size="sm"
                           variant="ghost"
                           className="h-8 px-2 text-xs"
+                          disabled={isAnySending}
                           onClick={() => setExpandedMemberId(isExpanded ? null : member.id)}
                         >
                           {isExpanded ? "הסתר הודעה" : "צפה / ערוך"}
@@ -2906,7 +3112,8 @@ function SingleTaskWhatsappDialog({
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="h-8 px-2.5 text-xs"
+                          className="h-8 px-2 text-xs"
+                          disabled={isAnySending}
                           onClick={() =>
                             void handleCopyText(
                               `worker:${member.id}`,
@@ -2921,22 +3128,42 @@ function SingleTaskWhatsappDialog({
                           ) : (
                             <Copy className="size-3.5" />
                           )}
-                          העתק
                         </Button>
 
                         <Button
                           type="button"
                           size="sm"
-                          disabled={!phone || markingBusy}
+                          variant="ghost"
+                          className="h-8 px-2 text-xs text-muted-foreground"
+                          disabled={!phone || isAnySending}
+                          onClick={() => handleOpenManualExternal(member.phone, msgText)}
+                          title="פתיחה ידנית באפליקציית וואטסאפ חיצונית (גיבוי)"
+                        >
+                          <ExternalLink className="size-3.5" />
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!phone || isAnySending}
                           className={`h-8 text-xs font-bold text-white ${
                             isSent
                               ? "bg-emerald-700 hover:bg-emerald-800"
                               : "bg-emerald-600 hover:bg-emerald-700"
                           }`}
-                          onClick={() => void handleSendPersonal(row, member)}
+                          onClick={() => void handleSendPersonalAuto(row, member)}
                         >
-                          <Send className="size-3.5" />
-                          {isSent ? "שלח שוב" : "שלח בוואטסאפ"}
+                          {isRowSending ? (
+                            <>
+                              <Loader2 className="size-3.5 animate-spin" />
+                              שולח…
+                            </>
+                          ) : (
+                            <>
+                              <Send className="size-3.5" />
+                              {isSent ? "שלח שוב אוטומטית" : "שלח אוטומטית"}
+                            </>
+                          )}
                         </Button>
                       </div>
                     </div>
@@ -2986,7 +3213,7 @@ function SingleTaskWhatsappDialog({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-extrabold text-foreground">
-                  סידור עבודה מרוכז למשימה (לשליחה בקבוצת האירוע או לראש הצוות)
+                  סידור עבודה מרוכז למשימה (לשליחה אוטומטית לראש הצוות / מנהל או להעתקה לקבוצה)
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   כולל את כל אנשי הצוות, הרכבים, הזמנים והדגשים של משימה זו בלבד — ניתן לערוך חופשית לפני השליחה
@@ -3003,38 +3230,75 @@ function SingleTaskWhatsappDialog({
               ) : null}
             </div>
 
+            {sortedCrewRows.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-muted-foreground">בחירת נמען מהמשימה:</span>
+                {sortedCrewRows.map((r) => {
+                  const m = crewMap.get(r.crew_member_id);
+                  if (!m?.phone) return null;
+                  const activeChip = normalizeWaPhone(consolidatedPhone) === normalizeWaPhone(m.phone);
+                  const isLead = r.task_roles?.some((role) => role.includes("ראש צוות"));
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setConsolidatedPhone(m.phone || "")}
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
+                        activeChip
+                          ? "border-emerald-600 bg-emerald-600 text-white"
+                          : "border-border bg-muted/40 text-foreground hover:bg-muted"
+                      }`}
+                    >
+                      {isLead ? "★ " : ""}{m.full_name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-end gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+              <div className="min-w-[190px] flex-1">
+                <label htmlFor="consolidated-wa-phone" className="mb-1 block text-[11px] font-bold text-emerald-950">
+                  מספר טלפון לשליחה אוטומטית מהמערכת:
+                </label>
+                <Input
+                  id="consolidated-wa-phone"
+                  dir="ltr"
+                  value={consolidatedPhone}
+                  onChange={(e) => setConsolidatedPhone(e.target.value)}
+                  placeholder="05X-XXXXXXX"
+                  className="h-8 bg-white text-xs"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!normalizeWaPhone(consolidatedPhone) || isAnySending}
+                className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
+                onClick={() => void handleSendConsolidatedAuto()}
+              >
+                {sendingConsolidated ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    שולח אוטומטית…
+                  </>
+                ) : (
+                  <>
+                    <Send className="size-3.5" />
+                    שלח מרוכז אוטומטית
+                  </>
+                )}
+              </Button>
+            </div>
+
             <Textarea
-              rows={11}
+              rows={10}
               value={consolidatedText}
               onChange={(e) => setConsolidatedText(e.target.value)}
               className="font-sans text-xs leading-relaxed"
             />
 
             <div className="flex flex-wrap items-center gap-2">
-              {leadMember && leadPhone ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  className="bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-700"
-                  onClick={() => void handleSendConsolidatedToLead()}
-                >
-                  <Send className="size-3.5" />
-                  שלח מרוכז ל{leadRow?.task_roles?.some((r) => r.includes("ראש צוות")) ? "ראש הצוות" : ""}{" "}
-                  ({leadMember.full_name})
-                </Button>
-              ) : null}
-
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="border-emerald-300 bg-emerald-50 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-                onClick={handleOpenWhatsAppPicker}
-              >
-                <MessageCircle className="size-3.5 text-emerald-700" />
-                פתח בוואטסאפ (בחירת קבוצה / איש קשר)
-              </Button>
-
               <Button
                 type="button"
                 size="sm"
@@ -3044,7 +3308,7 @@ function SingleTaskWhatsappDialog({
                   void handleCopyText(
                     "consolidated",
                     consolidatedText,
-                    "סידור המשימה המרוכז הועתק — מוכן להדבקה בוואטסאפ",
+                    "סידור המשימה המרוכז הועתק — מוכן להדבקה בקבוצת וואטסאפ",
                   )
                 }
               >
@@ -3053,7 +3317,18 @@ function SingleTaskWhatsappDialog({
                 ) : (
                   <Copy className="size-3.5" />
                 )}
-                {copiedKey === "consolidated" ? "הועתק ללוח" : "העתק הודעה מרוכזת"}
+                {copiedKey === "consolidated" ? "הועתק ללוח" : "העתק הודעה להדבקה בקבוצה"}
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="text-xs text-muted-foreground"
+                onClick={() => handleOpenManualExternal(null, consolidatedText)}
+              >
+                <ExternalLink className="size-3.5" />
+                פתיחה ידנית בוואטסאפ חיצוני
               </Button>
             </div>
           </div>
