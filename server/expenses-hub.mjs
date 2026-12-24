@@ -21,6 +21,7 @@ const GEMINI_INLINE_MIMES = new Set([
 const VALID_COST_GROUPS = ["event_direct", "payroll", "overhead", "capex"];
 const VALID_VAT_MODES = ["standard", "exempt", "custom"];
 const VALID_DOC_KINDS = ["tax_invoice", "proforma"];
+const VALID_MINIMUM_TYPES = ["none", "hours", "amount"];
 const VALID_PAYMENT_METHODS = [
   "bank_transfer",
   "credit_card",
@@ -399,6 +400,25 @@ function toMoney(val) {
   const num = Number(val);
   if (!Number.isFinite(num)) return 0;
   return Math.round(num * 100) / 100;
+}
+
+function normalizeMinimumType(val, minHours, minPay) {
+  if (VALID_MINIMUM_TYPES.includes(val)) return val;
+  if (Number(minHours) > 0) return "hours";
+  if (Number(minPay) > 0) return "amount";
+  return "none";
+}
+
+function computeDailyFloorServer(minType, hourlyRate, minDailyHours, minDailyPay) {
+  const rate = Math.max(0, Number(hourlyRate) || 0);
+  if (minType === "hours") {
+    const hrs = Math.max(0, Number(minDailyHours) || 0);
+    return rate > 0 ? Math.round(hrs * rate * 100) / 100 : 0;
+  }
+  if (minType === "amount") {
+    return Math.max(0, Number(minDailyPay) || 0);
+  }
+  return 0;
 }
 
 function computeVatBreakdown({
@@ -838,8 +858,12 @@ export async function ensureExpensesHubTables(db) {
 
   await db.query(`
     ALTER TABLE IF EXISTS public.profiles
+      ADD COLUMN IF NOT EXISTS minimum_type text DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS min_daily_hours numeric(6, 2),
       ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
     ALTER TABLE IF EXISTS public.crew_members
+      ADD COLUMN IF NOT EXISTS minimum_type text DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS min_daily_hours numeric(6, 2),
       ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
 
     CREATE TABLE IF NOT EXISTS public.accounting_expenses (
@@ -969,6 +993,8 @@ export async function ensureExpensesHubTables(db) {
       reported_shifts int NOT NULL DEFAULT 0,
       reported_km numeric(10, 2) NOT NULL DEFAULT 0,
       hourly_rate numeric(10, 2),
+      minimum_type text DEFAULT 'none',
+      min_daily_hours numeric(6, 2),
       min_daily_pay numeric(10, 2),
       base_gross numeric(12, 2) NOT NULL DEFAULT 0,
       employer_cost numeric(12, 2) NOT NULL DEFAULT 0,
@@ -983,6 +1009,8 @@ export async function ensureExpensesHubTables(db) {
       UNIQUE (month_key, worker_key)
     );
     ALTER TABLE public.accounting_employee_payrolls
+      ADD COLUMN IF NOT EXISTS minimum_type text DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS min_daily_hours numeric(6, 2),
       ADD COLUMN IF NOT EXISTS min_daily_pay numeric(10, 2);
     ALTER TABLE public.accounting_employee_payrolls ENABLE ROW LEVEL SECURITY;
 
@@ -1438,7 +1466,8 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     await Promise.all([
       db
         .query(
-          `SELECT id::text AS id, email, full_name, phone, role, is_active, hourly_rate, min_daily_pay, km_rate
+          `SELECT id::text AS id, email, full_name, phone, role, is_active,
+                  hourly_rate, minimum_type, min_daily_hours, min_daily_pay, km_rate
            FROM public.profiles
            WHERE approval_status = 'approved' OR role = 'admin'
            ORDER BY full_name ASC`,
@@ -1446,7 +1475,9 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
         .catch(() => []),
       db
         .query(
-          `SELECT id::text AS id, full_name, phone, role_title, hourly_rate, min_daily_pay, is_active, user_id::text AS user_id, email
+          `SELECT id::text AS id, full_name, phone, role_title,
+                  hourly_rate, minimum_type, min_daily_hours, min_daily_pay,
+                  is_active, user_id::text AS user_id, email
            FROM public.crew_members
            ORDER BY full_name ASC`,
         )
@@ -1492,7 +1523,8 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
         .query(
           `SELECT id::text AS id, month_key, worker_key, user_id, crew_member_id::text AS crew_member_id,
                   worker_name, employment_type, reported_hours, reported_shifts, reported_km,
-                  hourly_rate, min_daily_pay, base_gross, employer_cost, travel_and_additions, total_cost,
+                  hourly_rate, minimum_type, min_daily_hours, min_daily_pay,
+                  base_gross, employer_cost, travel_and_additions, total_cost,
                   invoice_number, status, expense_id::text AS expense_id, notes, updated_by_name, updated_at
            FROM public.accounting_employee_payrolls
            WHERE month_key = $1`,
@@ -1553,6 +1585,15 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
 
     if (linkedCrew) crewMatchedIds.add(linkedCrew.id);
     const workerKey = `user:${p.id}`;
+    const hrRate = Number(p.hourly_rate ?? linkedCrew?.hourly_rate ?? 0) || 0;
+    const minHours = Number(p.min_daily_hours ?? linkedCrew?.min_daily_hours ?? 0) || 0;
+    const minPay = Number(p.min_daily_pay ?? linkedCrew?.min_daily_pay ?? 0) || 0;
+    const minType = normalizeMinimumType(
+      p.minimum_type ?? linkedCrew?.minimum_type,
+      minHours,
+      minPay,
+    );
+
     workersByKey.set(workerKey, {
       worker_key: workerKey,
       user_id: p.id,
@@ -1561,8 +1602,10 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       role_label: linkedCrew?.role_title || p.role || "צוות",
       phone: p.phone || linkedCrew?.phone || null,
       is_active: p.is_active !== false,
-      hourly_rate: Number(p.hourly_rate ?? linkedCrew?.hourly_rate ?? 0) || 0,
-      min_daily_pay: Number(p.min_daily_pay ?? linkedCrew?.min_daily_pay ?? 0) || 0,
+      hourly_rate: hrRate,
+      minimum_type: minType,
+      min_daily_hours: minHours,
+      min_daily_pay: minPay,
       km_rate: Number(p.km_rate) > 0 ? Number(p.km_rate) : defaultKmRate,
     });
   }
@@ -1570,6 +1613,11 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
   for (const c of crewMembers) {
     if (crewMatchedIds.has(c.id)) continue;
     const workerKey = `crew:${c.id}`;
+    const hrRate = Number(c.hourly_rate ?? 0) || 0;
+    const minHours = Number(c.min_daily_hours ?? 0) || 0;
+    const minPay = Number(c.min_daily_pay ?? 0) || 0;
+    const minType = normalizeMinimumType(c.minimum_type, minHours, minPay);
+
     workersByKey.set(workerKey, {
       worker_key: workerKey,
       user_id: c.user_id || null,
@@ -1578,8 +1626,10 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       role_label: c.role_title || "טכנאי",
       phone: c.phone || null,
       is_active: c.is_active !== false,
-      hourly_rate: Number(c.hourly_rate ?? 0) || 0,
-      min_daily_pay: Number(c.min_daily_pay ?? 0) || 0,
+      hourly_rate: hrRate,
+      minimum_type: minType,
+      min_daily_hours: minHours,
+      min_daily_pay: minPay,
       km_rate: defaultKmRate,
     });
   }
@@ -1596,10 +1646,18 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
 
     const effectiveHourlyRate =
       saved && Number(saved.hourly_rate) > 0 ? Number(saved.hourly_rate) : w.hourly_rate;
+    const effectiveMinDailyHours =
+      saved && saved.min_daily_hours !== null && saved.min_daily_hours !== undefined
+        ? Number(saved.min_daily_hours) || 0
+        : w.min_daily_hours;
     const effectiveMinDailyPay =
       saved && saved.min_daily_pay !== null && saved.min_daily_pay !== undefined
         ? Number(saved.min_daily_pay) || 0
         : w.min_daily_pay;
+    const effectiveMinimumType =
+      saved && VALID_MINIMUM_TYPES.includes(saved.minimum_type)
+        ? saved.minimum_type
+        : normalizeMinimumType(w.minimum_type, effectiveMinDailyHours, effectiveMinDailyPay);
 
     let totalMinutes = 0;
     let approvedShifts = 0;
@@ -1645,13 +1703,20 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     let minimumTopupTotal = 0;
     let minimumDaysCount = 0;
 
+    const dayFloor = computeDailyFloorServer(
+      effectiveMinimumType,
+      effectiveHourlyRate,
+      effectiveMinDailyHours,
+      effectiveMinDailyPay,
+    );
+
     for (const dayInfo of minutesByDay.values()) {
       const dayHours = dayInfo.mins / 60;
       const dayHourlyPay = effectiveHourlyRate > 0 ? dayHours * effectiveHourlyRate : 0;
       hourlyBaseSum += dayHourlyPay;
 
-      if (effectiveMinDailyPay > 0 && dayInfo.isWork && dayHourlyPay < effectiveMinDailyPay) {
-        minimumTopupTotal += effectiveMinDailyPay - dayHourlyPay;
+      if (dayFloor > 0 && dayInfo.isWork && dayHourlyPay < dayFloor) {
+        minimumTopupTotal += dayFloor - dayHourlyPay;
         minimumDaysCount += 1;
       }
     }
@@ -1670,6 +1735,8 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
     workers.push({
       ...w,
       hourly_rate: effectiveHourlyRate,
+      minimum_type: effectiveMinimumType,
+      min_daily_hours: effectiveMinDailyHours,
       min_daily_pay: effectiveMinDailyPay,
       reported_hours: reportedHours,
       reported_shifts: wEntries.length,
@@ -1685,7 +1752,9 @@ async function buildEmployeesMonthlySnapshot(db, monthKey) {
       payroll: saved
         ? {
             ...saved,
-            min_daily_pay: Number(saved.min_daily_pay ?? effectiveMinDailyPay) || 0,
+            minimum_type: effectiveMinimumType,
+            min_daily_hours: effectiveMinDailyHours,
+            min_daily_pay: effectiveMinDailyPay,
             reported_hours: Number(saved.reported_hours ?? reportedHours),
             reported_shifts: Number(saved.reported_shifts ?? wEntries.length),
             reported_km: Number(saved.reported_km ?? totalKm),
@@ -1810,7 +1879,6 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         ? "pending"
         : "paid";
     if (docKind === "proforma" && paymentStatus === "paid") {
-      // חשבון עסקה הוא מעצם טבעו מסמך דרישת תשלום לפני חשבונית מס
       paymentStatus = "pending";
     }
 
@@ -2426,10 +2494,19 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
       body.hourly_rate !== undefined && body.hourly_rate !== null && body.hourly_rate !== ""
         ? Math.max(0, toMoney(body.hourly_rate))
         : null;
+    const parsedMinDailyHours =
+      body.min_daily_hours !== undefined && body.min_daily_hours !== null && body.min_daily_hours !== ""
+        ? Math.max(0, Math.round(Number(body.min_daily_hours) * 100) / 100)
+        : 0;
     const parsedMinDailyPay =
       body.min_daily_pay !== undefined && body.min_daily_pay !== null && body.min_daily_pay !== ""
         ? Math.max(0, toMoney(body.min_daily_pay))
-        : null;
+        : 0;
+    const parsedMinimumType = normalizeMinimumType(
+      body.minimum_type,
+      parsedMinDailyHours,
+      parsedMinDailyPay,
+    );
 
     if (body.save_worker_rates === true) {
       const crewId = toUuidOrNull(body.crew_member_id);
@@ -2439,9 +2516,11 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
           .query(
             `UPDATE public.crew_members
              SET hourly_rate = COALESCE($1, hourly_rate),
-                 min_daily_pay = $2
-             WHERE id = $3::uuid`,
-            [parsedHourlyRate, parsedMinDailyPay, crewId],
+                 minimum_type = $2,
+                 min_daily_hours = $3,
+                 min_daily_pay = $4
+             WHERE id = $5::uuid`,
+            [parsedHourlyRate, parsedMinimumType, parsedMinDailyHours, parsedMinDailyPay, crewId],
           )
           .catch(() => null);
       }
@@ -2450,9 +2529,11 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
           .query(
             `UPDATE public.profiles
              SET hourly_rate = COALESCE($1, hourly_rate),
-                 min_daily_pay = $2
-             WHERE id = $3::uuid`,
-            [parsedHourlyRate, parsedMinDailyPay, profileId],
+                 minimum_type = $2,
+                 min_daily_hours = $3,
+                 min_daily_pay = $4
+             WHERE id = $5::uuid`,
+            [parsedHourlyRate, parsedMinimumType, parsedMinDailyHours, parsedMinDailyPay, profileId],
           )
           .catch(() => null);
       }
@@ -2574,14 +2655,16 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
     await db.query(
       `INSERT INTO public.accounting_employee_payrolls (
          id, month_key, worker_key, user_id, crew_member_id, worker_name,
-         employment_type, reported_hours, reported_shifts, reported_km, hourly_rate, min_daily_pay,
+         employment_type, reported_hours, reported_shifts, reported_km,
+         hourly_rate, minimum_type, min_daily_hours, min_daily_pay,
          base_gross, employer_cost, travel_and_additions, total_cost,
          invoice_number, status, expense_id, notes, updated_by_name, updated_at
        ) VALUES (
          $1::uuid, $2, $3, $4, $5::uuid, $6,
-         $7, $8, $9, $10, $11, $12,
-         $13, $14, $15, $16,
-         $17, $18, $19::uuid, $20, $21, now()
+         $7, $8, $9, $10,
+         $11, $12, $13, $14,
+         $15, $16, $17, $18,
+         $19, $20, $21::uuid, $22, $23, now()
        )
        ON CONFLICT (month_key, worker_key) DO UPDATE SET
          employment_type = EXCLUDED.employment_type,
@@ -2589,6 +2672,8 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
          reported_shifts = EXCLUDED.reported_shifts,
          reported_km = EXCLUDED.reported_km,
          hourly_rate = EXCLUDED.hourly_rate,
+         minimum_type = EXCLUDED.minimum_type,
+         min_daily_hours = EXCLUDED.min_daily_hours,
          min_daily_pay = EXCLUDED.min_daily_pay,
          base_gross = EXCLUDED.base_gross,
          employer_cost = EXCLUDED.employer_cost,
@@ -2612,6 +2697,8 @@ export async function handleExpensesHubApi({ method, path, url, json, db, caller
         Number(body.reported_shifts || 0),
         Number(body.reported_km || 0),
         parsedHourlyRate,
+        parsedMinimumType,
+        parsedMinDailyHours,
         parsedMinDailyPay,
         baseGross,
         employerCost,
