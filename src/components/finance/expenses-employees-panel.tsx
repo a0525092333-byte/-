@@ -36,7 +36,7 @@ import {
   prepareExpenseFilePayload,
   type ExpensePaymentMethod,
 } from "@/components/finance/expenses-ledger-panel";
-import type { CrewMember, EventRow } from "@/lib/types";
+import type { CrewMember, DailyMinimumType, EventRow } from "@/lib/types";
 
 export type WorkerEmploymentType = "payslip" | "freelancer_vat" | "freelancer_exempt";
 
@@ -52,6 +52,8 @@ export type SavedWorkerPayroll = {
   reported_shifts: number;
   reported_km: number;
   hourly_rate: number | null;
+  minimum_type?: DailyMinimumType | null;
+  min_daily_hours?: number | null;
   min_daily_pay?: number | null;
   base_gross: number;
   employer_cost: number;
@@ -74,6 +76,8 @@ export type EmployeeMonthlyRow = {
   phone: string | null;
   is_active: boolean;
   hourly_rate: number;
+  minimum_type?: DailyMinimumType;
+  min_daily_hours?: number;
   min_daily_pay: number;
   km_rate: number;
   reported_hours: number;
@@ -126,6 +130,21 @@ const EMPLOYMENT_TYPE_LABELS: Record<WorkerEmploymentType, string> = {
   freelancer_vat: "פרילנסר — חשבונית מס (+18% מע״מ)",
   freelancer_exempt: "פרילנסר — עוסק פטור (0% מע״מ)",
 };
+
+function computeDailyFloor(
+  minType: DailyMinimumType,
+  hourlyRate: number,
+  minDailyHours: number,
+  minDailyPay: number,
+): number {
+  if (minType === "hours") {
+    return hourlyRate > 0 ? Math.max(0, minDailyHours) * hourlyRate : 0;
+  }
+  if (minType === "amount") {
+    return Math.max(0, minDailyPay);
+  }
+  return 0;
+}
 
 export function ExpensesEmployeesPanel({
   events,
@@ -623,9 +642,6 @@ export function ExpensesEmployeesPanel({
           <Loader2 className="size-4 animate-spin" /> טוען נתוני שעות, שיבוצים והחזרי עובדים…
         </div>
       ) : subView === "payroll" ? (
-        /* ================================================================= */
-        /* תת-תצוגה 1: ריכוז שכר חודשי וחשבוניות פרילנסרים                    */
-        /* ================================================================= */
         <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
           {!filteredWorkers.length ? (
             <div className="py-10">
@@ -667,10 +683,21 @@ export function ExpensesEmployeesPanel({
                     const estimatedTotal = w.estimated_base_pay + w.estimated_travel_and_additions;
                     const minTopup = Number(w.estimated_minimum_topup || 0);
                     const minDays = Number(w.minimum_days_count || 0);
+                    const minType: DailyMinimumType = p?.minimum_type || w.minimum_type || "none";
+                    const minHours = Number(p?.min_daily_hours ?? w.min_daily_hours ?? 0) || 0;
+                    const minPay = Number(p?.min_daily_pay ?? w.min_daily_pay ?? 0) || 0;
+
+                    const minLabel =
+                      minType === "hours" && minHours > 0
+                        ? `מינימום ${minHours} שעות/יום`
+                        : minType === "amount" && minPay > 0
+                          ? `מינימום ${money(minPay)}/יום`
+                          : minPay > 0
+                            ? `מינימום ${money(minPay)}/יום`
+                            : "";
 
                     return (
                       <tr key={w.worker_key} className="transition-colors hover:bg-muted/35">
-                        {/* שם עובד ומסלול */}
                         <td className="border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs font-extrabold text-foreground">{w.worker_name}</span>
@@ -688,11 +715,10 @@ export function ExpensesEmployeesPanel({
                           <p className="mt-0.5 text-[11px] text-muted-foreground">
                             {w.role_label}
                             {w.hourly_rate > 0 ? ` · ${money(w.hourly_rate)}/שעה` : ""}
-                            {w.min_daily_pay > 0 ? ` · מינימום ${money(w.min_daily_pay)}/יום` : ""}
+                            {minLabel ? ` · ${minLabel}` : ""}
                           </p>
                         </td>
 
-                        {/* שעות ומשמרות */}
                         <td className="border-b border-border/70 px-3 py-2.5 align-middle">
                           {w.reported_shifts > 0 ? (
                             <div>
@@ -708,7 +734,6 @@ export function ExpensesEmployeesPanel({
                           )}
                         </td>
 
-                        {/* ימי שיבוץ בלוח וק״מ */}
                         <td className="max-w-[250px] border-b border-border/70 px-3 py-2.5 align-middle">
                           <div className="space-y-0.5">
                             {w.dispatch_days > 0 ? (
@@ -734,7 +759,6 @@ export function ExpensesEmployeesPanel({
                           </div>
                         </td>
 
-                        {/* תחשיב / סכום סופי */}
                         <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 align-middle">
                           {p ? (
                             <div>
@@ -763,7 +787,6 @@ export function ExpensesEmployeesPanel({
                           )}
                         </td>
 
-                        {/* סטטוס */}
                         <td className="border-b border-border/70 px-3 py-2.5 text-center align-middle">
                           {p?.status === "posted" ? (
                             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-900">
@@ -781,7 +804,6 @@ export function ExpensesEmployeesPanel({
                           )}
                         </td>
 
-                        {/* פעולה */}
                         <td className="whitespace-nowrap border-b border-border/70 px-3 py-2.5 text-center align-middle">
                           <Button
                             type="button"
@@ -814,9 +836,6 @@ export function ExpensesEmployeesPanel({
           )}
         </div>
       ) : (
-        /* ================================================================= */
-        /* תת-תצוגה 2: קופת החזרים לעובדים (אש״ל, חניה וקניות בשטח)          */
-        /* ================================================================= */
         <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
           {!filteredReimbursements.length ? (
             <div className="py-10">
@@ -960,7 +979,6 @@ export function ExpensesEmployeesPanel({
         </div>
       )}
 
-      {/* חלון סגירת שכר / חשבונית פרילנסר לעובד */}
       <WorkerPayrollDialog
         worker={editingWorker}
         monthKey={monthKey}
@@ -971,7 +989,6 @@ export function ExpensesEmployeesPanel({
         onSaved={refreshAll}
       />
 
-      {/* חלון אישור החזר לעובד ורישום ביומן ההוצאות */}
       <ApproveReimbursementDialog
         reimbursement={payingReimb}
         onOpenChange={(v) => {
@@ -980,7 +997,6 @@ export function ExpensesEmployeesPanel({
         onSaved={refreshAll}
       />
 
-      {/* חלון יצירת החזר ידני לעובד */}
       <ManualReimbursementDialog
         open={manualReimbOpen}
         onOpenChange={setManualReimbOpen}
@@ -989,7 +1005,6 @@ export function ExpensesEmployeesPanel({
         onSaved={refreshAll}
       />
 
-      {/* חלון צפייה בצילום קבלה משעון הנוכחות */}
       <Dialog
         open={Boolean(viewingReceiptId)}
         onOpenChange={(v) => {
@@ -1058,6 +1073,8 @@ function WorkerPayrollDialog({
 
   const [employmentType, setEmploymentType] = useState<WorkerEmploymentType>("payslip");
   const [hourlyRateInput, setHourlyRateInput] = useState("");
+  const [minimumTypeInput, setMinimumTypeInput] = useState<DailyMinimumType>("none");
+  const [minDailyHoursInput, setMinDailyHoursInput] = useState("");
   const [minDailyPayInput, setMinDailyPayInput] = useState("");
   const [saveWorkerRates, setSaveWorkerRates] = useState(true);
   const [baseGross, setBaseGross] = useState("");
@@ -1081,13 +1098,25 @@ function WorkerPayrollDialog({
     setPendingFile(null);
     const p = worker.payroll;
     const initRate = p?.hourly_rate && p.hourly_rate > 0 ? p.hourly_rate : worker.hourly_rate;
+    const initHours =
+      p?.min_daily_hours !== undefined && p?.min_daily_hours !== null
+        ? Number(p.min_daily_hours)
+        : Number(worker.min_daily_hours || 0);
     const initMin =
       p?.min_daily_pay !== undefined && p?.min_daily_pay !== null
         ? Number(p.min_daily_pay)
         : Number(worker.min_daily_pay || 0);
 
+    let initType: DailyMinimumType = p?.minimum_type || worker.minimum_type || "none";
+    if (initType === "none") {
+      if (initHours > 0) initType = "hours";
+      else if (initMin > 0) initType = "amount";
+    }
+
     setEmploymentType(p?.employment_type || "payslip");
     setHourlyRateInput(initRate > 0 ? String(initRate) : "");
+    setMinimumTypeInput(initType);
+    setMinDailyHoursInput(initHours > 0 ? String(initHours) : "");
     setMinDailyPayInput(initMin > 0 ? String(initMin) : "");
     setSaveWorkerRates(true);
 
@@ -1114,23 +1143,25 @@ function WorkerPayrollDialog({
   function recalculateFromRates() {
     if (!worker) return;
     const r = Math.max(0, Number(hourlyRateInput) || 0);
-    const minDay = Math.max(0, Number(minDailyPayInput) || 0);
+    const minHours = Math.max(0, Number(minDailyHoursInput) || 0);
+    const minPay = Math.max(0, Number(minDailyPayInput) || 0);
     const hrs = Number(worker.reported_hours || 0);
     const shifts = Math.max(1, Number(worker.reported_shifts || 0));
 
     const hourlyTotal = r > 0 ? hrs * r : 0;
+    const floorPerShift = computeDailyFloor(minimumTypeInput, r, minHours, minPay);
     const avgHoursPerShift = shifts > 0 ? hrs / shifts : 0;
     const avgHourlyPayPerShift = avgHoursPerShift * r;
     const topup =
-      minDay > 0 && shifts > 0 && avgHourlyPayPerShift < minDay
-        ? (minDay - avgHourlyPayPerShift) * shifts
+      floorPerShift > 0 && shifts > 0 && avgHourlyPayPerShift < floorPerShift
+        ? (floorPerShift - avgHourlyPayPerShift) * shifts
         : 0;
     const calcBase = Math.round((hourlyTotal + topup) * 100) / 100;
     setBaseGross(String(calcBase));
     toast.success(
       topup > 0
         ? `חושב ${money(calcBase)} (כולל ~${money(topup)} השלמת מינימום יומי)`
-        : `חושב ${money(calcBase)} לפי ${hrs} שעות × ${money(r)}`,
+        : `חושב ${money(calcBase)} לפי ${hrs} שעות × ${money(r)} (ללא השלמת מינימום)`,
     );
   }
 
@@ -1181,6 +1212,8 @@ function WorkerPayrollDialog({
         reported_shifts: worker.reported_shifts,
         reported_km: worker.reported_km,
         hourly_rate: hourlyRateInput !== "" ? Number(hourlyRateInput) : worker.hourly_rate,
+        minimum_type: minimumTypeInput,
+        min_daily_hours: minDailyHoursInput !== "" ? Number(minDailyHoursInput) : 0,
         min_daily_pay: minDailyPayInput !== "" ? Number(minDailyPayInput) : 0,
         save_worker_rates: saveWorkerRates,
         base_gross: Number(baseGross) || 0,
@@ -1254,7 +1287,6 @@ function WorkerPayrollDialog({
     >
       {worker ? (
         <div className="space-y-4">
-          {/* תקציר נתוני אמת משעון הנוכחות ולוח השיבוץ */}
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950">
             <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold">
               <span>סיכום נתוני החודש במערכת עבור {worker.worker_name}:</span>
@@ -1274,10 +1306,11 @@ function WorkerPayrollDialog({
             ) : null}
           </div>
 
-          {/* הסכם שכר: תעריף שעתי + מינימום ליום עבודה */}
           <div className="space-y-2.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-black text-amber-950">הסכם שכר לעובד (תעריף שעתי ומינימום יומי)</span>
+              <span className="text-xs font-black text-amber-950">
+                הסכם שכר לעובד (תעריף שעתי ומסלול מינימום יומי)
+              </span>
               {worker.reported_hours > 0 ? (
                 <Button
                   type="button"
@@ -1290,7 +1323,7 @@ function WorkerPayrollDialog({
                 </Button>
               ) : null}
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <Field label="תעריף שעתי (₪)" htmlFor="wp-rate">
                 <Input
                   id="wp-rate"
@@ -1300,23 +1333,63 @@ function WorkerPayrollDialog({
                   inputMode="decimal"
                   value={hourlyRateInput}
                   onChange={(e) => setHourlyRateInput(e.target.value)}
-                  placeholder="לדוגמה: 50"
+                  placeholder="לדוגמה: 55"
                   className="num h-9 bg-white font-bold"
                 />
               </Field>
-              <Field label="מינימום ליום עבודה (₪)" htmlFor="wp-min-day" hint="0 = ללא מינימום יומי">
-                <Input
-                  id="wp-min-day"
-                  type="number"
-                  min="0"
-                  step="any"
-                  inputMode="decimal"
-                  value={minDailyPayInput}
-                  onChange={(e) => setMinDailyPayInput(e.target.value)}
-                  placeholder="לדוגמה: 300"
-                  className="num h-9 bg-white font-bold"
-                />
+              <Field label="סוג מינימום יומי" htmlFor="wp-min-type">
+                <Select
+                  id="wp-min-type"
+                  value={minimumTypeInput}
+                  onChange={(e) => setMinimumTypeInput(e.target.value as DailyMinimumType)}
+                  className="h-9 bg-white font-bold"
+                >
+                  <option value="none">ללא מינימום יומי</option>
+                  <option value="hours">מינימום שעות ליום</option>
+                  <option value="amount">מינימום סכום ליום (₪)</option>
+                </Select>
               </Field>
+              {minimumTypeInput === "hours" ? (
+                <Field
+                  label="מינימום שעות ליום"
+                  htmlFor="wp-min-hours"
+                  hint={
+                    Number(hourlyRateInput) > 0 && Number(minDailyHoursInput) > 0
+                      ? `רצפה: ${money(Number(hourlyRateInput) * Number(minDailyHoursInput))}`
+                      : undefined
+                  }
+                >
+                  <Input
+                    id="wp-min-hours"
+                    type="number"
+                    min="0"
+                    step="any"
+                    inputMode="decimal"
+                    value={minDailyHoursInput}
+                    onChange={(e) => setMinDailyHoursInput(e.target.value)}
+                    placeholder="לדוגמה: 6"
+                    className="num h-9 bg-white font-bold"
+                  />
+                </Field>
+              ) : minimumTypeInput === "amount" ? (
+                <Field label="מינימום ליום עבודה (₪)" htmlFor="wp-min-day">
+                  <Input
+                    id="wp-min-day"
+                    type="number"
+                    min="0"
+                    step="any"
+                    inputMode="decimal"
+                    value={minDailyPayInput}
+                    onChange={(e) => setMinDailyPayInput(e.target.value)}
+                    placeholder="לדוגמה: 300"
+                    className="num h-9 bg-white font-bold"
+                  />
+                </Field>
+              ) : (
+                <div className="flex items-center rounded-lg border border-amber-200/80 bg-white/70 px-3 text-[11px] text-muted-foreground">
+                  חישוב לפי שעות בפועל בלבד
+                </div>
+              )}
             </div>
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-bold text-amber-950">
               <input
@@ -1468,7 +1541,6 @@ function WorkerPayrollDialog({
             </div>
           )}
 
-          {/* סיכום עלות לחברה */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
             <div className="space-y-0.5">
               <span className="font-extrabold text-slate-900">סה״כ יירשם ביומן ההוצאות:</span>
