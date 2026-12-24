@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import { Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle, ArrowLeft, Ban, Car, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
-  Clock, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
-  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Trash2, Truck, X,
+  AlertTriangle, ArrowLeft, Ban, Car, Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
+  Clock, Copy, Crown, FileText, Maximize2, MessageCircle, Minimize2, PackagePlus,
+  PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, RotateCcw, Send, Trash2, Truck, Users, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
@@ -15,7 +15,7 @@ import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/li
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
-import { ConfirmDialog } from "@/components/ui/overlay";
+import { ConfirmDialog, Dialog } from "@/components/ui/overlay";
 import { ErrorState, NoAccess, PageSkeleton } from "@/components/shared";
 import { dateKey, dateShort, sameDisplayName, timeShort, todayISO, weekdayShort } from "@/lib/format";
 import { isFullScope } from "@/lib/scope";
@@ -195,6 +195,126 @@ function groupDayTasksByEvent(dayTasks: DispatchTask[], dayDate: string): DayEve
   return out;
 }
 
+function buildConsolidatedTaskWhatsappMessage(params: {
+  task: DispatchTask;
+  crewRows: DispatchTaskCrew[];
+  eventsMap: Map<string, EventRow>;
+  clientsMap: Map<string, string>;
+  crewMap: Map<string, CrewMember>;
+  vehicleMap: Map<string, CompanyVehicle>;
+  origin: string;
+}): string {
+  const { task, crewRows, eventsMap, clientsMap, crewMap, vehicleMap, origin } = params;
+  const taskTypes = getTaskTypes(task);
+  const typesLabel = formatTaskTypesLabel(taskTypes);
+  const linkedEvent = task.event_id ? eventsMap.get(task.event_id) : undefined;
+  const rolloverEvent = task.rollover_to_event_id ? eventsMap.get(task.rollover_to_event_id) : undefined;
+
+  const baseTitle = taskDisplayTitle(task, eventsMap);
+  const clientName = linkedEvent?.client_id ? clientsMap.get(linkedEvent.client_id)?.trim() || "" : "";
+  const venue = linkedEvent?.venue?.trim() || "";
+  const address = linkedEvent?.address?.trim() || "";
+  const subLoc = task.sub_location?.trim() || "";
+
+  const wh = normalizeHm(task.warehouse_time);
+  const st = normalizeHm(task.start_time);
+  const en = normalizeHm(task.end_time);
+
+  const primaryVehicleName = task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name || "" : "";
+  const vehicleNames = [
+    primaryVehicleName || null,
+    ...(task.extra_vehicle_ids ?? []).map((vid) => vehicleMap.get(vid)?.name || null),
+  ].filter((v): v is string => Boolean(v));
+
+  const lines: string[] = [
+    "📋 *סידור עבודה למשימה — נס מולטימדיה*",
+    `📅 *${weekdayShort(task.task_date)} · ${dateShort(task.task_date)}*`,
+    `🔧 *סוג משימה:* ${typesLabel}`,
+    `📌 *אירוע / משימה:* ${baseTitle}${clientName && !sameDisplayName(clientName, baseTitle) ? ` (${clientName})` : ""}`,
+  ];
+
+  const locationParts = [
+    venue && !sameDisplayName(venue, baseTitle) ? venue : null,
+    subLoc && !sameDisplayName(subLoc, venue) && !sameDisplayName(subLoc, baseTitle) ? subLoc : null,
+  ].filter(Boolean);
+  if (locationParts.length > 0) {
+    lines.push(`📍 *מיקום / זירה:* ${locationParts.join(" · ")}`);
+  }
+  if (address) {
+    lines.push(`🧭 *כתובת:* ${address}`);
+  }
+  if (rolloverEvent) {
+    lines.push(
+      `🔄 *גלגול ציוד אל:* ${rolloverEvent.title || rolloverEvent.venue || "אירוע יעד"} (${dateShort(rolloverEvent.event_date)})`,
+    );
+  }
+
+  if (wh || st || en) {
+    lines.push("", "⏰ *לו״ז משימה:*");
+    if (wh) lines.push(`• הגעה למחסן: *${wh}*`);
+    if (st) lines.push(`• תחילת עבודה/אירוע: *${st}*`);
+    if (en) lines.push(`• סיום משוער: *${en}*`);
+  }
+
+  if (vehicleNames.length > 0) {
+    lines.push("", `🚚 *רכבים:* ${vehicleNames.join(" + ")}`);
+  }
+
+  if (crewRows.length > 0) {
+    const sortedCrew = [...crewRows].sort((a, b) => {
+      const aLead = a.task_roles?.some((r) => r.includes("ראש צוות")) ? 1 : 0;
+      const bLead = b.task_roles?.some((r) => r.includes("ראש צוות")) ? 1 : 0;
+      if (bLead !== aLead) return bLead - aLead;
+      const aName = crewMap.get(a.crew_member_id)?.full_name ?? "";
+      const bName = crewMap.get(b.crew_member_id)?.full_name ?? "";
+      return aName.localeCompare(bName, "he");
+    });
+
+    lines.push("", `👥 *צוות המשימה (${sortedCrew.length}):*`);
+    for (const row of sortedCrew) {
+      const member = crewMap.get(row.crew_member_id);
+      const name = member?.full_name || "איש צוות";
+      const isLead = row.task_roles?.some((r) => r.includes("ראש צוות"));
+      const roles = row.task_roles?.length ? ` (${row.task_roles.join(" · ")})` : "";
+      let rideNote = "";
+      if (row.uses_personal_car) {
+        rideNote = " · 🚗 רכב אישי";
+      } else if (row.rides_with_member_id) {
+        const driverName = crewMap.get(row.rides_with_member_id)?.full_name;
+        if (driverName) rideNote = ` · נוסע עם ${driverName}`;
+      } else if (row.assigned_vehicle_id) {
+        const assignedVeh = vehicleMap.get(row.assigned_vehicle_id)?.name;
+        if (assignedVeh) rideNote = ` · נוסע ב-${assignedVeh}`;
+      } else if (primaryVehicleName && vehicleNames.length > 1) {
+        rideNote = ` · נוסע ב-${primaryVehicleName}`;
+      }
+      const pNote = row.personal_note?.trim() ? ` — דגש: ${row.personal_note.trim()}` : "";
+      lines.push(`• ${isLead ? "★ " : ""}${name}${roles}${rideNote}${pNote}`);
+    }
+  }
+
+  const eqNotes = task.equipment_notes?.trim();
+  const opsNotes = cleanTaskOpsNotes(task.ops_notes).trim();
+  if (eqNotes || opsNotes) {
+    lines.push("");
+    if (eqNotes) lines.push(`📦 *דגשי ציוד:* ${eqNotes}`);
+    if (opsNotes) lines.push(`📝 *הערות תפעול:* ${opsNotes}`);
+  }
+
+  if (task.event_id) {
+    lines.push("", `📄 דוח אירוע: ${origin}/events/${task.event_id}/crew-sheet`);
+  }
+
+  return lines.join("\n");
+}
+
+function formatSentTimeShort(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "נשלח";
+  return d.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+}
+
 type CrewDraftRow = {
   crew_member_id: string;
   task_roles: string[];
@@ -355,22 +475,30 @@ export function OfficeBoard() {
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DispatchTask | null>(null);
   const [waDialogOpen, setWaDialogOpen] = useState(false);
+  const [taskWaTargetId, setTaskWaTargetId] = useState<string | null>(null);
+  const [taskWaFallback, setTaskWaFallback] = useState<{
+    task: DispatchTask;
+    crew: DispatchTaskCrew[];
+  } | null>(null);
   const [unavailOpen, setUnavailOpen] = useState(false);
   const [unavailMemberId, setUnavailMemberId] = useState<string | null>(null);
   const [inspectMember, setInspectMember] = useState<CrewMember | null>(null);
   const [eqChangeEvent, setEqChangeEvent] = useState<{ id: string; title: string } | null>(null);
 
   useEffect(() => {
-    setEditingActive("office-board-modal", editorOpen || waDialogOpen || unavailOpen || Boolean(eqChangeEvent));
+    setEditingActive(
+      "office-board-modal",
+      editorOpen || waDialogOpen || Boolean(taskWaTargetId) || unavailOpen || Boolean(eqChangeEvent),
+    );
     return () => setEditingActive("office-board-modal", false);
-  }, [editorOpen, waDialogOpen, unavailOpen, eqChangeEvent]);
+  }, [editorOpen, waDialogOpen, taskWaTargetId, unavailOpen, eqChangeEvent]);
 
   useEffect(() => {
     if (!editorOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !saving) {
+      if (e.key === "Escape" && !saving && !taskWaTargetId) {
         setPendingSwitch(null);
         setEditorOpen(false);
       }
@@ -380,7 +508,7 @@ export function OfficeBoard() {
       document.body.style.overflow = prevOverflow;
       document.removeEventListener("keydown", onKey);
     };
-  }, [editorOpen, saving]);
+  }, [editorOpen, saving, taskWaTargetId]);
 
   useEffect(() => {
     setLiveConnected(isLiveSyncConnected());
@@ -490,7 +618,7 @@ export function OfficeBoard() {
 
   useEffect(() => {
     const onWake = () => {
-      if (document.visibilityState === "visible" && !editorOpen) {
+      if (document.visibilityState === "visible" && !editorOpen && !taskWaTargetId) {
         refreshAll();
       }
     };
@@ -500,7 +628,7 @@ export function OfficeBoard() {
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [editorOpen]);
+  }, [editorOpen, taskWaTargetId]);
 
   const initialLoading =
     (!eventsQ.data && eventsQ.isLoading) ||
@@ -653,6 +781,13 @@ export function OfficeBoard() {
     setEditorOpen(true);
   }
 
+  function openTaskWaDialog(task: DispatchTask) {
+    if (!canEditBoard) return;
+    setSelectedDay(task.task_date);
+    setTaskWaFallback(null);
+    setTaskWaTargetId(task.id);
+  }
+
   const isFormDirty = editorOpen && serializeTaskForm(form) !== initialFormSig;
 
   function requestSwitchInModal(action: PendingSwitchAction) {
@@ -749,7 +884,10 @@ export function OfficeBoard() {
     }));
   }
 
-  async function saveTask(afterSaveSwitch?: PendingSwitchAction | null): Promise<boolean> {
+  async function saveTask(
+    afterSaveSwitch?: PendingSwitchAction | null,
+    opts?: { openWhatsappAfter?: boolean },
+  ): Promise<boolean> {
     if (!canEditBoard) return false;
     if (!form.event_id && !form.title_override.trim()) {
       toast.error("נא לבחור אירוע מהרשימה או להזין כותרת משימה חופשית");
@@ -757,8 +895,22 @@ export function OfficeBoard() {
     }
     setSaving(true);
     const id = form.id ?? crypto.randomUUID();
+    const nowIso = new Date().toISOString();
     const { primaryType, encodedOpsNotes } = encodeTaskOpsNotes(form.task_types, form.ops_notes);
     const hasRollover = form.task_types.includes("rollover");
+
+    const prevTask = form.id ? tasks.find((t) => t.id === form.id) ?? null : null;
+    const prevCrewByMember = new Map(
+      (form.id ? crewByTask.get(form.id) ?? [] : []).map((r) => [r.crew_member_id, r]),
+    );
+    const sameCoreSchedule =
+      Boolean(prevTask) &&
+      prevTask!.task_date === form.task_date &&
+      (prevTask!.event_id ?? "") === (form.event_id || "") &&
+      normalizeHm(prevTask!.warehouse_time) === normalizeHm(form.warehouse_time) &&
+      normalizeHm(prevTask!.start_time) === normalizeHm(form.start_time) &&
+      normalizeHm(prevTask!.end_time) === normalizeHm(form.end_time) &&
+      (prevTask!.sub_location?.trim() || "") === form.sub_location.trim();
 
     const payload = {
       id,
@@ -775,7 +927,7 @@ export function OfficeBoard() {
       extra_vehicle_ids: form.extra_vehicle_ids.filter((v) => v && v !== form.vehicle_id),
       equipment_notes: form.equipment_notes.trim() || null,
       ops_notes: encodedOpsNotes,
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
       ...(form.id ? {} : { created_by: user?.id ?? null }),
     };
 
@@ -783,24 +935,68 @@ export function OfficeBoard() {
     if (taskErr) { setSaving(false); toast.error("לא הצלחנו לשמור את המשימה"); return false; }
 
     await db.from("dispatch_task_crew").delete().eq("task_id", id);
+    let insertedCrewObjects: DispatchTaskCrew[] = [];
     if (form.crew.length) {
-      const crewRows = form.crew.map((c) => ({
-        id: crypto.randomUUID(),
-        task_id: id,
-        crew_member_id: c.crew_member_id,
-        task_roles: c.task_roles,
-        uses_personal_car: c.uses_personal_car,
-        assigned_vehicle_id: !c.uses_personal_car && !c.rides_with_member_id && c.assigned_vehicle_id ? c.assigned_vehicle_id : null,
-        rides_with_member_id: !c.uses_personal_car && c.rides_with_member_id ? c.rides_with_member_id : null,
-        personal_note: c.personal_note.trim() || null,
-      }));
+      const crewRows = form.crew.map((c) => {
+        const prevRow = prevCrewByMember.get(c.crew_member_id);
+        const keepSentStamp =
+          sameCoreSchedule &&
+          prevRow?.whatsapp_sent_at &&
+          Boolean(prevRow.uses_personal_car) === Boolean(c.uses_personal_car) &&
+          (prevRow.personal_note?.trim() || "") === c.personal_note.trim()
+            ? prevRow.whatsapp_sent_at
+            : null;
+        return {
+          id: crypto.randomUUID(),
+          task_id: id,
+          crew_member_id: c.crew_member_id,
+          task_roles: c.task_roles,
+          uses_personal_car: c.uses_personal_car,
+          assigned_vehicle_id: !c.uses_personal_car && !c.rides_with_member_id && c.assigned_vehicle_id ? c.assigned_vehicle_id : null,
+          rides_with_member_id: !c.uses_personal_car && c.rides_with_member_id ? c.rides_with_member_id : null,
+          personal_note: c.personal_note.trim() || null,
+          whatsapp_sent_at: keepSentStamp,
+        };
+      });
       const { error: crewErr } = await db.from("dispatch_task_crew").insert(crewRows);
       if (crewErr) { setSaving(false); toast.error("המשימה נשמרה אך שמירת הצוות נכשלה"); return false; }
+      insertedCrewObjects = crewRows.map((r) => ({ ...r, created_at: nowIso }));
     }
 
     setSaving(false);
     toast.success(form.id ? "משימת התפעול עודכנה" : "משימת התפעול נוספה ללוח");
     refreshAll();
+
+    if (opts?.openWhatsappAfter) {
+      const savedTaskObj: DispatchTask = {
+        id,
+        event_id: payload.event_id,
+        rollover_to_event_id: payload.rollover_to_event_id,
+        task_date: payload.task_date,
+        task_type: payload.task_type,
+        title_override: payload.title_override,
+        sub_location: payload.sub_location,
+        warehouse_time: payload.warehouse_time,
+        start_time: payload.start_time,
+        end_time: payload.end_time,
+        vehicle_id: payload.vehicle_id,
+        extra_vehicle_ids: payload.extra_vehicle_ids,
+        route_group_id: prevTask?.route_group_id ?? null,
+        route_order: prevTask?.route_order ?? 0,
+        equipment_notes: payload.equipment_notes,
+        ops_notes: payload.ops_notes,
+        sort_order: prevTask?.sort_order ?? 0,
+        created_by: prevTask?.created_by ?? user?.id ?? null,
+        created_at: prevTask?.created_at ?? nowIso,
+        updated_at: nowIso,
+      };
+      setSelectedDay(payload.task_date);
+      setPendingSwitch(null);
+      setEditorOpen(false);
+      setTaskWaFallback({ task: savedTaskObj, crew: insertedCrewObjects });
+      setTaskWaTargetId(id);
+      return true;
+    }
 
     if (afterSaveSwitch) {
       if (afterSaveSwitch.kind === "edit") {
@@ -826,18 +1022,17 @@ export function OfficeBoard() {
     refreshAll();
   }
 
-  function sendSingleTaskWa(task: DispatchTask) {
-    if (!canEditBoard) return;
-    const tc = crewByTask.get(task.id) ?? [];
-    if (!tc.length) { toast.error("טרם שובצו עובדים למשימה זו"); return; }
-    const lead = tc.find((c) => c.task_roles.some((r) => r.includes("ראש צוות"))) ?? tc[0];
-    const member = crewMap.get(lead.crew_member_id);
-    if (!member) return;
-    const origin = typeof window !== "undefined" ? window.location.origin : "https://www.nsmm.work";
-    const msg = buildWorkerDayWhatsappMessage({ member, dayDate: task.task_date, tasks: [task], crewByTask, eventsMap, crewMap, vehicleMap, origin });
-    const phone = normalizeWaPhone(member.phone);
-    if (phone) window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
-    else { navigator.clipboard.writeText(msg).catch(() => {}); toast.info(`ל-${member.full_name} אין טלפון מוגדר — ההודעה הועתקה ללוח`); }
+  function handleOpenWaFromModal() {
+    if (!canEditBoard || saving) return;
+    if (form.id && !isFormDirty) {
+      const existing = tasks.find((t) => t.id === form.id);
+      if (existing) {
+        setEditorOpen(false);
+        openTaskWaDialog(existing);
+        return;
+      }
+    }
+    void saveTask(null, { openWhatsappAfter: true });
   }
 
   function hasTaskConflict(task: DispatchTask): boolean {
@@ -1092,6 +1287,9 @@ export function OfficeBoard() {
             const taskTypes = getTaskTypes(task);
             const roundMeta = TASK_TYPE_META[taskTypes[0]];
             const tc = crewByTask.get(task.id) ?? [];
+            const sentCount = tc.filter((c) => Boolean(c.whatsapp_sent_at)).length;
+            const allSent = tc.length > 0 && sentCount === tc.length;
+            const someSent = sentCount > 0 && sentCount < tc.length;
             const vNames = [
               task.vehicle_id ? vehicleMap.get(task.vehicle_id)?.name : null,
               ...(task.extra_vehicle_ids ?? []).map((vid) => vehicleMap.get(vid)?.name),
@@ -1150,12 +1348,25 @@ export function OfficeBoard() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          sendSingleTaskWa(task);
+                          openTaskWaDialog(task);
                         }}
-                        className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
-                        title="שלח סבב זה בוואטסאפ לראש הצוות"
+                        className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-extrabold shadow-2xs transition-colors ${
+                          allSent
+                            ? "border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200"
+                            : someSent
+                              ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                              : "border-emerald-200 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100"
+                        }`}
+                        title={
+                          tc.length === 0
+                            ? "שליחת סידור עבודה בוואטסאפ למשימה זו"
+                            : allSent
+                              ? `סידור המשימה נשלח בוואטסאפ לכל הצוות (${sentCount}/${tc.length}) — לחץ לשליחה חוזרת או קבוצתית`
+                              : `שלח סידור עבודה בוואטסאפ למשימה זו (${sentCount}/${tc.length} נשלחו)`
+                        }
                       >
-                        <MessageCircle className="size-3" />
+                        <MessageCircle className="size-2.5" />
+                        <span>{allSent ? "נשלח ✓" : someSent ? `${sentCount}/${tc.length}` : "וואטסאפ"}</span>
                       </button>
                     ) : null}
                   </div>
@@ -1180,10 +1391,13 @@ export function OfficeBoard() {
                       const full = crewMap.get(c.crew_member_id)?.full_name ?? label;
                       const isLead = c.task_roles.some((r) => r.includes("ראש צוות"));
                       const carFlag = c.uses_personal_car ? " 🚗" : "";
+                      const sentFlag = c.whatsapp_sent_at ? " ✓" : "";
                       return (
                         <span
                           key={c.id}
-                          title={`${full}${c.task_roles.length ? ` — ${c.task_roles.join(" · ")}` : ""}`}
+                          title={`${full}${c.task_roles.length ? ` — ${c.task_roles.join(" · ")}` : ""}${
+                            c.whatsapp_sent_at ? ` (נשלח וואטסאפ ${formatSentTimeShort(c.whatsapp_sent_at)})` : ""
+                          }`}
                           className={`inline-flex items-center rounded px-1.5 py-0.2 text-[10.5px] font-semibold leading-snug ${
                             isLead
                               ? "bg-amber-100/95 text-amber-950 ring-1 ring-amber-300/70"
@@ -1193,6 +1407,7 @@ export function OfficeBoard() {
                           {isLead ? "★ " : ""}
                           {label}
                           {carFlag}
+                          {sentFlag ? <span className="ms-0.5 text-[9.5px] font-black text-emerald-700">✓</span> : null}
                         </span>
                       );
                     })}
@@ -1219,6 +1434,24 @@ export function OfficeBoard() {
   const modalDayDate = form.task_date || selectedDay || todayISO();
   const modalDayTasks = tasksByDay.get(modalDayDate) ?? [];
   const modalDayUnavail = unavail.filter((u) => u.unavailable_date === modalDayDate);
+
+  const activeWaTask = taskWaTargetId
+    ? tasks.find((t) => t.id === taskWaTargetId) ??
+      (taskWaFallback?.task.id === taskWaTargetId ? taskWaFallback.task : null)
+    : null;
+  const activeWaCrew = taskWaTargetId
+    ? (crewByTask.get(taskWaTargetId)?.length
+        ? crewByTask.get(taskWaTargetId)!
+        : taskWaFallback?.task.id === taskWaTargetId
+          ? taskWaFallback.crew
+          : [])
+    : [];
+  const activeWaDayTasks = activeWaTask
+    ? (() => {
+        const dayList = tasksByDay.get(activeWaTask.task_date) ?? [];
+        return dayList.some((t) => t.id === activeWaTask.id) ? dayList : [activeWaTask, ...dayList];
+      })()
+    : [];
 
   return (
     <div className="space-y-2">
@@ -1302,8 +1535,27 @@ export function OfficeBoard() {
             </Button>
 
             {canEditBoard ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 border-emerald-300 bg-emerald-50/85 text-xs font-extrabold text-emerald-900 hover:bg-emerald-100"
+                onClick={() => {
+                  if (!selectedDayTasks.length) {
+                    toast.info("אין משימות משובצות ביום הנבחר — לחץ על וואטסאפ בכרטיס של כל משימה בלוח");
+                    return;
+                  }
+                  openTaskWaDialog(selectedDayTasks[0]);
+                }}
+                title="שליחת סידור עבודה בוואטסאפ לכל משימה בנפרד"
+              >
+                <MessageCircle className="size-3.5 text-emerald-700" /> סידור לפי משימה ({selectedDayTasks.length})
+              </Button>
+            ) : null}
+
+            {canEditBoard ? (
               <Button type="button" size="sm" className="h-8 bg-emerald-600 text-xs text-white hover:bg-emerald-700" onClick={() => setWaDialogOpen(true)}>
-                <MessageCircle className="size-3.5" /> שלח סידור ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
+                <MessageCircle className="size-3.5" /> שלח סידור יומי ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)})
               </Button>
             ) : null}
 
@@ -1628,7 +1880,6 @@ export function OfficeBoard() {
                       key={dayDate}
                       className={`space-y-1.5 ${dayIdx > 0 ? "mt-3.5 border-t-2 border-slate-300 pt-3" : ""}`}
                     >
-                      {/* שורת הפרדה בולטת ומודגשת בין הימים */}
                       <button
                         type="button"
                         onClick={() => {
@@ -1639,7 +1890,7 @@ export function OfficeBoard() {
                       >
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-black tracking-wide">
-                             {weekdayShort(dayDate)} · {dateShort(dayDate)}
+                            {weekdayShort(dayDate)} · {dateShort(dayDate)}
                           </span>
                           {isDayToday ? (
                             <span className="rounded bg-white/25 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
@@ -1701,7 +1952,6 @@ export function OfficeBoard() {
                               </div>
                             </div>
 
-                            {/* שם הלקוח מודגש ובולט לעין */}
                             <div className="mt-1.5 flex items-center gap-1.5 rounded-md border border-indigo-200/90 bg-indigo-50/90 px-2 py-1">
                               <span className="shrink-0 text-[10px] font-bold text-indigo-700">לקוח:</span>
                               <p className="truncate text-[13px] leading-snug font-black text-indigo-950" title={primaryClientName}>
@@ -1773,7 +2023,6 @@ export function OfficeBoard() {
                 aria-label={!canEditBoard ? "פרטי משימת תפעול" : form.id ? "עריכת משימת תפעול ושיבוץ" : "משימת תפעול חדשה בלוח"}
                 className="relative z-10 flex max-h-[95dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:max-w-7xl sm:rounded-2xl"
               >
-                {/* כותרת קומפקטית בראש החלון */}
                 <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5 sm:px-5">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                     <h2 className="text-base font-extrabold text-foreground">
@@ -1797,7 +2046,6 @@ export function OfficeBoard() {
                   </button>
                 </div>
 
-                {/* סרגל עובדים ורכבים קבוע מתחת לכותרת — תמיד גלוי ולא נעלם בגלילה! */}
                 <TaskTopResourcesBar
                   form={form}
                   dayTasks={modalDayTasks}
@@ -1826,7 +2074,6 @@ export function OfficeBoard() {
                   }
                 />
 
-                {/* מתג מובייל */}
                 <div className="grid shrink-0 grid-cols-2 gap-1 border-b border-border bg-muted/40 p-1.5 lg:hidden">
                   <button
                     type="button"
@@ -1888,7 +2135,6 @@ export function OfficeBoard() {
                 ) : null}
 
                 <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
-                  {/* עמודה ימנית ב-RTL: טבלת כל משימות היום בגובה מלא ללא גלילות מיותרות */}
                   <aside
                     className={`${
                       mobileModalPane === "day" ? "flex" : "hidden"
@@ -1910,7 +2156,6 @@ export function OfficeBoard() {
                     />
                   </aside>
 
-                  {/* עמודה שמאלית ב-RTL: טופס עריכת המשימה (נקי מכפילויות של רשימת כל העובדים והרכבים) */}
                   <div
                     className={`${
                       mobileModalPane === "form" ? "block" : "hidden"
@@ -2026,7 +2271,6 @@ export function OfficeBoard() {
                         </Field>
                       </div>
 
-                      {/* פירוט תפקידים והסעות לאנשי הצוות שנבחרו מהשורה העליונה */}
                       <div className="rounded-xl border border-border bg-muted/20 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-xs font-bold text-foreground">
@@ -2164,7 +2408,7 @@ export function OfficeBoard() {
                         </Button>
                       ) : null}
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         variant="outline"
@@ -2176,6 +2420,19 @@ export function OfficeBoard() {
                       >
                         {canEditBoard ? "ביטול" : "סגירה"}
                       </Button>
+                      {canEditBoard ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="border-emerald-300 bg-emerald-50 font-extrabold text-emerald-900 hover:bg-emerald-100"
+                          onClick={handleOpenWaFromModal}
+                          disabled={saving}
+                          title="שליחת סידור עבודה בוואטסאפ למשימה זו בלבד"
+                        >
+                          <MessageCircle className="size-4 text-emerald-700" />
+                          {!form.id || isFormDirty ? "שמור ושלח סידור למשימה" : "שלח סידור למשימה"}
+                        </Button>
+                      ) : null}
                       {canEditBoard ? (
                         <Button type="button" onClick={() => void saveTask(null)} disabled={saving}>
                           {saving ? "שומר…" : "שמירת שיבוץ"}
@@ -2189,6 +2446,47 @@ export function OfficeBoard() {
             document.body,
           )
         : null}
+
+      {/* חלון שליחת סידור עבודה בוואטסאפ למשימה ספציפית בנפרד */}
+      <SingleTaskWhatsappDialog
+        task={activeWaTask}
+        crewRows={activeWaCrew}
+        sameDayTasks={activeWaDayTasks}
+        crewByTask={crewByTask}
+        eventsMap={eventsMap}
+        clientsMap={clientsMap}
+        crewMap={crewMap}
+        vehicleMap={vehicleMap}
+        onSelectTask={(nextTask) => {
+          setTaskWaFallback(null);
+          setTaskWaTargetId(nextTask.id);
+        }}
+        onEditTask={(targetTask) => {
+          setTaskWaTargetId(null);
+          setTaskWaFallback(null);
+          openEditTask(targetTask);
+        }}
+        onClose={() => {
+          setTaskWaTargetId(null);
+          setTaskWaFallback(null);
+        }}
+        onMarkedSent={(assignmentIds, sent) => {
+          if (taskWaFallback && activeWaTask && taskWaFallback.task.id === activeWaTask.id) {
+            const stamp = sent ? new Date().toISOString() : null;
+            setTaskWaFallback((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    crew: prev.crew.map((r) =>
+                      assignmentIds.includes(r.id) ? { ...r, whatsapp_sent_at: stamp } : r,
+                    ),
+                  }
+                : null,
+            );
+          }
+          refreshAll();
+        }}
+      />
 
       <DailyWhatsappDialog
         open={waDialogOpen} onOpenChange={setWaDialogOpen} dayDate={selectedDay} dayTasks={selectedDayTasks}
@@ -2227,6 +2525,541 @@ export function OfficeBoard() {
         confirmLabel="מחק משימה" onConfirm={confirmDeleteTask}
       />
     </div>
+  );
+}
+
+function SingleTaskWhatsappDialog({
+  task,
+  crewRows,
+  sameDayTasks,
+  crewByTask,
+  eventsMap,
+  clientsMap,
+  crewMap,
+  vehicleMap,
+  onSelectTask,
+  onEditTask,
+  onClose,
+  onMarkedSent,
+}: {
+  task: DispatchTask | null;
+  crewRows: DispatchTaskCrew[];
+  sameDayTasks: DispatchTask[];
+  crewByTask: Map<string, DispatchTaskCrew[]>;
+  eventsMap: Map<string, EventRow>;
+  clientsMap: Map<string, string>;
+  crewMap: Map<string, CrewMember>;
+  vehicleMap: Map<string, CompanyVehicle>;
+  onSelectTask: (t: DispatchTask) => void;
+  onEditTask: (t: DispatchTask) => void;
+  onClose: () => void;
+  onMarkedSent: (assignmentIds: string[], sent: boolean) => void;
+}) {
+  const [mode, setMode] = useState<"personal" | "consolidated">("personal");
+  const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
+  const [customWorkerTexts, setCustomWorkerTexts] = useState<Record<string, string>>({});
+  const [consolidatedText, setConsolidatedText] = useState("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [markingBusy, setMarkingBusy] = useState(false);
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://www.nsmm.work";
+
+  const effectiveCrewMapForTask = useMemo(() => {
+    const next = new Map(crewByTask);
+    if (task) next.set(task.id, crewRows);
+    return next;
+  }, [crewByTask, task, crewRows]);
+
+  const sortedCrewRows = useMemo(() => {
+    return [...crewRows].sort((a, b) => {
+      const aLead = a.task_roles?.some((r) => r.includes("ראש צוות")) ? 1 : 0;
+      const bLead = b.task_roles?.some((r) => r.includes("ראש צוות")) ? 1 : 0;
+      if (bLead !== aLead) return bLead - aLead;
+      const aName = crewMap.get(a.crew_member_id)?.full_name ?? "";
+      const bName = crewMap.get(b.crew_member_id)?.full_name ?? "";
+      return aName.localeCompare(bName, "he");
+    });
+  }, [crewRows, crewMap]);
+
+  const defaultConsolidatedMessage = useMemo(() => {
+    if (!task) return "";
+    return buildConsolidatedTaskWhatsappMessage({
+      task,
+      crewRows: sortedCrewRows,
+      eventsMap,
+      clientsMap,
+      crewMap,
+      vehicleMap,
+      origin,
+    });
+  }, [task, sortedCrewRows, eventsMap, clientsMap, crewMap, vehicleMap, origin]);
+
+  useEffect(() => {
+    setExpandedMemberId(null);
+    setCustomWorkerTexts({});
+    setConsolidatedText(defaultConsolidatedMessage);
+    setCopiedKey(null);
+  }, [task?.id, defaultConsolidatedMessage]);
+
+  if (!task) return null;
+
+  const currentTask: DispatchTask = task;
+
+  const taskTitle = taskDisplayTitle(currentTask, eventsMap);
+  const taskTypesLabel = formatTaskTypesLabel(getTaskTypes(currentTask));
+  const scheduleStr = formatTaskScheduleHeader(currentTask);
+  const sentCount = sortedCrewRows.filter((r) => Boolean(r.whatsapp_sent_at)).length;
+
+  const leadRow =
+    sortedCrewRows.find((r) => r.task_roles?.some((role) => role.includes("ראש צוות"))) ??
+    sortedCrewRows[0] ??
+    null;
+  const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
+  const leadPhone = normalizeWaPhone(leadMember?.phone);
+
+  function getWorkerMessage(member: CrewMember): string {
+    if (customWorkerTexts[member.id] !== undefined) {
+      return customWorkerTexts[member.id];
+    }
+    return buildWorkerDayWhatsappMessage({
+      member,
+      dayDate: currentTask.task_date,
+      tasks: [currentTask],
+      crewByTask: effectiveCrewMapForTask,
+      eventsMap,
+      crewMap,
+      vehicleMap,
+      origin,
+    });
+  }
+
+  async function persistSentFlag(assignmentIds: string[], sent: boolean) {
+    const cleanIds = assignmentIds.filter(Boolean);
+    if (!cleanIds.length) return;
+    setMarkingBusy(true);
+    const stamp = sent ? new Date().toISOString() : null;
+    const { error } = await db
+      .from("dispatch_task_crew")
+      .update({ whatsapp_sent_at: stamp })
+      .in("id", cleanIds);
+    setMarkingBusy(false);
+    if (error) {
+      toast.error("לא הצלחנו לעדכן את סימון השליחה");
+      return;
+    }
+    onMarkedSent(cleanIds, sent);
+  }
+
+  async function handleSendPersonal(row: DispatchTaskCrew, member: CrewMember) {
+    const msg = getWorkerMessage(member);
+    const phone = normalizeWaPhone(member.phone);
+    if (phone) {
+      window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
+      await persistSentFlag([row.id], true);
+    } else {
+      try {
+        await navigator.clipboard.writeText(msg);
+        toast.info(`ל-${member.full_name} אין מספר טלפון — ההודעה הועתקה ללוח`);
+      } catch {
+        toast.error(`ל-${member.full_name} אין מספר טלפון מוגדר`);
+      }
+    }
+  }
+
+  async function handleCopyText(key: string, text: string, successToast: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      toast.success(successToast);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800);
+    } catch {
+      toast.error("לא הצלחנו להעתיק ללוח");
+    }
+  }
+
+  async function handleSendConsolidatedToLead() {
+    if (!leadMember || !leadPhone) {
+      toast.info("לא נמצא טלפון לראש הצוות — ההודעה תיפתח לבחירת איש קשר בוואטסאפ");
+      window.open(`https://wa.me/?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
+      return;
+    }
+    window.open(`https://wa.me/${leadPhone}?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
+    await persistSentFlag([leadRow.id], true);
+  }
+
+  function handleOpenWhatsAppPicker() {
+    window.open(`https://wa.me/?text=${encodeURIComponent(consolidatedText)}`, "_blank", "noopener,noreferrer");
+  }
+
+  return (
+    <Dialog
+      open={Boolean(task)}
+      onOpenChange={(v) => {
+        if (!v) onClose();
+      }}
+      title={`שליחת סידור בוואטסאפ למשימה — ${taskTitle}`}
+      description={`${weekdayShort(currentTask.task_date)} ${dateShort(currentTask.task_date)} · ${taskTypesLabel}${scheduleStr ? ` · ${scheduleStr}` : ""}`}
+      size="lg"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onEditTask(currentTask)}
+            >
+              <Pencil className="size-3.5" /> עריכת משימה וצוות
+            </Button>
+            {sortedCrewRows.length > 0 && sentCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={markingBusy}
+                onClick={() => void persistSentFlag(sortedCrewRows.map((r) => r.id), false)}
+                title="איפוס סימוני נשלח למשימה זו"
+              >
+                <RotateCcw className="size-3.5" /> אפס סימוני שליחה
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            {sortedCrewRows.length > 0 && sentCount < sortedCrewRows.length ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={markingBusy}
+                className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                onClick={() => void persistSentFlag(sortedCrewRows.map((r) => r.id), true)}
+              >
+                <Check className="size-3.5 text-emerald-700" /> סמן הכל כנשלח ({sortedCrewRows.length})
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" onClick={onClose}>
+              סגירה
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <div className="max-h-[72vh] space-y-3.5 overflow-y-auto pe-1">
+        {/* פס מעבר מהיר בין משימות של אותו יום — לשליחת כל משימה בנפרד ברצף */}
+        {sameDayTasks.length > 1 ? (
+          <div className="rounded-xl border border-border bg-muted/30 p-2">
+            <p className="mb-1.5 text-[11px] font-bold text-muted-foreground">
+              משימות ביום {weekdayShort(currentTask.task_date)} {dateShort(currentTask.task_date).slice(0, 5)} (בחר משימה לשליחה נפרדת):
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {sameDayTasks.map((tItem, idx) => {
+                const isActive = tItem.id === currentTask.id;
+                const tCrew = tItem.id === currentTask.id ? sortedCrewRows : crewByTask.get(tItem.id) ?? [];
+                const tSent = tCrew.filter((c) => Boolean(c.whatsapp_sent_at)).length;
+                const tAllSent = tCrew.length > 0 && tSent === tCrew.length;
+                const tSched = formatTaskScheduleHeader(tItem);
+                return (
+                  <button
+                    key={tItem.id}
+                    type="button"
+                    onClick={() => onSelectTask(tItem)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-all ${
+                      isActive
+                        ? "border-emerald-600 bg-emerald-600 text-white shadow-xs"
+                        : "border-border bg-card text-foreground hover:border-emerald-400 hover:bg-emerald-50/50"
+                    }`}
+                  >
+                    <span>
+                      {idx + 1}. {formatTaskTypesLabel(getTaskTypes(tItem))} · {taskDisplayTitle(tItem, eventsMap)}
+                    </span>
+                    {tSched ? <span className="num text-[10.5px] opacity-85">({tSched})</span> : null}
+                    {tAllSent ? (
+                      <span
+                        className={`rounded px-1 text-[10px] font-black ${
+                          isActive ? "bg-white/25 text-white" : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        ✓
+                      </span>
+                    ) : tCrew.length > 0 ? (
+                      <span
+                        className={`num rounded px-1 text-[10px] font-bold ${
+                          isActive ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {tSent}/{tCrew.length}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* מתג מצב: שליחה אישית לכל עובד במשימה vs הודעה מרוכזת למשימה/קבוצה */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
+          <button
+            type="button"
+            onClick={() => setMode("personal")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition-all ${
+              mode === "personal"
+                ? "bg-card text-emerald-900 shadow-xs ring-1 ring-emerald-300"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <MessageCircle className="size-3.5 text-emerald-600" />
+            שליחה אישית לכל עובד במשימה ({sentCount}/{sortedCrewRows.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("consolidated")}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition-all ${
+              mode === "consolidated"
+                ? "bg-card text-indigo-950 shadow-xs ring-1 ring-indigo-300"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Users className="size-3.5 text-indigo-600" />
+            הודעה מרוכזת למשימה (קבוצה / ר״צ)
+          </button>
+        </div>
+
+        {mode === "personal" ? (
+          sortedCrewRows.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/60 p-6 text-center">
+              <p className="text-sm font-bold text-amber-950">טרם שובצו אנשי צוות למשימה זו</p>
+              <p className="mt-1 text-xs text-amber-800">
+                ניתן לשבץ עובדים למשימה או לעבור ללשונית ״הודעה מרוכזת למשימה״ כדי להעתיק את פרטי המשימה.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                className="mt-3"
+                onClick={() => onEditTask(currentTask)}
+              >
+                <Plus className="size-3.5" /> שבץ צוות למשימה
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {sortedCrewRows.map((row) => {
+                const member = crewMap.get(row.crew_member_id);
+                if (!member) return null;
+                const phone = normalizeWaPhone(member.phone);
+                const isLead = row.task_roles?.some((r) => r.includes("ראש צוות"));
+                const isSent = Boolean(row.whatsapp_sent_at);
+                const isExpanded = expandedMemberId === member.id;
+                const msgText = getWorkerMessage(member);
+
+                return (
+                  <div
+                    key={row.id}
+                    className={`rounded-xl border p-3 transition-colors ${
+                      isSent ? "border-emerald-200 bg-emerald-50/35" : "border-border bg-card"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-extrabold text-foreground">
+                            {isLead ? <Crown className="me-1 inline size-3.5 text-amber-500" /> : null}
+                            {member.full_name}
+                          </span>
+                          {row.task_roles?.map((role) => (
+                            <span
+                              key={role}
+                              className="rounded-full bg-indigo-50 px-2 py-0.2 text-[10.5px] font-bold text-indigo-900 ring-1 ring-indigo-200/80"
+                            >
+                              {role}
+                            </span>
+                          ))}
+                          {row.uses_personal_car ? (
+                            <span className="rounded-full bg-sky-50 px-2 py-0.2 text-[10.5px] font-bold text-sky-900 ring-1 ring-sky-200">
+                              🚗 רכב אישי
+                            </span>
+                          ) : null}
+                          {isSent ? (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10.5px] font-extrabold text-emerald-900">
+                              <Check className="size-3" /> נשלח ({formatSentTimeShort(row.whatsapp_sent_at)})
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          {member.phone ? `טלפון: ${member.phone}` : "ללא טלפון מוגדר בכרטיס העובד"}
+                          {row.personal_note ? ` · דגש: ${row.personal_note}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 px-2 text-xs"
+                          onClick={() => setExpandedMemberId(isExpanded ? null : member.id)}
+                        >
+                          {isExpanded ? "הסתר הודעה" : "צפה / ערוך"}
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2.5 text-xs"
+                          onClick={() =>
+                            void handleCopyText(
+                              `worker:${member.id}`,
+                              msgText,
+                              `סידור המשימה של ${member.full_name} הועתק`,
+                            )
+                          }
+                          title="העתק הודעה אישית ללוח"
+                        >
+                          {copiedKey === `worker:${member.id}` ? (
+                            <Check className="size-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="size-3.5" />
+                          )}
+                          העתק
+                        </Button>
+
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={!phone || markingBusy}
+                          className={`h-8 text-xs font-bold text-white ${
+                            isSent
+                              ? "bg-emerald-700 hover:bg-emerald-800"
+                              : "bg-emerald-600 hover:bg-emerald-700"
+                          }`}
+                          onClick={() => void handleSendPersonal(row, member)}
+                        >
+                          <Send className="size-3.5" />
+                          {isSent ? "שלח שוב" : "שלח בוואטסאפ"}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isExpanded ? (
+                      <div className="mt-2.5 space-y-1.5 border-t border-border/60 pt-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-muted-foreground">
+                            תוכן ההודעה ל-{member.full_name} (עבור משימה זו בלבד):
+                          </span>
+                          {customWorkerTexts[member.id] !== undefined ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCustomWorkerTexts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[member.id];
+                                  return copy;
+                                })
+                              }
+                              className="text-[11px] font-bold text-indigo-700 hover:underline"
+                            >
+                              איפוס לנוסח אוטומטי
+                            </button>
+                          ) : null}
+                        </div>
+                        <Textarea
+                          rows={6}
+                          value={msgText}
+                          onChange={(e) =>
+                            setCustomWorkerTexts((prev) => ({
+                              ...prev,
+                              [member.id]: e.target.value,
+                            }))
+                          }
+                          className="text-xs leading-relaxed"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
+          <div className="space-y-3 rounded-xl border border-border bg-card p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-extrabold text-foreground">
+                  סידור עבודה מרוכז למשימה (לשליחה בקבוצת האירוע או לראש הצוות)
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  כולל את כל אנשי הצוות, הרכבים, הזמנים והדגשים של משימה זו בלבד — ניתן לערוך חופשית לפני השליחה
+                </p>
+              </div>
+              {consolidatedText !== defaultConsolidatedMessage ? (
+                <button
+                  type="button"
+                  onClick={() => setConsolidatedText(defaultConsolidatedMessage)}
+                  className="text-xs font-bold text-indigo-700 hover:underline"
+                >
+                  איפוס לנוסח אוטומטי
+                </button>
+              ) : null}
+            </div>
+
+            <Textarea
+              rows={11}
+              value={consolidatedText}
+              onChange={(e) => setConsolidatedText(e.target.value)}
+              className="font-sans text-xs leading-relaxed"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {leadMember && leadPhone ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-700"
+                  onClick={() => void handleSendConsolidatedToLead()}
+                >
+                  <Send className="size-3.5" />
+                  שלח מרוכז ל{leadRow?.task_roles?.some((r) => r.includes("ראש צוות")) ? "ראש הצוות" : ""}{" "}
+                  ({leadMember.full_name})
+                </Button>
+              ) : null}
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="border-emerald-300 bg-emerald-50 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+                onClick={handleOpenWhatsAppPicker}
+              >
+                <MessageCircle className="size-3.5 text-emerald-700" />
+                פתח בוואטסאפ (בחירת קבוצה / איש קשר)
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="text-xs font-bold"
+                onClick={() =>
+                  void handleCopyText(
+                    "consolidated",
+                    consolidatedText,
+                    "סידור המשימה המרוכז הועתק — מוכן להדבקה בוואטסאפ",
+                  )
+                }
+              >
+                {copiedKey === "consolidated" ? (
+                  <Check className="size-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="size-3.5" />
+                )}
+                {copiedKey === "consolidated" ? "הועתק ללוח" : "העתק הודעה מרוכזת"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Dialog>
   );
 }
 // END OF FILE - src/components/office/office-board.tsx
