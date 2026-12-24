@@ -38,7 +38,13 @@ import {
   uploadAttendanceReceipt,
   type TimeEntryReceiptMeta,
 } from "@/lib/attendance";
-import type { AdditionType, DispatchTask, DispatchTaskCrew, TimeEntry } from "@/lib/types";
+import type {
+  AdditionType,
+  DailyMinimumType,
+  DispatchTask,
+  DispatchTaskCrew,
+  TimeEntry,
+} from "@/lib/types";
 
 export const Route = createFileRoute("/_app/attendance")({ component: AttendancePage });
 
@@ -67,6 +73,25 @@ type ShiftModalPayload = {
   bonus_amount: number;
   note: string;
 };
+
+type WorkerPayAgreement = {
+  hourlyRate: number;
+  minimumType: DailyMinimumType;
+  minDailyHours: number;
+  minDailyPay: number;
+};
+
+function computeDailyFloor(agreement: WorkerPayAgreement): number {
+  const rate = Math.max(0, Number(agreement.hourlyRate) || 0);
+  if (agreement.minimumType === "hours") {
+    const hrs = Math.max(0, Number(agreement.minDailyHours) || 0);
+    return rate > 0 ? Math.round(hrs * rate * 100) / 100 : 0;
+  }
+  if (agreement.minimumType === "amount") {
+    return Math.max(0, Number(agreement.minDailyPay) || 0);
+  }
+  return 0;
+}
 
 function AttendancePage() {
   const { user, profile, can, isAdmin } = useSession();
@@ -133,6 +158,47 @@ function AttendancePage() {
       null
     );
   }, [crewQ.data, user?.id, profile?.email]);
+
+  const activePayAgreement = useMemo<WorkerPayAgreement>(() => {
+    const pRate = Number(profile?.hourly_rate ?? 0) || 0;
+    const cRate = Number(myCrewMember?.hourly_rate ?? 0) || 0;
+    const hourlyRate = pRate > 0 ? pRate : cRate;
+
+    const minDailyHours =
+      Number(profile?.min_daily_hours ?? myCrewMember?.min_daily_hours ?? 0) || 0;
+    const minDailyPay =
+      Number(profile?.min_daily_pay ?? myCrewMember?.min_daily_pay ?? 0) || 0;
+
+    const rawType = profile?.minimum_type ?? myCrewMember?.minimum_type ?? "none";
+    let minimumType: DailyMinimumType =
+      rawType === "hours" || rawType === "amount" || rawType === "none" ? rawType : "none";
+    if (minimumType === "none") {
+      if (minDailyHours > 0) minimumType = "hours";
+      else if (minDailyPay > 0) minimumType = "amount";
+    }
+
+    return { hourlyRate, minimumType, minDailyHours, minDailyPay };
+  }, [profile, myCrewMember]);
+
+  const shiftEditDailyMinimum = useMemo(() => {
+    if (!shiftEditEntry) return null;
+    const floorPay = computeDailyFloor(activePayAgreement);
+    const workedHours = entryMinutes(shiftEditEntry) / 60;
+    const hourlyPay = Math.round(workedHours * activePayAgreement.hourlyRate * 100) / 100;
+    const minimumApplied =
+      shiftEditEntry.day_type === "work" &&
+      activePayAgreement.hourlyRate > 0 &&
+      floorPay > hourlyPay;
+
+    return {
+      minimumType: activePayAgreement.minimumType,
+      minDailyHours: activePayAgreement.minDailyHours,
+      minDailyPay: activePayAgreement.minDailyPay,
+      floorPay,
+      minimumApplied,
+      topupPay: minimumApplied ? Math.round((floorPay - hourlyPay) * 100) / 100 : 0,
+    };
+  }, [shiftEditEntry, activePayAgreement]);
 
   const myEntries = useMemo(
     () => entries.filter((entry) => entry.user_id === user?.id),
@@ -937,7 +1003,8 @@ function AttendancePage() {
         <ShiftEditModal
           entry={shiftEditEntry}
           lang={currentLang}
-          hourlyRate={Number((profile as { hourly_rate?: number | null } | null)?.hourly_rate) || 0}
+          hourlyRate={activePayAgreement.hourlyRate}
+          dailyMinimum={shiftEditDailyMinimum ?? undefined}
           onClose={() => setShiftEditEntry(null)}
           onSave={handleSaveShiftModal}
           onDelete={shiftEditEntry.status === "approved" && !canEditOthers ? undefined : handleDeleteShiftModal}
