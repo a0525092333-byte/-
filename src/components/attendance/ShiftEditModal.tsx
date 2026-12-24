@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+export type DailyMinimumType = "none" | "hours" | "amount";
+
+export type DailyMinimumConfig = {
+  minimumType: DailyMinimumType;
+  minDailyHours: number;
+  minDailyPay: number;
+  floorPay?: number;
+  minimumApplied?: boolean;
+  topupPay?: number;
+};
+
 export type ShiftEditPayload = {
   entry_id: string;
   work_date: string;
@@ -45,6 +56,8 @@ const LABELS = {
     reset: "Reset",
     selectStartTime: "בחירת שעת כניסה",
     selectEndTime: "בחירת שעת יציאה",
+    minHoursBadge: (hrs: number) => `שכר מינימום יומי (${hrs} שעות)`,
+    minAmountBadge: (amt: number) => `שכר מינימום יומי (₪${amt.toFixed(0)})`,
   },
   en: {
     title: "Edit Entry",
@@ -65,6 +78,8 @@ const LABELS = {
     reset: "Reset",
     selectStartTime: "Select Start Time",
     selectEndTime: "Select End Time",
+    minHoursBadge: (hrs: number) => `Daily minimum (${hrs}h)`,
+    minAmountBadge: (amt: number) => `Daily minimum (₪${amt.toFixed(0)})`,
   },
 } as const;
 
@@ -256,6 +271,7 @@ export function ShiftEditModal({
   entry,
   lang = "he",
   hourlyRate = 0,
+  dailyMinimum,
   onClose,
   onSave,
   onDelete,
@@ -263,6 +279,7 @@ export function ShiftEditModal({
   entry: ShiftEditEntry;
   lang?: "he" | "en" | string;
   hourlyRate?: number;
+  dailyMinimum?: DailyMinimumConfig;
   onClose: () => void;
   onSave: (payload: ShiftEditPayload) => Promise<void> | void;
   onDelete?: (entryId: string) => Promise<void> | void;
@@ -314,11 +331,36 @@ export function ShiftEditModal({
     return `${h}h ${m}m`;
   }, [workedMinutes]);
 
-  const earningsValue = useMemo(() => {
+  const payBreakdown = useMemo(() => {
+    const rate = Math.max(0, Number(hourlyRate) || 0);
     const hours = workedMinutes / 60;
-    const basePay = hours * (Number(hourlyRate) || 0);
-    return basePay + (Number(commuteExpense) || 0) + (Number(bonusAmount) || 0);
-  }, [workedMinutes, hourlyRate, commuteExpense, bonusAmount]);
+    const hourlyPay = Math.round(hours * rate * 100) / 100;
+
+    const minType: DailyMinimumType = dailyMinimum?.minimumType ?? "none";
+    const minHours = Math.max(0, Number(dailyMinimum?.minDailyHours) || 0);
+    const minPay = Math.max(0, Number(dailyMinimum?.minDailyPay) || 0);
+
+    let floorPay = 0;
+    if (rate > 0 && hours > 0) {
+      if (minType === "hours" && minHours > 0) {
+        floorPay = Math.round(minHours * rate * 100) / 100;
+      } else if (minType === "amount" && minPay > 0) {
+        floorPay = minPay;
+      }
+    }
+
+    const minimumApplied = floorPay > hourlyPay;
+    const basePay = Math.max(hourlyPay, floorPay);
+    const extras = (Number(commuteExpense) || 0) + (Number(bonusAmount) || 0);
+
+    return {
+      total: basePay + extras,
+      minimumApplied,
+      minType,
+      minHours,
+      minPay,
+    };
+  }, [workedMinutes, hourlyRate, commuteExpense, bonusAmount, dailyMinimum]);
 
   async function handleSaveClick() {
     if (saving) return;
@@ -367,8 +409,15 @@ export function ShiftEditModal({
         <div className="mx-auto w-full max-w-xl space-y-5">
           <div className="grid grid-cols-3 divide-x divide-x-reverse divide-gray-100 rounded-3xl bg-white px-2 py-4 text-center shadow-sm">
             <div>
-              <div className="text-base font-extrabold text-[#16A34A]">₪{earningsValue.toFixed(2)}</div>
+              <div className="text-base font-extrabold text-[#16A34A]">₪{payBreakdown.total.toFixed(2)}</div>
               <div className="mt-0.5 text-xs text-gray-400">{t.earnings}</div>
+              {payBreakdown.minimumApplied ? (
+                <div className="mt-1 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                  {payBreakdown.minType === "hours"
+                    ? t.minHoursBadge(payBreakdown.minHours)
+                    : t.minAmountBadge(payBreakdown.minPay)}
+                </div>
+              ) : null}
             </div>
             <div>
               <div className="text-base font-extrabold text-[#111827]">{workedText}</div>
