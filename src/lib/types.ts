@@ -1,6 +1,8 @@
 export type Role = "admin" | "sales" | "accounting" | "department_manager" | "crew" | "warehouse";
 export type Module = "calendar" | "clients" | "finance" | "crew" | "equipment" | "users" | "attendance" | "quotes" | "office" | "backup" | "search";
 
+export type DailyMinimumType = "none" | "hours" | "amount";
+
 export type Profile = {
   id: string;
   email: string;
@@ -11,6 +13,8 @@ export type Profile = {
   is_active: boolean;
   full_calendar_access?: boolean;
   hourly_rate: number | null;
+  minimum_type?: DailyMinimumType | null;
+  min_daily_hours?: number | null;
   min_daily_pay?: number | null;
   km_rate?: number | null;
   created_at: string;
@@ -135,6 +139,8 @@ export type CrewMember = {
   role_title: string;
   crew_roles: string[];
   hourly_rate: number | null;
+  minimum_type?: DailyMinimumType | null;
+  min_daily_hours?: number | null;
   min_daily_pay?: number | null;
   is_active: boolean;
   user_id: string | null;
