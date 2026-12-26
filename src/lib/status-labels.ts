@@ -1,5 +1,5 @@
 /** The only valid stored event status values, in workflow order. */
-export const EVENT_STATUSES = ["ממתין לסגירה", "נסגר", "ממתין לתשלום", "שולם"] as const;
+export const EVENT_STATUSES = ["ממתין לסגירה","התחשבנות ספקים", "נסגר", "ממתין לתשלום", "שולם"] as const;
 export type EventStatus = (typeof EVENT_STATUSES)[number];
 export const DEFAULT_EVENT_STATUS: EventStatus = "ממתין לסגירה";
 
@@ -9,6 +9,7 @@ export const EVENT_STATUS_LABELS: Record<string, string> = {
   נסגר: "נסגר",
   "ממתין לתשלום": "ממתין לתשלום",
   שולם: "שולם",
+  "התחשבנות ספקים":"התחשבנות ספקים",
 };
 
 /** Calm standard pill/chip colors: soft background, readable dark text, light border. */
