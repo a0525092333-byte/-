@@ -1717,8 +1717,8 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
-          {/* מובייל: כל השבוע בגלילה אופקית לצד, וכל יום בתוכו בגלילה אנכית לאורך, כשהיום ראשון */}
-          <div className="flex flex-row gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory lg:hidden">
+          {/* מובייל: 2 ימים מוצגים בו-זמנית בגלילה אופקית לצד, וכל יום נגלל לאורך */}
+          <div className="flex flex-row gap-2 overflow-x-auto pb-1.5 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden">
             {mobileOrderedDays.map((d) => {
               const dKey = dateKey(d);
               const isToday = dKey === todayISO();
@@ -1731,7 +1731,7 @@ export function OfficeBoard() {
                 <div
                   key={`mob-${dKey}`}
                   onClick={() => setSelectedDay(dKey)}
-                  className={`flex max-h-[72vh] min-h-[260px] w-[86vw] max-w-[360px] shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-card transition-colors ${
+                  className={`flex max-h-[74vh] min-h-[280px] w-[calc(50%-0.25rem)] min-w-[162px] shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-card transition-colors ${
                     isHighlighted
                       ? "border-indigo-500 ring-2 ring-indigo-400/50"
                       : isSelected
@@ -1739,17 +1739,25 @@ export function OfficeBoard() {
                         : "border-border"
                   }`}
                 >
-                  <div className={`flex shrink-0 items-center justify-between border-b px-2.5 py-1.5 ${isToday ? "bg-primary/10" : "bg-muted/35"}`}>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
-                      <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
+                  <div
+                    className={`flex shrink-0 items-center justify-between gap-1 border-b px-2 py-1.5 ${
+                      isToday ? "bg-primary/10" : "bg-muted/35"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className="truncate text-[11.5px] font-extrabold text-foreground">
+                        {weekdayShort(dKey)}
+                      </span>
+                      <span className="num shrink-0 text-[10.5px] font-semibold text-muted-foreground">
+                        {dateShort(dKey).slice(0, 5)}
+                      </span>
                       {isToday ? (
-                        <span className="rounded bg-emerald-600 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
+                        <span className="shrink-0 rounded bg-emerald-600 px-1 py-0.2 text-[9px] font-extrabold text-white">
                           היום
                         </span>
                       ) : null}
                       {dayTasks.length > 0 ? (
-                        <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">
+                        <span className="shrink-0 rounded-full bg-background px-1 text-[9.5px] font-bold text-muted-foreground">
                           {dayTasks.length}
                         </span>
                       ) : null}
@@ -1757,14 +1765,31 @@ export function OfficeBoard() {
                     {canEditBoard ? (
                       <button
                         type="button"
-                        onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }}
-                        className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNewTask(dKey);
+                        }}
+                        className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
                         title="הוסף משימה ליום זה"
                       >
                         <Plus className="size-3.5" />
                       </button>
                     ) : null}
                   </div>
+
+                  <div className="flex-1 space-y-1.5 overflow-y-auto p-1 text-[11px]">
+                    {dayGroups.length > 0 ? (
+                      dayGroups.map((group) => renderUnifiedGroupCard(group))
+                    ) : (
+                      <p className="py-8 text-center text-[11px] text-muted-foreground">
+                        אין משימות
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
 
                   <div className="flex-1 space-y-1.5 overflow-y-auto p-1.5">
                     {dayGroups.length > 0 ? (
