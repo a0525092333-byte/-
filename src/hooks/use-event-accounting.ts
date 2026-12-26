@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { currentUser, subscribe, getAccessToken } from "@/integrations/neon/auth";
 import { db } from "@/integrations/neon/client";
 import { accountingCopy as copy } from "@/content/event-accounting";
-import type { FinanceEntry, PaperlessDocument } from "@/lib/types";
+import type { FinanceEntry, PaperlessDocument, VendorSettlementStatus } from "@/lib/types";
 
 export type AccountingReference = {
   id: string; event_id: string; doc_type: string; doc_number: string;
@@ -12,7 +12,14 @@ export type AccountingReference = {
 };
 export type AccountingSummary = Pick<AccountingReference, "event_id" | "doc_type" | "doc_number">;
 export type EventAccounting = {
-  event: { id: string; title: string; total_amount: number | null };
+  event: {
+    id: string;
+    title: string;
+    total_amount: number | null;
+    vendor_settlement_status?: VendorSettlementStatus | null;
+    vendor_settlement_notes?: string | null;
+    vendor_settled_at?: string | null;
+  };
   finance: FinanceEntry[];
   paperless: Omit<PaperlessDocument, "raw_response" | "error_message">[];
   references: AccountingReference[];
@@ -63,7 +70,6 @@ export function useAccountingSummaries(eventIds: string[], enabled: boolean, use
       const result: AccountingSummary[] = [];
       for (let i = 0; i < ids.length; i += 500) {
         const { data, error } = await db.rpc<AccountingSummary[]>("event_accounting_summary", { p_event_ids: ids.slice(i, i + 500) });
-        // No accounting access is not an error for the screen: show nothing.
         if (error && (error.code === "42501" || /access denied/i.test(error.message ?? ""))) return [];
         if (error) throw new Error(copy.loadError);
         result.push(...(data ?? []));
