@@ -83,29 +83,30 @@ const LABELS = {
   },
 } as const;
 
-function formatDateBadge(isoDate: string, lang: "he" | "en"): string {
-  if (!isoDate) return "";
-  const d = new Date(`${isoDate}T12:00:00`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  return d.toLocaleDateString(lang === "en" ? "en-GB" : "he-IL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
 function parseMinutesBetween(
   startTime: string | null | undefined,
   endTime: string | null | undefined,
   breakMinutes: number,
+  workDate?: string,
+  endDate?: string,
 ): number {
   if (!startTime || !endTime) return 0;
   const [sh, sm] = String(startTime).split(":").map(Number);
   const [eh, em] = String(endTime).split(":").map(Number);
   if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
-  let startTotal = sh * 60 + sm;
-  let endTotal = eh * 60 + em;
-  if (endTotal < startTotal) endTotal += 24 * 60;
+
+  let dayDiff = 0;
+  if (workDate && endDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    const d1 = Date.parse(`${workDate}T00:00:00Z`);
+    const d2 = Date.parse(`${endDate}T00:00:00Z`);
+    if (Number.isFinite(d1) && Number.isFinite(d2) && d2 >= d1) {
+      dayDiff = Math.round((d2 - d1) / 86_400_000);
+    }
+  }
+
+  const startTotal = sh * 60 + sm;
+  let endTotal = eh * 60 + em + dayDiff * 24 * 60;
+  if (dayDiff === 0 && endTotal < startTotal) endTotal += 24 * 60;
   return Math.max(0, endTotal - startTotal - (Number(breakMinutes) || 0));
 }
 
@@ -300,29 +301,13 @@ export function ShiftEditModal({
   const [bonusAmount, setBonusAmount] = useState<number>(0);
   const [notes, setNotes] = useState(String(entry?.note || ""));
   const [saving, setSaving] = useState(false);
-
   const [pickerTarget, setPickerTarget] = useState<"start" | "end" | null>(null);
-  const startDateInputRef = useRef<HTMLInputElement | null>(null);
-  const endDateInputRef = useRef<HTMLInputElement | null>(null);
 
-  function openDatePicker(ref: React.RefObject<HTMLInputElement | null>) {
-    const el = ref.current;
-    if (!el) return;
-    if (typeof (el as HTMLInputElement & { showPicker?: () => void }).showPicker === "function") {
-      try {
-        (el as HTMLInputElement & { showPicker: () => void }).showPicker();
-        return;
-      } catch {
-        // fallback below
-      }
-    }
-    el.focus();
-    el.click();
-  }
+  const effectiveEndDate = endDate && endDate >= workDate ? endDate : workDate;
 
   const workedMinutes = useMemo(
-    () => parseMinutesBetween(startTime, endTime, breakMinutes),
-    [startTime, endTime, breakMinutes],
+    () => parseMinutesBetween(startTime, endTime, breakMinutes, workDate, effectiveEndDate),
+    [startTime, endTime, breakMinutes, workDate, effectiveEndDate],
   );
 
   const workedText = useMemo(() => {
@@ -369,7 +354,7 @@ export function ShiftEditModal({
       await onSave({
         entry_id: entry.id,
         work_date: workDate,
-        end_date: endDate,
+        end_date: effectiveEndDate,
         start_time: startTime,
         end_time: endTime || null,
         break_minutes: breakMinutes,
@@ -435,27 +420,18 @@ export function ShiftEditModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold">{t.entered}</span>
                 <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => openDatePicker(startDateInputRef)}
-                      className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
-                    >
-                      {formatDateBadge(workDate, normalizedLang)}
-                    </button>
-                    <input
-                      ref={startDateInputRef}
-                      type="date"
-                      value={workDate}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        setWorkDate(next);
-                        if (!endDate || endDate < next) setEndDate(next);
-                      }}
-                      className="sr-only"
-                      tabIndex={-1}
-                    />
-                  </div>
+                  <input
+                    type="date"
+                    aria-label={t.entered}
+                    value={workDate}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (!next) return;
+                      setWorkDate(next);
+                      if (!endDate || endDate < next) setEndDate(next);
+                    }}
+                    className="rounded-xl border border-gray-200 bg-gray-100 px-3 py-1.5 text-sm font-medium text-[#111827] outline-none focus:border-blue-500"
+                  />
                   <button
                     type="button"
                     onClick={() => setPickerTarget("start")}
@@ -469,24 +445,18 @@ export function ShiftEditModal({
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3">
                 <span className="text-sm font-semibold">{t.left}</span>
                 <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => openDatePicker(endDateInputRef)}
-                      className="rounded-xl bg-gray-100 px-3 py-1.5 text-sm font-medium hover:bg-gray-200/70"
-                    >
-                      {endTime ? formatDateBadge(endDate || workDate, normalizedLang) : t.notEnded}
-                    </button>
-                    <input
-                      ref={endDateInputRef}
-                      type="date"
-                      value={endDate || workDate}
-                      min={workDate || undefined}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="sr-only"
-                      tabIndex={-1}
-                    />
-                  </div>
+                  <input
+                    type="date"
+                    aria-label={t.left}
+                    value={effectiveEndDate}
+                    min={workDate || undefined}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (!next) return;
+                      setEndDate(next < workDate ? workDate : next);
+                    }}
+                    className="rounded-xl border border-gray-200 bg-gray-100 px-3 py-1.5 text-sm font-medium text-[#111827] outline-none focus:border-blue-500"
+                  />
                   <button
                     type="button"
                     onClick={() => setPickerTarget("end")}
