@@ -15,14 +15,7 @@ import { ClientPicker } from "@/components/clients/client-picker";
 import { ClientContactsList } from "@/components/clients/client-contacts-list";
 import { dateLong, dateShort, toDateInput, toTimeInput, weekdayShort } from "@/lib/format";
 import { getHebrewDate, getHolidays } from "@/lib/hebrew-calendar";
-import {
-  VENDOR_SETTLEMENT_LABELS,
-  normalizeVendorSettlementStatus,
-  type Client,
-  type EventRow,
-  type Profile,
-  type VendorSettlementStatus,
-} from "@/lib/types";
+import type { Client, EventRow, Profile } from "@/lib/types";
 import { ConfirmDialog, Dialog } from "@/components/ui/overlay";
 import { Field, Select, Textarea } from "@/components/ui/controls";
 import { Input } from "@/components/ui/input";
@@ -52,8 +45,6 @@ type FormState = {
   address: string;
   guest_count: string;
   status: string;
-  vendor_settlement_status: VendorSettlementStatus;
-  vendor_settlement_notes: string;
   sales_rep_id: string;
   total_amount: string;
   notes: string;
@@ -87,8 +78,6 @@ const EMPTY: FormState = {
   address: "",
   guest_count: "",
   status: "ממתין לסגירה",
-  vendor_settlement_status: "not_applicable",
-  vendor_settlement_notes: "",
   sales_rep_id: "",
   total_amount: "",
   notes: "",
@@ -197,8 +186,6 @@ export function EventForm({
         address: event.address ?? "",
         guest_count: event.guest_count != null ? String(event.guest_count) : "",
         status: event.status ?? "ממתין לסגירה",
-        vendor_settlement_status: normalizeVendorSettlementStatus(event.vendor_settlement_status),
-        vendor_settlement_notes: event.vendor_settlement_notes ?? "",
         sales_rep_id: event.sales_rep_id ?? "",
         total_amount: event.total_amount != null ? String(event.total_amount) : "",
         notes: event.notes ?? "",
@@ -303,8 +290,7 @@ export function EventForm({
     [days, form.start_date, form.end_date],
   );
 
-  const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
-    setForm((f) => ({ ...f, [key]: value }));
+  const set = (key: keyof FormState, value: string) => setForm((f) => ({ ...f, [key]: value }));
 
   function setDayField(date: string, key: keyof DayState, value: string) {
     setDays((prev) => prev.map((d) => (d.day_date === date ? { ...d, [key]: value } : d)));
@@ -388,8 +374,9 @@ export function EventForm({
       typeChoice === "כנס" ? "כנס" : customEventType.trim() || "אחר";
     const selectedClient = clients.find((c) => c.id === form.client_id);
     const derivedTitle = selectedClient?.name?.trim() || resolvedEventType || "אירוע";
+    // New events take their identity from the selected client. Existing events
+    // keep their stored title byte-for-byte unless the form already had one.
     const title = event ? form.title.trim() || derivedTitle : derivedTitle;
-    const vendorStatus = normalizeVendorSettlementStatus(form.vendor_settlement_status);
     return {
       id: event?.id ?? null,
       title,
@@ -406,12 +393,6 @@ export function EventForm({
       address: form.address.trim() || null,
       guest_count: form.guest_count ? Number(form.guest_count) : null,
       status: form.status || "ממתין לסגירה",
-      vendor_settlement_status: vendorStatus,
-      vendor_settlement_notes: form.vendor_settlement_notes.trim() || null,
-      vendor_settled_at:
-        vendorStatus === "settled"
-          ? event?.vendor_settled_at || new Date().toISOString()
-          : null,
       sales_rep_id: repId,
       sales_rep_name: repName,
       total_amount: form.total_amount ? Number(form.total_amount) : 0,
@@ -928,32 +909,6 @@ export function EventForm({
             </Field>
             <Field label="תקציב משוער (₪)" htmlFor="ev-total" error={errors.total_amount}>
               <Input id="ev-total" type="number" min={0} step="any" inputMode="decimal" value={form.total_amount} onChange={(e) => set("total_amount", e.target.value)} placeholder="0" />
-            </Field>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="סטטוס התחשבנות ספקים" htmlFor="ev-vendor-settlement">
-              <Select
-                id="ev-vendor-settlement"
-                value={form.vendor_settlement_status}
-                onChange={(e) =>
-                  set("vendor_settlement_status", normalizeVendorSettlementStatus(e.target.value))
-                }
-              >
-                {(Object.keys(VENDOR_SETTLEMENT_LABELS) as VendorSettlementStatus[]).map((key) => (
-                  <option key={key} value={key}>
-                    {VENDOR_SETTLEMENT_LABELS[key]}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="הערת התחשבנות ספקים" htmlFor="ev-vendor-settlement-notes">
-              <Input
-                id="ev-vendor-settlement-notes"
-                value={form.vendor_settlement_notes}
-                onChange={(e) => set("vendor_settlement_notes", e.target.value)}
-                placeholder="מספר חשבונית, קיזוז או ספק ממתין"
-              />
             </Field>
           </div>
 
