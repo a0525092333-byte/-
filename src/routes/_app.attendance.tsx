@@ -1001,7 +1001,10 @@ function AttendancePage() {
 
       {shiftEditEntry ? (
         <ShiftEditModal
-          entry={shiftEditEntry}
+          entry={{
+            ...shiftEditEntry,
+            end_date: extractEntryEndDate(shiftEditEntry) ?? shiftEditEntry.work_date,
+          }}
           lang={currentLang}
           hourlyRate={activePayAgreement.hourlyRate}
           dailyMinimum={shiftEditDailyMinimum ?? undefined}
