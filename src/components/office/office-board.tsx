@@ -1790,19 +1790,6 @@ export function OfficeBoard() {
               );
             })}
           </div>
-
-                  <div className="flex-1 space-y-1.5 overflow-y-auto p-1.5">
-                    {dayGroups.length > 0 ? (
-                      dayGroups.map((group) => renderUnifiedGroupCard(group))
-                    ) : (
-                      <p className="py-8 text-center text-xs text-muted-foreground">אין משימות ביום זה</p>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
           {(viewMode === "two_weeks" ? [boardDays.slice(0, 7), boardDays.slice(7, 14)] : [boardDays]).map((weekSlice, rowIdx) => {
             const { colKeys, laneCells, singleGroupsByCol } = buildSliceLayout(weekSlice);
             const hasOverflowSingles = singleGroupsByCol.some((groups) => groups.length > 0);
