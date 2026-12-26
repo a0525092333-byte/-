@@ -11,6 +11,9 @@ import {
   ADDITION_TYPES,
   DAY_TYPE_LABELS,
   SHIFT_TYPE_LABELS,
+  cleanEntryNote,
+  encodeEntryEndDateInNote,
+  extractEntryEndDate,
   formatMinutes,
   minutesBetween,
   n,
@@ -57,6 +60,7 @@ export function EntryDialog({
 }) {
   const [employeeId, setEmployeeId] = useState(currentUserId);
   const [workDate, setWorkDate] = useState(todayISO());
+  const [endDate, setEndDate] = useState(todayISO());
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
   const [breakMinutes, setBreakMinutes] = useState("0");
@@ -74,8 +78,10 @@ export function EntryDialog({
     if (!open) return;
     setError(null);
     if (entry) {
+      const parsedEnd = extractEntryEndDate(entry) ?? entry.work_date;
       setEmployeeId(entry.user_id);
       setWorkDate(entry.work_date);
+      setEndDate(parsedEnd);
       setStartTime(toTimeInput(entry.start_time));
       setEndTime(toTimeInput(entry.end_time));
       setBreakMinutes(String(n(entry.break_minutes)));
@@ -84,7 +90,7 @@ export function EntryDialog({
       setTravelKm(String(n(entry.travel_km)));
       setTravelAmount(String(n(entry.travel_amount)));
       setEventId(entry.event_id ?? "");
-      setNote(entry.note ?? "");
+      setNote(cleanEntryNote(entry.note ?? ""));
       setRows(
         (additions ?? []).map((a) => ({
           key: a.id,
@@ -96,8 +102,10 @@ export function EntryDialog({
         })),
       );
     } else {
+      const today = todayISO();
       setEmployeeId(currentUserId);
-      setWorkDate(todayISO());
+      setWorkDate(today);
+      setEndDate(today);
       setStartTime("");
       setEndTime("");
       setBreakMinutes("0");
@@ -127,17 +135,19 @@ export function EntryDialog({
     updateRow(key, { add_type: type, rate: String(def?.defaultRate ?? 1) });
   }
 
-  const entryMins = minutesBetween(startTime || null, endTime || null);
+  const effectiveEndDate = endDate && endDate >= workDate ? endDate : workDate;
+  const entryMins = minutesBetween(startTime || null, endTime || null, workDate, effectiveEndDate);
   const workedMins = entryMins == null ? 0 : Math.max(0, entryMins - (Number(breakMinutes) || 0));
   const additionsMins = rows.reduce((sum, row) => sum + (Number(row.hours) || 0) * 60, 0);
   const additionsAmount = rows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
   const totalAmount = additionsAmount + (Number(travelAmount) || 0);
 
   function validate(): string | null {
-    if (!workDate) return "נא לבחור תאריך.";
+    if (!workDate) return "נא לבחור תאריך התחלה.";
+    if (endDate && endDate < workDate) return "תאריך הסיום לא יכול להיות לפני תאריך ההתחלה.";
     if (dayType === "work") {
       if (!startTime || !endTime) return "ביום עבודה חובה למלא שעת התחלה וסיום.";
-      const mins = minutesBetween(startTime, endTime);
+      const mins = minutesBetween(startTime, endTime, workDate, effectiveEndDate);
       if (mins == null || mins <= 0) return "שעות המשמרת אינן תקינות.";
       const br = Number(breakMinutes) || 0;
       if (br < 0) return "דקות ההפסקה אינן יכולות להיות שליליות.";
@@ -167,6 +177,9 @@ export function EntryDialog({
     setSaving(true);
     setError(null);
     const id = entry?.id ?? crypto.randomUUID();
+    const cleanedNote = cleanEntryNote(note.trim());
+    const finalNote = encodeEntryEndDateInNote(cleanedNote, workDate, effectiveEndDate);
+
     const payload = {
       user_id: employeeId,
       work_date: workDate,
@@ -178,7 +191,7 @@ export function EntryDialog({
       travel_km: Number(travelKm) || 0,
       travel_amount: Number(travelAmount) || 0,
       event_id: eventId || null,
-      note: note.trim() || null,
+      note: finalNote || null,
       status: entry?.status ?? "submitted",
     };
     const result = entry
@@ -239,7 +252,7 @@ export function EntryDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={entry ? "עריכת רשומת נוכחות" : "הוספת דיווח ידני"}
-      description="שעות, תוספות, נסיעות והערה יומית"
+      description="שעות, תאריכים (כולל מעבר חצות), תוספות, נסיעות והערה יומית"
       size="lg"
     >
       <form
@@ -261,8 +274,28 @@ export function EntryDialog({
               </Select>
             </Field>
           ) : null}
-          <Field label="תאריך" htmlFor="entry-date">
-            <Input id="entry-date" type="date" value={workDate} onChange={(e) => setWorkDate(e.target.value)} className="h-11" />
+          <Field label="תאריך התחלה" htmlFor="entry-date">
+            <Input
+              id="entry-date"
+              type="date"
+              value={workDate}
+              onChange={(e) => {
+                const next = e.target.value;
+                setWorkDate(next);
+                if (!endDate || endDate < next) setEndDate(next);
+              }}
+              className="h-11"
+            />
+          </Field>
+          <Field label="תאריך סיום" htmlFor="entry-end-date">
+            <Input
+              id="entry-end-date"
+              type="date"
+              value={effectiveEndDate}
+              min={workDate || undefined}
+              onChange={(e) => setEndDate(e.target.value || workDate)}
+              className="h-11"
+            />
           </Field>
           <Field label="סוג יום" htmlFor="entry-day-type">
             <Select id="entry-day-type" value={dayType} onChange={(e) => setDayType(e.target.value as DayType)}>
@@ -397,3 +430,4 @@ export function EntryDialog({
     </Dialog>
   );
 }
+// END OF FILE - src/components/attendance/entry-dialog.tsx
