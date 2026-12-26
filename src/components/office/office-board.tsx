@@ -12,7 +12,6 @@ import { useSession } from "@/hooks/use-session";
 import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
 import { dataApiToken, db } from "@/integrations/neon/client";
 import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
-import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
@@ -238,11 +237,11 @@ async function sendTaskWhatsappBulkViaServer(recipients: BulkRecipientPayload[])
 }> {
   try {
     const token = await resolveWhatsappAuthToken();
-    const headers: Record<string, string> = {
+    const headers = new Headers({
       "content-type": "application/json",
       accept: "application/json",
-    };
-    if (token) headers.authorization = `Bearer ${token}`;
+    });
+    if (token) headers.set("authorization", `Bearer ${token}`);
 
     const res = await fetch("/api/whatsapp/send-bulk", {
       method: "POST",
@@ -525,6 +524,8 @@ export function OfficeBoard() {
     } catch { /* ignore */ }
     const now = new Date();
     now.setHours(0, 0, 0, 0);
+    const isMobileViewport = typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
+    if (isMobileViewport) return now;
     try {
       if (localStorage.getItem("office.boardViewMode") === "four_days") return now;
     } catch { /* ignore */ }
@@ -627,6 +628,12 @@ export function OfficeBoard() {
 
   const dayCount = viewMode === "two_weeks" ? 14 : viewMode === "four_days" ? 4 : 7;
   const boardDays = useMemo(() => Array.from({ length: dayCount }, (_, i) => addDays(weekStart, i)), [weekStart, dayCount]);
+  const mobileOrderedDays = useMemo(() => {
+    const today = todayISO();
+    const todayIdx = boardDays.findIndex((d) => dateKey(d) === today);
+    if (todayIdx <= 0) return boardDays;
+    return [...boardDays.slice(todayIdx), ...boardDays.slice(0, todayIdx)];
+  }, [boardDays]);
   const rangeStart = dateKey(boardDays[0]);
   const bankEnd = dateKey(addDays(boardDays[boardDays.length - 1], 4));
 
@@ -1571,7 +1578,8 @@ export function OfficeBoard() {
             <Button type="button" variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={() => {
               const now = new Date();
               now.setHours(0, 0, 0, 0);
-              setWeekStart(viewMode === "four_days" ? now : startOfWeekSunday(now));
+              const isMobileViewport = typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches;
+              setWeekStart(viewMode === "four_days" || isMobileViewport ? now : startOfWeekSunday(now));
               setSelectedDay(todayISO());
             }}>
               היום
@@ -1709,63 +1717,74 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
+          {/* מובייל: כל השבוע בגלילה אופקית לצד, וכל יום בתוכו בגלילה אנכית לאורך, כשהיום ראשון */}
+          <div className="flex flex-row gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory lg:hidden">
+            {mobileOrderedDays.map((d) => {
+              const dKey = dateKey(d);
+              const isToday = dKey === todayISO();
+              const isSelected = dKey === selectedDay;
+              const isHighlighted = dKey === highlightEventDate;
+              const dayTasks = tasksByDay.get(dKey) ?? [];
+              const dayGroups = groupDayTasksByEvent(dayTasks, dKey);
+
+              return (
+                <div
+                  key={`mob-${dKey}`}
+                  onClick={() => setSelectedDay(dKey)}
+                  className={`flex max-h-[72vh] min-h-[260px] w-[86vw] max-w-[360px] shrink-0 snap-start flex-col overflow-hidden rounded-xl border bg-card transition-colors ${
+                    isHighlighted
+                      ? "border-indigo-500 ring-2 ring-indigo-400/50"
+                      : isSelected
+                        ? "border-primary ring-1 ring-primary/30"
+                        : "border-border"
+                  }`}
+                >
+                  <div className={`flex shrink-0 items-center justify-between border-b px-2.5 py-1.5 ${isToday ? "bg-primary/10" : "bg-muted/35"}`}>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
+                      <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
+                      {isToday ? (
+                        <span className="rounded bg-emerald-600 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
+                          היום
+                        </span>
+                      ) : null}
+                      {dayTasks.length > 0 ? (
+                        <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">
+                          {dayTasks.length}
+                        </span>
+                      ) : null}
+                    </div>
+                    {canEditBoard ? (
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
+                        title="הוסף משימה ליום זה"
+                      >
+                        <Plus className="size-3.5" />
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="flex-1 space-y-1.5 overflow-y-auto p-1.5">
+                    {dayGroups.length > 0 ? (
+                      dayGroups.map((group) => renderUnifiedGroupCard(group))
+                    ) : (
+                      <p className="py-8 text-center text-xs text-muted-foreground">אין משימות ביום זה</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
           {(viewMode === "two_weeks" ? [boardDays.slice(0, 7), boardDays.slice(7, 14)] : [boardDays]).map((weekSlice, rowIdx) => {
-            const { colKeys, groupsByCol, laneCells, singleGroupsByCol } = buildSliceLayout(weekSlice);
+            const { colKeys, laneCells, singleGroupsByCol } = buildSliceLayout(weekSlice);
             const hasOverflowSingles = singleGroupsByCol.some((groups) => groups.length > 0);
             const totalGridRows = laneCells.length + 2;
 
             return (
               <Fragment key={rowIdx}>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:hidden">
-                  {colKeys.map((dKey, colIdx) => {
-                    const isToday = dKey === todayISO();
-                    const isSelected = dKey === selectedDay;
-                    const isHighlighted = dKey === highlightEventDate;
-                    const dayTasks = tasksByDay.get(dKey) ?? [];
-                    const dayGroups = groupsByCol[colIdx];
-
-                    return (
-                      <div
-                        key={dKey}
-                        onClick={() => setSelectedDay(dKey)}
-                        className={`flex min-h-[220px] flex-col rounded-xl border bg-card transition-colors ${
-                          isHighlighted
-                            ? "border-indigo-500 ring-2 ring-indigo-400/50"
-                            : isSelected
-                              ? "border-primary ring-1 ring-primary/30"
-                              : "border-border"
-                        }`}
-                      >
-                        <div className={`flex items-center justify-between border-b px-2 py-1.5 ${isToday ? "bg-primary/10" : "bg-muted/35"}`}>
-                          <div className="flex items-center gap-1">
-                            <span className="text-xs font-extrabold text-foreground">{weekdayShort(dKey)}</span>
-                            <span className="num text-[11px] font-semibold text-muted-foreground">{dateShort(dKey).slice(0, 5)}</span>
-                            {dayTasks.length > 0 ? (
-                              <span className="rounded-full bg-background px-1.5 text-[10px] font-bold text-muted-foreground">
-                                {dayTasks.length}
-                              </span>
-                            ) : null}
-                          </div>
-                          {canEditBoard ? (
-                            <button
-                              type="button"
-                              onClick={(e) => { e.stopPropagation(); openNewTask(dKey); }}
-                              className="rounded p-0.5 text-muted-foreground hover:bg-background hover:text-primary"
-                              title="הוסף משימה ליום זה"
-                            >
-                              <Plus className="size-3.5" />
-                            </button>
-                          ) : null}
-                        </div>
-
-                        <div className="flex-1 space-y-1.5 p-1.5">
-                          {dayGroups.map((group) => renderUnifiedGroupCard(group))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
                 <div
                   style={{
                     gridTemplateRows:
@@ -3639,4 +3658,4 @@ function SingleTaskWhatsappDialog({
   );
 }
 // END OF FILE - src/components/office/office-board.tsx
-
+```[cite: 3, 4]
