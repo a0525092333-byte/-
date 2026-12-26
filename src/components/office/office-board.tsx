@@ -11,8 +11,8 @@ import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
 import { dataApiToken, db } from "@/integrations/neon/client";
-import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
 import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
+import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox, Field, Select, Textarea } from "@/components/ui/controls";
@@ -1657,15 +1657,15 @@ export function OfficeBoard() {
           </div>
         </div>
 
-        <div className="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2 shadow-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-muted-foreground">רכבים ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)}):</span>
+        <div className="space-y-1.5 rounded-xl border border-border bg-card px-2.5 py-1.5 shadow-xs lg:px-3 lg:py-2">
+          <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-wrap lg:overflow-visible lg:pb-0">
+            <span className="shrink-0 text-[10.5px] font-bold text-muted-foreground lg:text-[11px]">רכבים ({weekdayShort(selectedDay)} {dateShort(selectedDay).slice(0, 5)}):</span>
             {vehicles.map((v) => {
               const vTasks = selectedDayTasks.filter((t) => t.vehicle_id === v.id || (t.extra_vehicle_ids ?? []).includes(v.id));
               const busy = vTasks.length > 0;
               const summary = vTasks.map((t) => `${taskDisplayTitle(t, eventsMap)}${t.warehouse_time ? ` (${timeShort(t.warehouse_time)})` : ""}`).join(" · ");
               return (
-                <span key={v.id} title={busy ? summary : "פנוי בחצר"} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${vTasks.length > 1 ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300" : busy ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}>
+                <span key={v.id} title={busy ? summary : "פנוי בחצר"} className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold lg:px-2.5 lg:text-[11px] ${vTasks.length > 1 ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300" : busy ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}>
                   <Truck className="size-3" />
                   {v.name} — {busy ? `${vTasks.length > 1 ? `${vTasks.length} סבבים` : "בשטח"}` : "פנוי"}
                 </span>
@@ -1673,8 +1673,8 @@ export function OfficeBoard() {
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
-            <span className="text-[11px] font-bold text-muted-foreground" title="לחץ על שם עובד לצפייה בכל השיבוצים והשעות שלו">זמינות צוות ({activeCrew.length}):</span>
+          <div className="flex flex-nowrap items-center gap-1 overflow-x-auto border-t border-border/60 pt-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-wrap lg:overflow-visible lg:pt-1.5 lg:pb-0">
+            <span className="shrink-0 text-[10.5px] font-bold text-muted-foreground lg:text-[11px]" title="לחץ על שם עובד לצפייה בכל השיבוצים והשעות שלו">צוות ({activeCrew.length}):</span>
             {activeCrew.map((m) => {
               const sName = shortNameOf(m.id);
               const mUnavail = selectedDayUnavail.find((u) => u.crew_member_id === m.id);
@@ -1687,20 +1687,20 @@ export function OfficeBoard() {
               return (
                 <button
                   key={m.id} type="button" title={tip} onClick={() => setInspectMember(m)}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all hover:ring-2 hover:ring-primary/40 ${mUnavail ? "bg-red-100 text-red-900 line-through decoration-red-500/70" : mTasks.length ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-all hover:ring-2 hover:ring-primary/40 lg:px-2.5 lg:text-[11px] ${mUnavail ? "bg-red-100 text-red-900 line-through decoration-red-500/70" : mTasks.length ? "bg-orange-100 text-orange-900" : "bg-emerald-100 text-emerald-900"}`}
                 >
                   <span>{sName}</span>
                   {mUnavail ? (
-                    <span className="no-underline text-[10px] font-bold">({mUnavail.reason || "חסום"})</span>
+                    <span className="no-underline text-[9.5px] font-bold lg:text-[10px]">({mUnavail.reason || "חסום"})</span>
                   ) : mTasks.length > 0 ? (
-                    <span className="no-underline text-[10px] font-extrabold">×{mTasks.length}</span>
+                    <span className="no-underline text-[9.5px] font-extrabold lg:text-[10px]">×{mTasks.length}</span>
                   ) : null}
                 </button>
               );
             })}
             {canEditBoard ? (
-              <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
-                <Ban className="size-3 text-red-600" /> + אילוץ עובד
+              <button type="button" onClick={() => { setUnavailMemberId(null); setUnavailOpen(true); }} className="ms-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground lg:text-[11px]">
+                <Ban className="size-3 text-red-600" /> + אילוץ
               </button>
             ) : null}
           </div>
@@ -1936,7 +1936,7 @@ export function OfficeBoard() {
 
         {bankOpen ? (
           <aside className="w-full shrink-0 rounded-xl border border-border bg-card p-2.5 shadow-xs xl:w-80">
-            <div className="mb-2.5 flex items-center justify-between gap-1 border-b-2 border-border pb-2">
+            <div className="mb-2 flex items-center justify-between gap-1 border-b-2 border-border pb-2 xl:mb-2.5">
               <div>
                 <h2 className="text-xs font-extrabold text-foreground">בנק אירועים מהמשרד</h2>
                 <p className="text-[10px] text-muted-foreground">לחיצה מדגישה את היום בלוח ופותחת שיבוץ</p>
@@ -1955,7 +1955,7 @@ export function OfficeBoard() {
             {!bankEvents.length ? (
               <p className="py-6 text-center text-xs text-muted-foreground">אין אירועים בטווח זה.</p>
             ) : (
-              <div className="max-h-[72vh] overflow-y-auto pe-0.5">
+              <div className="flex flex-row gap-2.5 overflow-x-auto pb-1.5 snap-x snap-mandatory xl:block xl:max-h-[72vh] xl:space-y-3 xl:overflow-x-visible xl:overflow-y-auto xl:pb-0 xl:pe-0.5 xl:snap-none">
                 {Array.from(bankByDate.entries()).map(([dayDate, evList], dayIdx) => {
                   const isDayToday = dayDate === todayISO();
                   const isDaySelected = dayDate === selectedDay;
@@ -1968,7 +1968,7 @@ export function OfficeBoard() {
                   return (
                     <div
                       key={dayDate}
-                      className={`space-y-1.5 ${dayIdx > 0 ? "mt-3.5 border-t-2 border-slate-300 pt-3" : ""}`}
+                      className={`flex shrink-0 flex-row gap-2 xl:block xl:space-y-1.5 ${dayIdx > 0 ? "xl:mt-3.5 xl:border-t-2 xl:border-slate-300 xl:pt-3" : ""}`}
                     >
                       <button
                         type="button"
@@ -1976,19 +1976,19 @@ export function OfficeBoard() {
                           setSelectedDay(dayDate);
                           setHighlightEventDate(dayDate);
                         }}
-                        className={`sticky top-0 z-10 flex w-full cursor-pointer items-center justify-between rounded-lg border px-2.5 py-1.5 text-start transition-colors ${dayHeaderTone}`}
+                        className={`flex w-28 shrink-0 cursor-pointer flex-col justify-between rounded-lg border px-2 py-1.5 text-start transition-colors snap-start xl:sticky xl:top-0 xl:z-10 xl:w-full xl:flex-row xl:items-center xl:px-2.5 ${dayHeaderTone}`}
                       >
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-black tracking-wide">
-                            {weekdayShort(dayDate)} · {dateShort(dayDate)}
+                        <div className="flex flex-col gap-0.5 xl:flex-row xl:items-center xl:gap-1.5">
+                          <span className="text-[11px] font-black tracking-wide xl:text-xs">
+                            {weekdayShort(dayDate)} · {dateShort(dayDate).slice(0, 5)}
                           </span>
                           {isDayToday ? (
-                            <span className="rounded bg-white/25 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
+                            <span className="w-fit rounded bg-white/25 px-1.5 py-0.2 text-[9.5px] font-extrabold text-white">
                               היום
                             </span>
                           ) : null}
                         </div>
-                        <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10.5px] font-extrabold text-white">
+                        <span className="mt-1 w-fit rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-extrabold text-white xl:mt-0 xl:px-2 xl:text-[10.5px]">
                           {evList.length === 1 ? "אירוע 1" : `${evList.length} אירועים`}
                         </span>
                       </button>
@@ -2011,7 +2011,7 @@ export function OfficeBoard() {
                             onMouseEnter={() => { setHighlightEventDate(ev.event_date); setHoveredEventId(ev.id); }}
                             onMouseLeave={() => { setHighlightEventDate(null); setHoveredEventId(null); }}
                             onClick={() => { setHighlightEventDate(ev.event_date); setSelectedDay(ev.event_date); }}
-                            className="rounded-lg border border-border/90 bg-background p-2.5 shadow-2xs transition-all hover:border-primary/70 hover:shadow-xs"
+                            className="w-[74vw] max-w-[290px] shrink-0 snap-start rounded-lg border border-border/90 bg-background p-2.5 shadow-2xs transition-all hover:border-primary/70 hover:shadow-xs xl:w-full xl:max-w-none xl:shrink"
                           >
                             <div className="flex items-center justify-between gap-1">
                               <span className="num rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
@@ -2537,7 +2537,6 @@ export function OfficeBoard() {
           )
         : null}
 
-      {/* חלון שליחת סידור עבודה אוטומטית בוואטסאפ למשימה ספציפית בנפרד */}
       <SingleTaskWhatsappDialog
         task={activeWaTask}
         crewRows={activeWaCrew}
@@ -2767,7 +2766,6 @@ function SingleTaskWhatsappDialog({
     setRowErrors({});
   }, [task?.id, defaultConsolidatedMessage, leadMember?.phone]);
 
-  // כשיש הודעות בתור שליחה ברקע — נרענן אוטומטית כל 6 שניות עד שכולן יסומנו כנשלחו
   const hasActiveQueuedRows = useMemo(
     () =>
       sortedCrewRows.some(
@@ -3094,7 +3092,6 @@ function SingleTaskWhatsappDialog({
       }
     >
       <div className="max-h-[72vh] space-y-3 overflow-y-auto pe-1">
-        {/* חיווי חי של חיבור הוואטסאפ המשרדי (Green-API) */}
         <div
           className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
             apiStatus.authorized
@@ -3131,7 +3128,6 @@ function SingleTaskWhatsappDialog({
           </button>
         </div>
 
-        {/* פס מעבר מהיר בין משימות של אותו יום — לשליחת כל משימה בנפרד ברצף */}
         {sameDayTasks.length > 1 ? (
           <div className="rounded-xl border border-border bg-muted/30 p-2">
             <p className="mb-1.5 text-[11px] font-bold text-muted-foreground">
@@ -3189,7 +3185,6 @@ function SingleTaskWhatsappDialog({
           </div>
         ) : null}
 
-        {/* מתג מצב: שליחה אישית אוטומטית לכל עובד במשימה vs הודעה מרוכזת למשימה */}
         <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
           <button
             type="button"
@@ -3237,7 +3232,6 @@ function SingleTaskWhatsappDialog({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {/* פס שליחה אוטומטית מרוכזת לכל צוות המשימה בלחיצה אחת */}
               {sendableRows.length > 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2">
                   <div className="text-xs">
@@ -3645,3 +3639,4 @@ function SingleTaskWhatsappDialog({
   );
 }
 // END OF FILE - src/components/office/office-board.tsx
+```[cite: 3, 4]
