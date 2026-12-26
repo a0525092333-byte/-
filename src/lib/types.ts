@@ -3,6 +3,75 @@ export type Module = "calendar" | "clients" | "finance" | "crew" | "equipment" |
 
 export type DailyMinimumType = "none" | "hours" | "amount";
 
+export type VendorSettlementStatus =
+  | "not_applicable"
+  | "pending_invoice"
+  | "pending_payment"
+  | "partial"
+  | "settled"
+  | "dispute";
+
+export const VENDOR_SETTLEMENT_LABELS: Record<VendorSettlementStatus, string> = {
+  not_applicable: "ללא ספקים",
+  pending_invoice: "ממתין לחשבונית ספק",
+  pending_payment: "ממתין לתשלום",
+  partial: "שולם חלקית",
+  settled: "התחשבנות סגורה",
+  dispute: "במחלוקת / לבדיקה",
+};
+
+export const VENDOR_SETTLEMENT_META: Record<
+  VendorSettlementStatus,
+  { label: string; tone: string; dot: string }
+> = {
+  not_applicable: {
+    label: VENDOR_SETTLEMENT_LABELS.not_applicable,
+    tone: "bg-slate-100 text-slate-700 border-slate-200",
+    dot: "bg-slate-400",
+  },
+  pending_invoice: {
+    label: VENDOR_SETTLEMENT_LABELS.pending_invoice,
+    tone: "bg-amber-50 text-amber-900 border-amber-300",
+    dot: "bg-amber-500",
+  },
+  pending_payment: {
+    label: VENDOR_SETTLEMENT_LABELS.pending_payment,
+    tone: "bg-orange-50 text-orange-900 border-orange-300",
+    dot: "bg-orange-500",
+  },
+  partial: {
+    label: VENDOR_SETTLEMENT_LABELS.partial,
+    tone: "bg-sky-50 text-sky-900 border-sky-300",
+    dot: "bg-sky-500",
+  },
+  settled: {
+    label: VENDOR_SETTLEMENT_LABELS.settled,
+    tone: "bg-emerald-50 text-emerald-900 border-emerald-300",
+    dot: "bg-emerald-600",
+  },
+  dispute: {
+    label: VENDOR_SETTLEMENT_LABELS.dispute,
+    tone: "bg-rose-50 text-rose-900 border-rose-300",
+    dot: "bg-rose-600",
+  },
+};
+
+export function normalizeVendorSettlementStatus(
+  value: string | null | undefined,
+): VendorSettlementStatus {
+  if (
+    value === "not_applicable" ||
+    value === "pending_invoice" ||
+    value === "pending_payment" ||
+    value === "partial" ||
+    value === "settled" ||
+    value === "dispute"
+  ) {
+    return value;
+  }
+  return "not_applicable";
+}
+
 export type Profile = {
   id: string;
   email: string;
@@ -96,6 +165,9 @@ export type EventRow = {
   address: string | null;
   guest_count: number | null;
   status: string;
+  vendor_settlement_status?: VendorSettlementStatus | null;
+  vendor_settlement_notes?: string | null;
+  vendor_settled_at?: string | null;
   sales_rep_id: string | null;
   sales_rep_name: string | null;
   notes: string | null;
