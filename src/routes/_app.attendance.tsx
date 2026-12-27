@@ -21,6 +21,12 @@ import { Field } from "@/components/ui/controls";
 import { Dialog } from "@/components/ui/overlay";
 import { dateShort, money, todayISO, weekdayShort } from "@/lib/format";
 import {
+  diffShiftChanges,
+  fetchTimeEntryAuditLogs,
+  recordTimeEntryAudit,
+  type TimeEntryAuditLog,
+} from "@/lib/attendance-audit";
+import {
   DAY_TYPE_LABELS,
   ENTRY_STATUS_LABELS,
   cleanEntryNote,
