@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
-  CalendarDays, Camera, Car, ChevronDown, ChevronUp, ClipboardList, Clock,
+  CalendarDays, Camera, Car, ChevronDown, ChevronUp, CircleDollarSign, ClipboardList, Clock,
   ExternalLink, FileText, Loader2, Pencil, Plus, Receipt, X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -209,7 +209,7 @@ function AttendancePage() {
     () =>
       myEntries
         .filter((entry) => Boolean(entry.start_time) && !entry.end_time)
-        .sort((a, b) => `${b.work_date} ${b.start_time ?? ""}`.localeCompare(`${a.work_date} ${a.start_time ?? ""}`))[0] ?? null,
+        .sort((a, b) => `${b.work_date} ${a.start_time ?? ""}`.localeCompare(`${a.work_date} ${a.start_time ?? ""}`))[0] ?? null,
     [myEntries],
   );
 
@@ -279,6 +279,42 @@ function AttendancePage() {
     .filter((a) => monthEntries.some((entry) => entry.id === a.entry_id))
     .reduce((sum, a) => sum + n(a.amount), 0);
   const monthTravelKm = monthEntries.reduce((sum, entry) => sum + n(entry.travel_km), 0);
+
+  const kmRate = Number((profile as { km_rate?: number | null } | null)?.km_rate) > 0
+    ? Number((profile as { km_rate?: number | null }).km_rate)
+    : 1.8;
+
+  const spentSoFarSummary = useMemo(() => {
+    const rate = Math.max(0, Number(activePayAgreement.hourlyRate) || 0);
+    const floorPay = computeDailyFloor(activePayAgreement);
+
+    let wagesAmount = 0;
+    for (const entry of monthEntries) {
+      const mins = entryMinutes(entry);
+      const hourlyPay = rate > 0 ? (mins / 60) * rate : 0;
+      const entryFloor = entry.day_type === "work" && rate > 0 ? floorPay : 0;
+      wagesAmount += Math.max(hourlyPay, entryFloor);
+    }
+
+    const travelRefundAmount = monthEntries.reduce((sum, entry) => {
+      const storedTravel = n(entry.travel_amount);
+      if (storedTravel > 0) return sum + storedTravel;
+      return sum + n(entry.travel_km) * kmRate;
+    }, 0);
+
+    const roundedWages = Math.round(wagesAmount * 100) / 100;
+    const roundedAdditions = Math.round(monthAdditions * 100) / 100;
+    const roundedTravel = Math.round(travelRefundAmount * 100) / 100;
+    const totalSpent = Math.round((roundedWages + roundedAdditions + roundedTravel) * 100) / 100;
+
+    return {
+      hasHourlyRate: rate > 0,
+      wagesAmount: roundedWages,
+      additionsAmount: roundedAdditions,
+      travelRefundAmount: roundedTravel,
+      totalSpent,
+    };
+  }, [monthEntries, activePayAgreement, monthAdditions, kmRate]);
 
   if (entriesQ.isLoading || additionsQ.isLoading || (canManage && profilesQ.isLoading)) return <PageSkeleton />;
   if (entriesQ.error || additionsQ.error || (canManage && profilesQ.error)) {
@@ -371,9 +407,6 @@ function AttendancePage() {
     const approvedPersonalCar = Boolean(personalCarDispatchQ.data?.usesPersonalCar);
     const cleanKm = approvedPersonalCar ? Math.max(0, Number(kmInput) || 0) : 0;
     const cleanRoute = approvedPersonalCar ? routeInput.trim() : "";
-    const kmRate = Number((profile as { km_rate?: number | null } | null)?.km_rate) > 0
-      ? Number((profile as { km_rate?: number | null }).km_rate)
-      : 1.8;
     const travelAmount = cleanKm > 0 ? Math.round(cleanKm * kmRate * 100) / 100 : n(openEntry.travel_amount);
 
     const cleanExpAmt = Math.max(0, Math.round((Number(expenseAmount) || 0) * 100) / 100);
@@ -669,10 +702,21 @@ function AttendancePage() {
 
           {tab === "clock" || !canManage ? (
             <div className="space-y-5">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <StatCard label="שעות בחודש" value={formatMinutes(monthMinutes)} icon={Clock} />
                 <StatCard label="תוספות והחזרי הוצאות" value={money(monthAdditions)} icon={FileText} tone="amber" />
                 <StatCard label="קילומטרים ברכב אישי" value={`${monthTravelKm.toLocaleString("he-IL")} ק"מ`} icon={Car} tone="blue" />
+                <StatCard
+                  label="יצא עד עכשיו (החודש)"
+                  value={money(spentSoFarSummary.totalSpent)}
+                  icon={CircleDollarSign}
+                  tone="green"
+                  hint={
+                    spentSoFarSummary.hasHourlyRate
+                      ? `שכר ${money(spentSoFarSummary.wagesAmount)} · תוספות ${money(spentSoFarSummary.additionsAmount)} · נסיעות ${money(spentSoFarSummary.travelRefundAmount)}`
+                      : `תוספות ${money(spentSoFarSummary.additionsAmount)} · נסיעות ${money(spentSoFarSummary.travelRefundAmount)} (ללא תעריף שעתי)`
+                  }
+                />
               </div>
 
               <SectionCard
