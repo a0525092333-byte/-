@@ -21,12 +21,6 @@ import { Field } from "@/components/ui/controls";
 import { Dialog } from "@/components/ui/overlay";
 import { dateShort, money, todayISO, weekdayShort } from "@/lib/format";
 import {
-  diffShiftChanges,
-  fetchTimeEntryAuditLogs,
-  recordTimeEntryAudit,
-  type TimeEntryAuditLog,
-} from "@/lib/attendance-audit";
-import {
   DAY_TYPE_LABELS,
   ENTRY_STATUS_LABELS,
   cleanEntryNote,
@@ -44,6 +38,7 @@ import {
   uploadAttendanceReceipt,
   type TimeEntryReceiptMeta,
 } from "@/lib/attendance";
+import { diffShiftChanges, recordTimeEntryAudit } from "@/lib/attendance-audit";
 import type {
   AdditionType,
   DailyMinimumType,
@@ -215,7 +210,7 @@ function AttendancePage() {
     () =>
       myEntries
         .filter((entry) => Boolean(entry.start_time) && !entry.end_time)
-        .sort((a, b) => `${b.work_date} ${a.start_time ?? ""}`.localeCompare(`${a.work_date} ${a.start_time ?? ""}`))[0] ?? null,
+        .sort((a, b) => `${b.work_date} ${b.start_time ?? ""}`.localeCompare(`${a.work_date} ${a.start_time ?? ""}`))[0] ?? null,
     [myEntries],
   );
 
@@ -545,6 +540,17 @@ function AttendancePage() {
       return;
     }
 
+    if (isAdmin) {
+      const changes = diffShiftChanges(shiftEditEntry, payload);
+      await recordTimeEntryAudit({
+        entryId: shiftEditEntry.id,
+        action: "update",
+        changes,
+        changedBy: user?.id ?? null,
+        changedByName: profile?.full_name ?? null,
+      });
+    }
+
     if (Number(payload.bonus_amount) > 0) {
       await db.from("time_entry_additions").insert({
         id: crypto.randomUUID(),
@@ -571,6 +577,22 @@ function AttendancePage() {
       return;
     }
     setBusy(true);
+    if (isAdmin && shiftEditEntry) {
+      await recordTimeEntryAudit({
+        entryId,
+        action: "delete",
+        changes: [
+          {
+            field: "entry",
+            label: "מחיקת משמרת",
+            from: `${shiftEditEntry.work_date} (${shiftEditEntry.start_time ?? "—"}–${shiftEditEntry.end_time ?? "—"})`,
+            to: "נמחק",
+          },
+        ],
+        changedBy: user?.id ?? null,
+        changedByName: profile?.full_name ?? null,
+      });
+    }
     await db.from("time_entry_additions").delete().eq("entry_id", entryId);
     const { error } = await db.from("time_entries").delete().eq("id", entryId);
     setBusy(false);
@@ -1058,6 +1080,7 @@ function AttendancePage() {
           lang={currentLang}
           hourlyRate={activePayAgreement.hourlyRate}
           dailyMinimum={shiftEditDailyMinimum ?? undefined}
+          isAdmin={isAdmin}
           onClose={() => setShiftEditEntry(null)}
           onSave={handleSaveShiftModal}
           onDelete={shiftEditEntry.status === "approved" && !canEditOthers ? undefined : handleDeleteShiftModal}
