@@ -24,7 +24,7 @@ import { accountingCopy } from "@/content/event-accounting";
 import { accountingSummaryText, useAccountingAccess, useAccountingSummaries } from "@/hooks/use-event-accounting";
 import { EventQuoteButton } from "@/components/events/event-quotes";
 import { QuoteImportButton } from "@/components/quotes/quote-import-window";
-import { TASK_TYPE_META } from "@/components/office/office-window";
+import { formatTaskTypesLabel, getTaskTypes, TASK_TYPE_META } from "@/components/office/office-window";
 import { readCalendarMemory, restoreSavedScrollIfPending, writeCalendarMemory } from "@/lib/nav-memory";
 import type { DispatchTask, DispatchTaskCrew } from "@/lib/types";
 
@@ -263,16 +263,20 @@ function CalendarPage() {
       if (!myCrewIds.has(row.crew_member_id)) continue;
       const t = taskMap.get(row.task_id);
       if (!t) continue;
-      const typeLabel = TASK_TYPE_META[t.task_type]?.label ?? "משמרת";
+      const typesLabel = formatTaskTypesLabel(getTaskTypes(t));
       const hm = timeShort(t.warehouse_time || t.start_time);
       const roles = row.task_roles?.length ? ` (${row.task_roles.join(" · ")})` : "";
-      const summary = `${typeLabel}${hm ? ` ${hm}` : ""}${roles}`;
+      const summary = `${typesLabel}${hm ? ` ${hm}` : ""}${roles}`;
 
       if (t.event_id) {
         evIds.add(t.event_id);
         const dayKeyStr = `${t.event_id}:${t.task_date}`;
-        byEvDay.set(dayKeyStr, [...(byEvDay.get(dayKeyStr) ?? []), summary]);
-        byEv.set(t.event_id, [...(byEv.get(t.event_id) ?? []), `${dateShort(t.task_date).slice(0, 5)} ${summary}`]);
+        const dayList = byEvDay.get(dayKeyStr) ?? [];
+        if (!dayList.includes(summary)) byEvDay.set(dayKeyStr, [...dayList, summary]);
+
+        const evSummary = `${dateShort(t.task_date).slice(0, 5)} ${summary}`;
+        const evList = byEv.get(t.event_id) ?? [];
+        if (!evList.includes(evSummary)) byEv.set(t.event_id, [...evList, evSummary]);
       }
       if (t.rollover_to_event_id) {
         evIds.add(t.rollover_to_event_id);
@@ -286,9 +290,11 @@ function CalendarPage() {
       const label = s.role_title || "משובץ";
       if (dKey) {
         const dayKeyStr = `${s.event_id}:${dKey}`;
-        if (!byEvDay.has(dayKeyStr)) byEvDay.set(dayKeyStr, [label]);
+        const dayList = byEvDay.get(dayKeyStr) ?? [];
+        if (!dayList.includes(label)) byEvDay.set(dayKeyStr, [...dayList, label]);
       }
-      if (!byEv.has(s.event_id)) byEv.set(s.event_id, [label]);
+      const evList = byEv.get(s.event_id) ?? [];
+      if (!evList.includes(label)) byEv.set(s.event_id, [...evList, label]);
     }
 
     const dayIdToEvent = new Map((eventDaysQ.data ?? []).map((d) => [d.id, d]));
@@ -299,8 +305,10 @@ function CalendarPage() {
       evIds.add(ed.event_id);
       const dayKeyStr = `${ed.event_id}:${ed.day_date}`;
       const label = dc.role_text || "משובץ";
-      if (!byEvDay.has(dayKeyStr)) byEvDay.set(dayKeyStr, [label]);
-      if (!byEv.has(ed.event_id)) byEv.set(ed.event_id, [label]);
+      const dayList = byEvDay.get(dayKeyStr) ?? [];
+      if (!dayList.includes(label)) byEvDay.set(dayKeyStr, [...dayList, label]);
+      const evList = byEv.get(ed.event_id) ?? [];
+      if (!evList.includes(label)) byEv.set(ed.event_id, [...evList, label]);
     }
 
     return { assignedEventIds: evIds, mySummaryByEventDay: byEvDay, mySummaryByEvent: byEv };
@@ -340,7 +348,8 @@ function CalendarPage() {
 
         const ev = task.event_id ? eventsById.get(task.event_id) : undefined;
         const clientName = ev?.client_id ? clientById.get(ev.client_id) ?? null : null;
-        const typeLabel = TASK_TYPE_META[task.task_type]?.label ?? "משמרת";
+        const taskTypes = getTaskTypes(task);
+        const typesLabel = formatTaskTypesLabel(taskTypes);
         const baseTitle =
           task.title_override?.trim() ||
           clientName ||
@@ -360,15 +369,15 @@ function CalendarPage() {
         personalItems.push({
           id: `dispatch-cal:${task.id}`,
           kind: "event" as const,
-          title: `★ ${typeLabel} · ${baseTitle}`,
+          title: `★ ${typesLabel} · ${baseTitle}`,
           date: task.task_date,
           time: task.warehouse_time || task.start_time || null,
-          status: ev?.status ?? "נסגר",
+          status: taskTypes.includes("teardown") && !taskTypes.includes("setup") ? "נסגר" : (ev?.status ?? "נסגר"),
           eventId: task.event_id ?? undefined,
           location: locParts.join(" · ") || null,
           clientName: null,
           isMyAssignment: true,
-          myTaskSummary: `${typeLabel}${mine.task_roles?.length ? ` · ${mine.task_roles.join(" · ")}` : ""}`,
+          myTaskSummary: `${typesLabel}${mine.task_roles?.length ? ` · ${mine.task_roles.join(" · ")}` : ""}`,
         });
       }
 
@@ -477,11 +486,11 @@ function CalendarPage() {
     for (const t of dispatchTasksQ.data ?? []) {
       if (!t.task_date.startsWith(monthPrefix)) continue;
       const hasMe = (dispatchCrewQ.data ?? []).some((c) => c.task_id === t.id && myCrewIds.has(c.crew_member_id));
-      if (hasMe) seen.add(`${t.event_id ?? t.id}:${t.task_date}`);
+      if (hasMe) seen.add(`task:${t.id}`);
     }
     for (const s of shiftsQ.data ?? []) {
       const d = String(s.starts_at ?? "").slice(0, 10);
-      if (d.startsWith(monthPrefix) && myCrewIds.has(s.crew_member_id)) seen.add(`${s.event_id}:${d}`);
+      if (d.startsWith(monthPrefix) && myCrewIds.has(s.crew_member_id)) seen.add(`shift:${s.id}`);
     }
     return seen.size;
   }, [dispatchTasksQ.data, dispatchCrewQ.data, shiftsQ.data, myCrewIds, monthPrefix]);
