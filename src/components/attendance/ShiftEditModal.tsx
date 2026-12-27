@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { History, Loader2 } from "lucide-react";
+import { fetchTimeEntryAuditLogs, type TimeEntryAuditLog } from "@/lib/attendance-audit";
 
 export type DailyMinimumType = "none" | "hours" | "amount";
 
@@ -58,6 +61,12 @@ const LABELS = {
     selectEndTime: "בחירת שעת יציאה",
     minHoursBadge: (hrs: number) => `שכר מינימום יומי (${hrs} שעות)`,
     minAmountBadge: (amt: number) => `שכר מינימום יומי (₪${amt.toFixed(0)})`,
+    historyTitle: "היסטוריית שינויים (מנהל בלבד)",
+    historyEmpty: "אין שינויים מתועדים למשמרת זו.",
+    historyLoading: "טוען היסטוריה…",
+    historyActionUpdate: "עדכון",
+    historyActionDelete: "מחיקה",
+    historyActionApprove: "אישור",
   },
   en: {
     title: "Edit Entry",
@@ -80,6 +89,12 @@ const LABELS = {
     selectEndTime: "Select End Time",
     minHoursBadge: (hrs: number) => `Daily minimum (${hrs}h)`,
     minAmountBadge: (amt: number) => `Daily minimum (₪${amt.toFixed(0)})`,
+    historyTitle: "Change History (Admin only)",
+    historyEmpty: "No recorded changes for this shift.",
+    historyLoading: "Loading history…",
+    historyActionUpdate: "Update",
+    historyActionDelete: "Delete",
+    historyActionApprove: "Approve",
   },
 } as const;
 
@@ -273,6 +288,7 @@ export function ShiftEditModal({
   lang = "he",
   hourlyRate = 0,
   dailyMinimum,
+  isAdmin = false,
   onClose,
   onSave,
   onDelete,
@@ -281,6 +297,7 @@ export function ShiftEditModal({
   lang?: "he" | "en" | string;
   hourlyRate?: number;
   dailyMinimum?: DailyMinimumConfig;
+  isAdmin?: boolean;
   onClose: () => void;
   onSave: (payload: ShiftEditPayload) => Promise<void> | void;
   onDelete?: (entryId: string) => Promise<void> | void;
@@ -302,6 +319,12 @@ export function ShiftEditModal({
   const [notes, setNotes] = useState(String(entry?.note || ""));
   const [saving, setSaving] = useState(false);
   const [pickerTarget, setPickerTarget] = useState<"start" | "end" | null>(null);
+
+  const auditLogsQ = useQuery({
+    queryKey: ["time_entry_audit_logs", entry?.id],
+    enabled: Boolean(isAdmin && entry?.id),
+    queryFn: () => fetchTimeEntryAuditLogs(entry.id),
+  });
 
   const effectiveEndDate = endDate && endDate >= workDate ? endDate : workDate;
 
@@ -366,6 +389,12 @@ export function ShiftEditModal({
     } finally {
       setSaving(false);
     }
+  }
+
+  function formatActionLabel(action: string): string {
+    if (action === "delete") return t.historyActionDelete;
+    if (action === "approve") return t.historyActionApprove;
+    return t.historyActionUpdate;
   }
 
   return (
@@ -509,6 +538,50 @@ export function ShiftEditModal({
               className="w-full resize-none rounded-3xl bg-white p-4 text-sm shadow-sm outline-none"
             />
           </div>
+
+          {isAdmin ? (
+            <div>
+              <div className="mb-2 flex items-center gap-1.5 px-1 text-sm font-medium text-gray-500">
+                <History className="size-4 text-slate-600" />
+                <span>{t.historyTitle}</span>
+              </div>
+              <div className="space-y-2.5 rounded-3xl bg-white p-4 shadow-sm">
+                {auditLogsQ.isLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-gray-500">
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>{t.historyLoading}</span>
+                  </div>
+                ) : !(auditLogsQ.data ?? []).length ? (
+                  <p className="text-xs text-gray-400">{t.historyEmpty}</p>
+                ) : (
+                  (auditLogsQ.data ?? []).map((log: TimeEntryAuditLog) => (
+                    <div
+                      key={log.id}
+                      className="rounded-2xl border border-gray-100 bg-[#F8FAFC] p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-900">
+                        <span>
+                          {log.changed_by_name || "מנהל"} · {formatActionLabel(log.action)}
+                        </span>
+                        <span className="text-[11px] font-medium text-gray-400">
+                          {new Date(log.created_at).toLocaleString("he-IL")}
+                        </span>
+                      </div>
+                      <ul className="mt-1.5 space-y-1 text-gray-600">
+                        {(log.changes ?? []).map((change, idx) => (
+                          <li key={`${log.id}-${idx}`}>
+                            <strong className="text-slate-800">{change.label}:</strong>{" "}
+                            <span dir="ltr">{change.from}</span> ←{" "}
+                            <strong dir="ltr" className="text-slate-900">{change.to}</strong>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
 
