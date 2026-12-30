@@ -2688,7 +2688,7 @@ function SingleTaskWhatsappDialog({
     message: "",
   });
   const [mode, setMode] = useState<"personal" | "consolidated">("personal");
-  const [summaryKind, setSummaryKind] = useState<"full" | "short_dispatch">("full");
+  const [summaryKind, setSummaryKind] = useState<"full" | "short_dispatch">("short_dispatch");
   const [sendShortNoticeOnDispatch, setSendShortNoticeOnDispatch] = useState(false);
   const [shortNoticePhone, setShortNoticePhone] = useState("");
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
@@ -2765,6 +2765,28 @@ function SingleTaskWhatsappDialog({
     });
   }, [crewRows, crewMap]);
 
+  const companyContacts = useMemo(() => {
+    const list: { id: string; name: string; phone: string; isLead: boolean }[] = [];
+    const assignedIds = new Set(sortedCrewRows.map((r) => r.crew_member_id));
+
+    for (const [id, m] of crewMap.entries()) {
+      const clean = normalizeWaPhone(m.phone);
+      if (!clean || m.no_smartphone) continue;
+      const isLead = sortedCrewRows.some(
+        (r) => r.crew_member_id === id && r.task_roles?.some((role) => role.includes("ראש צוות")),
+      );
+      list.push({ id, name: m.full_name, phone: m.phone || "", isLead });
+    }
+
+    return list.sort((a, b) => {
+      const aAssigned = assignedIds.has(a.id) ? 0 : 1;
+      const bAssigned = assignedIds.has(b.id) ? 0 : 1;
+      if (aAssigned !== bAssigned) return aAssigned - bAssigned;
+      if (a.isLead !== b.isLead) return a.isLead ? -1 : 1;
+      return a.name.localeCompare(b.name, "he");
+    });
+  }, [crewMap, sortedCrewRows]);
+
   const defaultConsolidatedMessage = useMemo(() => {
     if (!task) return "";
     return buildConsolidatedTaskWhatsappMessage({
@@ -2804,16 +2826,16 @@ function SingleTaskWhatsappDialog({
   useEffect(() => {
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
-    setSummaryKind("full");
+    setSummaryKind("short_dispatch");
     setSendShortNoticeOnDispatch(false);
     setShortNoticePhone("");
-    setConsolidatedText(defaultConsolidatedMessage);
+    setConsolidatedText(shortDispatchMessage || defaultConsolidatedMessage);
     setConsolidatedPhone(leadMember?.phone ?? "");
     setCopiedKey(null);
     setLocalSentStamps({});
     setQueuedRowIds({});
     setRowErrors({});
-  }, [task?.id, defaultConsolidatedMessage, leadMember?.phone]);
+  }, [task?.id, shortDispatchMessage, defaultConsolidatedMessage, leadMember?.phone]);
 
   const hasActiveQueuedRows = useMemo(
     () =>
@@ -3035,7 +3057,7 @@ function SingleTaskWhatsappDialog({
   async function handleSendShortNoticeManual() {
     const cleanPhone = normalizeWaPhone(shortNoticePhone || consolidatedPhone);
     if (!cleanPhone) {
-      toast.error("בחר או הזן מספר טלפון לשליחת ההודעה הקצרה");
+      toast.error("בחר עובד ממאגר החברה או הזן מספר טלפון לשליחת ההודעה הקצרה");
       return;
     }
     setSendingConsolidated(true);
@@ -3424,20 +3446,20 @@ function SingleTaskWhatsappDialog({
                             </span>
                           ) : null}
                           {noWhatsapp ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.2 text-[10.5px] font-bold text-amber-950">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.2 text-[10px] font-bold text-amber-950">
                               <PhoneOff className="size-3" /> טלפון כשר / ללא וואטסאפ (מתוזכר לראש צוות)
                             </span>
                           ) : isSent ? (
-                            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10.5px] font-extrabold text-emerald-900">
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10px] font-extrabold text-emerald-900">
                               <Check className="size-3" /> נשלח ({formatSentTimeShort(rowSentStamp)})
                             </span>
                           ) : isQueued ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.2 text-[10.5px] font-extrabold text-sky-900">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.2 text-[10px] font-extrabold text-sky-900">
                               <Loader2 className="size-3 animate-spin" /> בתור שליחה…
                             </span>
                           ) : null}
                           {rowError ? (
-                            <span className="rounded-full bg-red-100 px-2 py-0.2 text-[10.5px] font-bold text-red-800">
+                            <span className="rounded-full bg-red-100 px-2 py-0.2 text-[10px] font-bold text-red-800">
                               נכשל: {rowError}
                             </span>
                           ) : null}
@@ -3623,30 +3645,56 @@ function SingleTaskWhatsappDialog({
             </div>
 
             {sendShortNoticeOnDispatch ? (
-              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
-                <div className="min-w-[190px] flex-1">
-                  <label htmlFor="short-notice-phone" className="mb-1 block text-[11px] font-bold text-indigo-950">
-                    יעד להודעה הקצרה (טלפון):
-                  </label>
-                  <Input
-                    id="short-notice-phone"
-                    dir="ltr"
-                    value={shortNoticePhone}
-                    onChange={(e) => setShortNoticePhone(e.target.value)}
-                    placeholder={consolidatedPhone || "05X-XXXXXXX"}
-                    className="h-8 bg-white text-xs"
-                  />
+              <div className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
+                {companyContacts.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-indigo-950">בחר ממאגר החברה:</span>
+                    <select
+                      aria-label="בחירת איש צוות ממאגר החברה להודעה קצרה"
+                      value={
+                        companyContacts.find((c) => normalizeWaPhone(c.phone) === normalizeWaPhone(shortNoticePhone))?.id ?? ""
+                      }
+                      onChange={(e) => {
+                        const chosen = companyContacts.find((c) => c.id === e.target.value);
+                        if (chosen) setShortNoticePhone(chosen.phone);
+                      }}
+                      className="h-8 max-w-[260px] rounded-md border border-indigo-200 bg-white px-2 text-xs font-semibold text-foreground"
+                    >
+                      <option value="">— בחר עובד / מספר ידני —</option>
+                      {companyContacts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.isLead ? "★ " : ""}{c.name} ({c.phone})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[190px] flex-1">
+                    <label htmlFor="short-notice-phone" className="mb-1 block text-[11px] font-bold text-indigo-950">
+                      יעד להודעה הקצרה (טלפון):
+                    </label>
+                    <Input
+                      id="short-notice-phone"
+                      dir="ltr"
+                      value={shortNoticePhone}
+                      onChange={(e) => setShortNoticePhone(e.target.value)}
+                      placeholder={consolidatedPhone || "05X-XXXXXXX"}
+                      className="h-8 bg-white text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isAnySending || !apiStatus.authorized}
+                    className="h-8 border-indigo-300 bg-white text-xs font-bold text-indigo-950"
+                    onClick={() => void handleSendShortNoticeManual()}
+                  >
+                    שלח הודעה קצרה עכשיו
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={isAnySending || !apiStatus.authorized}
-                  className="h-8 border-indigo-300 bg-white text-xs font-bold text-indigo-950"
-                  onClick={() => void handleSendShortNoticeManual()}
-                >
-                  שלח הודעה קצרה עכשיו
-                </Button>
               </div>
             ) : null}
 
@@ -3674,29 +3722,30 @@ function SingleTaskWhatsappDialog({
               ) : null}
             </div>
 
-            {sendableRows.length > 0 ? (
+            {companyContacts.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-muted-foreground">בחירת נמען מהמשימה:</span>
-                {sendableRows.map((r) => {
-                  const m = crewMap.get(r.crew_member_id);
-                  if (!m?.phone) return null;
-                  const activeChip = normalizeWaPhone(consolidatedPhone) === normalizeWaPhone(m.phone);
-                  const isLead = r.task_roles?.some((role) => role.includes("ראש צוות"));
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => setConsolidatedPhone(m.phone || "")}
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition-colors ${
-                        activeChip
-                          ? "border-emerald-600 bg-emerald-600 text-white"
-                          : "border-border bg-muted/40 text-foreground hover:bg-muted"
-                      }`}
-                    >
-                      {isLead ? "★ " : ""}{m.full_name}
-                    </button>
-                  );
-                })}
+                <span className="text-[11px] font-bold text-muted-foreground">בחר ממאגר החברה:</span>
+                <select
+                  aria-label="בחירת איש צוות ממאגר החברה"
+                  value={
+                    companyContacts.find((c) => normalizeWaPhone(c.phone) === normalizeWaPhone(consolidatedPhone))?.id ?? ""
+                  }
+                  onChange={(e) => {
+                    const chosen = companyContacts.find((c) => c.id === e.target.value);
+                    if (chosen) {
+                      setConsolidatedPhone(chosen.phone);
+                      setShortNoticePhone(chosen.phone);
+                    }
+                  }}
+                  className="h-8 max-w-[260px] rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
+                >
+                  <option value="">— בחר עובד / מספר ידני —</option>
+                  {companyContacts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.isLead ? "★ " : ""}{c.name} ({c.phone})
+                    </option>
+                  ))}
+                </select>
               </div>
             ) : null}
 
