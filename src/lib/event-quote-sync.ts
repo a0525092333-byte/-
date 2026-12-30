@@ -12,20 +12,22 @@ function normalizeTextValue(val: string | null | undefined): string | null {
   return clean || null;
 }
 
-export function resolveEventDescriptionFromType(
-  eventType: string | null | undefined,
-  currentValue: string | null | undefined,
-  userEditedManually: boolean,
-): string {
-  const trimmedCurrent = String(currentValue ?? "").trim();
-  if (userEditedManually) return trimmedCurrent;
-  const trimmedType = String(eventType ?? "").trim();
+export function resolveEventDescriptionFromType(params: {
+  eventType?: string | null;
+  currentValue?: string | null;
+  manuallyEdited: boolean;
+}): string {
+  const trimmedCurrent = String(params.currentValue ?? "").trim();
+  if (params.manuallyEdited) return trimmedCurrent;
+  const trimmedType = String(params.eventType ?? "").trim();
   return trimmedType || trimmedCurrent;
 }
 
 export async function syncQuoteDetailsToEventAndDispatch(
   payload: QuoteEventDetailsSyncPayload,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!payload.eventId) return { ok: true };
+
   const startTime = normalizeTimeValue(payload.startTime);
   const endTime = normalizeTimeValue(payload.endTime);
   const warehouseTime = normalizeTimeValue(payload.warehouseTime);
