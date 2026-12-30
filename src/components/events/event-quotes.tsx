@@ -11,14 +11,12 @@ type ButtonProps = ComponentProps<typeof Button>;
 
 export function EventQuoteButton({
   eventId,
-  eventType,
   canCreate,
   variant = "outline",
   size = "sm",
   className,
 }: {
   eventId: string;
-  eventType?: string | null;
   canCreate: boolean;
   variant?: ButtonProps["variant"];
   size?: ButtonProps["size"];
@@ -27,14 +25,7 @@ export function EventQuoteButton({
   if (!canCreate) return null;
   return (
     <Button asChild variant={variant} size={size} className={className}>
-      <Link
-        to="/quotes/new"
-        search={{
-          event: eventId,
-          date: undefined,
-          ...(eventType ? { eventType } : {}),
-        }}
-      >
+      <Link to="/quotes/new" search={{ event: eventId, date: undefined }}>
         <FileText className="size-4" />
         הצעת מחיר
       </Link>
@@ -44,12 +35,10 @@ export function EventQuoteButton({
 
 export function EventQuotesSection({
   eventId,
-  eventType,
   canView,
   canCreate,
 }: {
   eventId: string;
-  eventType?: string | null;
   canView: boolean;
   canCreate: boolean;
 }) {
@@ -60,7 +49,7 @@ export function EventQuotesSection({
     <SectionCard
       title="הצעות מחיר לאירוע"
       description={quotes.length ? `${quotes.length} הצעות משויכות` : "הצעות מחיר שייווצרו מהאירוע יופיעו כאן"}
-      action={canCreate ? <EventQuoteButton eventId={eventId} eventType={eventType} canCreate={canCreate} /> : null}
+      action={canCreate ? <EventQuoteButton eventId={eventId} canCreate={canCreate} /> : null}
     >
       {quotesQ.isLoading ? (
         <p className="py-4 text-center text-sm text-muted-foreground">טוען הצעות מחיר…</p>
@@ -71,19 +60,12 @@ export function EventQuotesSection({
           icon={FileText}
           title="אין עדיין הצעות מחיר לאירוע"
           description="אפשר ליצור הצעת מחיר חדשה שמשויכת לאירוע הזה."
-          action={
-            canCreate ? (
-              <EventQuoteButton eventId={eventId} eventType={eventType} canCreate={canCreate} />
-            ) : undefined
-          }
+          action={canCreate ? <EventQuoteButton eventId={eventId} canCreate={canCreate} /> : undefined}
         />
       ) : (
         <ul className="divide-y divide-border/60">
           {quotes.map((quote) => (
-            <li
-              key={quote.id}
-              className="flex flex-col gap-2 px-1 py-3 sm:flex-row sm:items-center sm:justify-between"
-            >
+            <li key={quote.id} className="flex flex-col gap-2 px-1 py-3 sm:flex-row sm:items-center sm:justify-between">
               <Link
                 to="/quotes/$id"
                 params={{ id: quote.id }}
@@ -106,3 +88,4 @@ export function EventQuotesSection({
     </SectionCard>
   );
 }
+// END OF FILE - src/components/events/event-quotes.tsx
