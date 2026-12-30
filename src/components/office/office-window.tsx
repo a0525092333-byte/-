@@ -154,6 +154,45 @@ export const TASK_ROLE_OPTIONS = [
   "הגברה",
 ] as const;
 
+const TASK_ROLE_SET = new Set<string>(TASK_ROLE_OPTIONS);
+
+export function buildShortDispatchNoticeMessage(params: {
+  task: DispatchTask;
+  crewRows: DispatchTaskCrew[];
+  eventsMap: Map<string, EventRow>;
+  crewMap: Map<string, CrewMember>;
+}): string {
+  const { task, crewRows, eventsMap, crewMap } = params;
+  const ev = task.event_id ? eventsMap.get(task.event_id) : undefined;
+
+  const eventName =
+    ev?.title?.trim() ||
+    ev?.venue?.trim() ||
+    task.title_override?.trim() ||
+    "אירוע";
+
+  const datePart = `${weekdayShort(task.task_date)} ${dateShort(task.task_date)}`;
+  const timeParts = [
+    task.warehouse_time ? `מחסן ${timeShort(task.warehouse_time)}` : null,
+    task.start_time ? `התחלה ${timeShort(task.start_time)}` : null,
+    task.end_time ? `סיום ${timeShort(task.end_time)}` : null,
+  ].filter(Boolean);
+  const whenLabel = timeParts.length ? `${datePart} (${timeParts.join(" · ")})` : datePart;
+
+  const crewLines = crewRows.map((row) => {
+    const memberName = crewMap.get(row.crew_member_id)?.full_name?.trim() || "איש צוות";
+    const matchedRoles = (row.task_roles ?? []).filter((r) => TASK_ROLE_SET.has(r));
+    const roleLabel = matchedRoles.length ? matchedRoles.join(", ") : "ללא תפקיד מוגדר";
+    return `${memberName} - ${roleLabel}`;
+  });
+
+  return [
+    `לארוע ${eventName} שמתקיים בזמן ${whenLabel}`,
+    "שובצעו העובדים",
+    ...(crewLines.length ? crewLines : ["טרם שובצו עובדים"]),
+  ].join("\n");
+}
+
 export function normalizeWaPhone(phone: string | null | undefined): string | null {
   const digits = String(phone ?? "").replace(/\D/g, "");
   if (!digits) return null;
