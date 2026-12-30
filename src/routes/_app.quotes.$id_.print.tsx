@@ -7,7 +7,7 @@ import { useClients, useCompanySettings, useEvents, useQuote, useQuoteImages, us
 import { db } from "@/integrations/neon/client";
 import { Button } from "@/components/ui/button";
 import { ErrorState, LtrText, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
-import { sameDisplayName, todayISO } from "@/lib/format";
+import { sameDisplayName, timeShort, todayISO } from "@/lib/format";
 import {
   QUOTE_STATUS_LABELS, computeQuoteTotals, dateShortYY, money0, money2, nextQuoteNumber,
   quoteIssueDate, quoteItemLineTotal, quoteItemQuantity, quoteTermsText, splitLines, weekdayLetter,
@@ -86,22 +86,52 @@ function QuotePrintPage() {
   const effectiveClientId = quote?.client_id || event?.client_id || null;
   const client = effectiveClientId ? (clientsQ.data ?? []).find((c) => c.id === effectiveClientId) ?? null : null;
 
+  const eventMeta = event as
+    | (typeof event & {
+        venue?: string | null;
+        address?: string | null;
+        event_date?: string | null;
+        start_date?: string | null;
+        event_type?: string | null;
+        start_time?: string | null;
+        end_time?: string | null;
+        warehouse_time?: string | null;
+        ready_time?: string | null;
+        guests_count?: number | null;
+      })
+    | null;
+
+  const quoteMeta = quote as
+    | (typeof quote & {
+        event_address?: string | null;
+        venue?: string | null;
+        start_time?: string | null;
+        end_time?: string | null;
+        warehouse_time?: string | null;
+        ready_time?: string | null;
+        guests_count?: number | null;
+      })
+    | null;
+
   const resolvedClientName = client?.name?.trim() || quote?.client_name || "";
-  const resolvedClientAddress = client
-    ? client.address?.trim() || null
-    : quote?.client_address?.trim() || null;
-  const eventAddress = event
-    ? event.address?.trim() || quote?.event_address?.trim() || null
-    : quote?.event_address?.trim() || null;
-  const resolvedVenue =
-    (event as { venue?: string | null } | null)?.venue?.trim() ||
-    quote?.venue?.trim() ||
-    null;
-  const resolvedEventDate =
-    (event as { event_date?: string | null; start_date?: string | null } | null)?.event_date ||
-    (event as { start_date?: string | null } | null)?.start_date ||
-    quote?.event_date ||
-    null;
+  const eventAddress = eventMeta?.address?.trim() || quoteMeta?.event_address?.trim() || null;
+  const resolvedVenue = eventMeta?.venue?.trim() || quoteMeta?.venue?.trim() || null;
+  const resolvedEventDate = eventMeta?.event_date || eventMeta?.start_date || quote?.event_date || null;
+  const resolvedEventType = eventMeta?.event_type?.trim() || null;
+  const resolvedDescription = quote?.subject?.trim() || resolvedEventType || null;
+
+  const startTime = quoteMeta?.start_time || eventMeta?.start_time || null;
+  const endTime = quoteMeta?.end_time || eventMeta?.end_time || null;
+  const warehouseTime = quoteMeta?.warehouse_time || eventMeta?.warehouse_time || null;
+  const readyTime = quoteMeta?.ready_time || eventMeta?.ready_time || null;
+  const guestsCount = quoteMeta?.guests_count ?? eventMeta?.guests_count ?? null;
+
+  const timingParts = [
+    startTime ? `התחלה: ${timeShort(startTime)}` : null,
+    endTime ? `סיום: ${timeShort(endTime)}` : null,
+    warehouseTime ? `הגעה למחסן: ${timeShort(warehouseTime)}` : null,
+    readyTime ? `מוכנות אירוע: ${timeShort(readyTime)}` : null,
+  ].filter(Boolean);
 
   const pdfFileTitle = useMemo(
     () => (quote ? buildQuoteFileTitle(resolvedClientName, resolvedEventDate, resolvedVenue, quote.quote_number) : ""),
@@ -152,8 +182,8 @@ function QuotePrintPage() {
     const newNumber = nextQuoteNumber(quotes.map((it) => it.quote_number), settings?.quote_number_prefix ?? "");
     const { error } = await db.from("quotes").insert({
       id: newId, quote_number: newNumber, client_id: effectiveClientId, client_name: resolvedClientName,
-      client_address: resolvedClientAddress, venue: resolvedVenue, event_address: eventAddress,
-      subject: quote.subject, event_id: null,
+      venue: resolvedVenue, event_address: eventAddress,
+      subject: resolvedDescription, event_id: null,
       event_date: resolvedEventDate, quote_date: todayISO(), issue_date: todayISO(), valid_until: quote.valid_until,
       print_date: todayISO(), currency: "ILS", status: "draft", discount_type: quote.discount_type,
       discount_value: quote.discount_value, vat_rate: quote.vat_rate, notes: quote.notes, terms: quote.terms,
@@ -195,11 +225,22 @@ function QuotePrintPage() {
     const { data, error } = await db
       .from<{ id: string }>("events")
       .insert({
-        title: quote.subject || resolvedVenue || `אירוע ${quote.quote_number}`,
-        client_id: effectiveClientId, event_type: "אחר", event_date: resolvedEventDate || todayISO(),
-        venue: resolvedVenue, address: eventAddress || resolvedClientAddress, status: "נסגר",
-        sales_rep_id: user?.id ?? null, sales_rep_name: profile?.full_name ?? null,
-        notes: quote.notes, total_amount: totals.grandTotal,
+        title: resolvedDescription || resolvedVenue || `אירוע ${quote.quote_number}`,
+        client_id: effectiveClientId,
+        event_type: resolvedEventType || "אחר",
+        event_date: resolvedEventDate || todayISO(),
+        venue: resolvedVenue,
+        address: eventAddress,
+        start_time: startTime,
+        end_time: endTime,
+        warehouse_time: warehouseTime,
+        ready_time: readyTime,
+        guests_count: guestsCount,
+        status: "נסגר",
+        sales_rep_id: user?.id ?? null,
+        sales_rep_name: profile?.full_name ?? null,
+        notes: quote.notes,
+        total_amount: totals.grandTotal,
       })
       .select("id")
       .single();
@@ -248,7 +289,6 @@ function QuotePrintPage() {
             </Button>
           ) : null}
 
-          {/* שלישיית לחצני סמל אחידה כמו בהנהלת חשבונות: וואטסאפ · מייל · הדפסה */}
           <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-50/80 p-1 shadow-2xs">
             <button
               type="button"
@@ -326,17 +366,33 @@ function QuotePrintPage() {
 
         <div className="mt-5 space-y-1 text-sm">
           <p><span className="font-semibold">לכבוד:</span> {resolvedClientName}</p>
-          {resolvedVenue ? <p><span className="font-semibold">{resolvedVenue.startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>{resolvedVenue}</p> : null}
+          {resolvedVenue ? (
+            <p>
+              <span className="font-semibold">{resolvedVenue.startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>
+              {resolvedVenue}
+            </p>
+          ) : null}
           {eventAddress ? <p><span className="font-semibold">כתובת האירוע:</span> {eventAddress}</p> : null}
-          {resolvedClientAddress ? <p><span className="font-semibold">כתובת הלקוח:</span> {resolvedClientAddress}</p> : null}
-          {resolvedEventDate ? <p><span className="font-semibold">בתאריך:</span> יום {weekdayLetter(resolvedEventDate)}, {dateShortYY(resolvedEventDate)}</p> : null}
+          {resolvedEventDate ? (
+            <p>
+              <span className="font-semibold">בתאריך:</span> יום {weekdayLetter(resolvedEventDate)}, {dateShortYY(resolvedEventDate)}
+            </p>
+          ) : null}
+          {timingParts.length ? (
+            <p><span className="font-semibold">שעות האירוע:</span> {timingParts.join(" · ")}</p>
+          ) : null}
+          {guestsCount != null ? (
+            <p><span className="font-semibold">מספר משתתפים:</span> {guestsCount}</p>
+          ) : null}
           {quote.event_contact_name ? (
             <p>
               <span className="font-semibold">איש קשר באירוע:</span> {quote.event_contact_name}
               {quote.event_contact_phone ? <> · <span dir="ltr">{quote.event_contact_phone}</span></> : null}
             </p>
           ) : null}
-          {quote.subject && !sameDisplayName(quote.subject, resolvedClientName) ? <p><span className="font-semibold">נושא:</span> {quote.subject}</p> : null}
+          {resolvedDescription && !sameDisplayName(resolvedDescription, resolvedClientName) ? (
+            <p><span className="font-semibold">תיאור הארוע:</span> {resolvedDescription}</p>
+          ) : null}
         </div>
 
         <table className="mt-6 w-full border-collapse text-sm">
@@ -480,7 +536,7 @@ function QuotePrintPage() {
         eventId={quote.event_id ?? null}
         clientId={effectiveClientId}
         clientName={resolvedClientName || null}
-        eventTitle={resolvedVenue || quote.subject || event?.title || null}
+        eventTitle={resolvedVenue || resolvedDescription || event?.title || null}
         initialPhone={quote.event_contact_phone || client?.phone || null}
         initialRecipientName={quote.event_contact_name || resolvedClientName || null}
       />
