@@ -3,14 +3,33 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { CalendarPlus, Copy, ExternalLink, Mail, Pencil, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
-import { useClients, useCompanySettings, useEvents, useQuote, useQuoteImages, useQuoteItems, useQuoteSections, useQuotes } from "@/hooks/use-data";
+import {
+  useClients,
+  useCompanySettings,
+  useEvents,
+  useQuote,
+  useQuoteImages,
+  useQuoteItems,
+  useQuoteSections,
+  useQuotes,
+} from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
 import { Button } from "@/components/ui/button";
 import { ErrorState, LtrText, NoAccess, PageSkeleton, StatusPill } from "@/components/shared";
 import { sameDisplayName, timeShort, todayISO } from "@/lib/format";
 import {
-  QUOTE_STATUS_LABELS, computeQuoteTotals, dateShortYY, money0, money2, nextQuoteNumber,
-  quoteIssueDate, quoteItemLineTotal, quoteItemQuantity, quoteTermsText, splitLines, weekdayLetter,
+  QUOTE_STATUS_LABELS,
+  computeQuoteTotals,
+  dateShortYY,
+  money0,
+  money2,
+  nextQuoteNumber,
+  quoteIssueDate,
+  quoteItemLineTotal,
+  quoteItemQuantity,
+  quoteTermsText,
+  splitLines,
+  weekdayLetter,
 } from "@/lib/quotes";
 import { OFFICE_EMAIL, OFFICE_PHONE, OFFICE_WHATSAPP_URL } from "@/lib/quote-email";
 import { QuoteEmailDialog } from "@/components/quotes/quote-email-dialog";
@@ -45,11 +64,23 @@ function OfficialWhatsappBadge() {
   );
 }
 
-function buildQuoteFileTitle(clientName?: string | null, eventDate?: string | null, venue?: string | null, quoteNumber?: string | null): string {
+function buildQuoteFileTitle(
+  clientName?: string | null,
+  eventDate?: string | null,
+  venue?: string | null,
+  quoteNumber?: string | null,
+): string {
   const isoDate = String(eventDate ?? "").slice(0, 10);
-  const formattedDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? `${isoDate.slice(8, 10)}.${isoDate.slice(5, 7)}.${isoDate.slice(0, 4)}` : "";
+  const formattedDate = /^\d{4}-\d{2}-\d{2}$/.test(isoDate)
+    ? `${isoDate.slice(8, 10)}.${isoDate.slice(5, 7)}.${isoDate.slice(0, 4)}`
+    : "";
   const parts = [clientName, formattedDate, venue]
-    .map((p) => String(p ?? "").replace(/[\\/:*?"<>|\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ").replace(/\s+/g, " ").trim())
+    .map((p) =>
+      String(p ?? "")
+        .replace(/[\\/:*?"<>|\u0000-\u001F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
     .filter(Boolean);
   return parts.length ? parts.join(" ") : `הצעת-מחיר-${quoteNumber || "quote"}`;
 }
@@ -142,11 +173,19 @@ function QuotePrintPage() {
     if (!pdfFileTitle) return;
     const prevTitle = document.title;
     document.title = pdfFileTitle;
-    return () => { document.title = prevTitle; };
+    return () => {
+      document.title = prevTitle;
+    };
   }, [pdfFileTitle]);
 
   const totals = useMemo(
-    () => computeQuoteTotals(items, quote?.discount_type ?? "percent", quote?.discount_value ?? 0, quote?.vat_rate ?? 18),
+    () =>
+      computeQuoteTotals(
+        items,
+        quote?.discount_type ?? "percent",
+        quote?.discount_value ?? 0,
+        quote?.vat_rate ?? 18,
+      ),
     [items, quote?.discount_type, quote?.discount_value, quote?.vat_rate],
   );
 
@@ -162,7 +201,11 @@ function QuotePrintPage() {
     return (
       <ErrorState
         message="לא הצלחנו לטעון את ההצעה. נסה שוב."
-        onRetry={() => { quoteQ.refetch(); itemsQ.refetch(); sectionsQ.refetch(); }}
+        onRetry={() => {
+          quoteQ.refetch();
+          itemsQ.refetch();
+          sectionsQ.refetch();
+        }}
       />
     );
   }
@@ -172,7 +215,9 @@ function QuotePrintPage() {
     const prevTitle = document.title;
     document.title = pdfFileTitle;
     window.print();
-    window.setTimeout(() => { document.title = prevTitle; }, 1000);
+    window.setTimeout(() => {
+      document.title = prevTitle;
+    }, 1000);
   }
 
   async function duplicateQuote() {
@@ -181,38 +226,82 @@ function QuotePrintPage() {
     const newId = crypto.randomUUID();
     const newNumber = nextQuoteNumber(quotes.map((it) => it.quote_number), settings?.quote_number_prefix ?? "");
     const { error } = await db.from("quotes").insert({
-      id: newId, quote_number: newNumber, client_id: effectiveClientId, client_name: resolvedClientName,
-      venue: resolvedVenue, event_address: eventAddress,
-      subject: resolvedDescription, event_id: null,
-      event_date: resolvedEventDate, quote_date: todayISO(), issue_date: todayISO(), valid_until: quote.valid_until,
-      print_date: todayISO(), currency: "ILS", status: "draft", discount_type: quote.discount_type,
-      discount_value: quote.discount_value, vat_rate: quote.vat_rate, notes: quote.notes, terms: quote.terms,
-      terms_text: quote.terms_text, subtotal: totals.subtotal, discount_amount: totals.discountAmount,
-      total_before_vat: totals.afterDiscount, vat_amount: totals.vatAmount, grand_total: totals.grandTotal,
+      id: newId,
+      quote_number: newNumber,
+      client_id: effectiveClientId,
+      client_name: resolvedClientName,
+      client_address: null,
+      venue: resolvedVenue,
+      event_address: eventAddress,
+      subject: resolvedDescription,
+      event_id: null,
+      event_date: resolvedEventDate,
+      quote_date: todayISO(),
+      issue_date: todayISO(),
+      valid_until: quote.valid_until,
+      print_date: todayISO(),
+      currency: "ILS",
+      status: "draft",
+      discount_type: quote.discount_type,
+      discount_value: quote.discount_value,
+      vat_rate: quote.vat_rate,
+      notes: quote.notes,
+      terms: quote.terms,
+      terms_text: quote.terms_text,
+      subtotal: totals.subtotal,
+      discount_amount: totals.discountAmount,
+      total_before_vat: totals.afterDiscount,
+      vat_amount: totals.vatAmount,
+      grand_total: totals.grandTotal,
       created_by: user?.id ?? null,
     });
-    if (error) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+    if (error) {
+      setBusy(false);
+      toast.error("לא הצלחנו לשכפל את ההצעה");
+      return;
+    }
 
     const sectionMap = new Map<string, string>();
     const newSections = sections.map((section, index) => {
       const sectionId = crypto.randomUUID();
       sectionMap.set(section.id, sectionId);
-      return { id: sectionId, quote_id: newId, name: section.name, sort_order: index, show_section_totals: section.show_section_totals };
+      return {
+        id: sectionId,
+        quote_id: newId,
+        name: section.name,
+        sort_order: index,
+        show_section_totals: section.show_section_totals,
+      };
     });
     if (newSections.length) {
       const { error: sectionError } = await db.from("quote_sections").insert(newSections);
-      if (sectionError) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+      if (sectionError) {
+        setBusy(false);
+        toast.error("לא הצלחנו לשכפל את ההצעה");
+        return;
+      }
     }
     const newItems = items.map((item, index) => ({
-      id: crypto.randomUUID(), quote_id: newId,
+      id: crypto.randomUUID(),
+      quote_id: newId,
       section_id: item.section_id ? sectionMap.get(item.section_id) ?? null : null,
-      sort_order: index, name: item.name, description: item.description,
-      qty: quoteItemQuantity(item), quantity: quoteItemQuantity(item),
-      unit: item.unit, unit_price: item.unit_price, line_total: quoteItemLineTotal(item), is_optional: item.is_optional,
+      sort_order: index,
+      name: item.name,
+      description: item.description,
+      qty: quoteItemQuantity(item),
+      quantity: quoteItemQuantity(item),
+      unit: item.unit,
+      unit_price: item.unit_price,
+      line_total: quoteItemLineTotal(item),
+      is_optional: item.is_optional,
     }));
     if (newItems.length) {
       const { error: itemError } = await db.from("quote_items").insert(newItems);
-      if (itemError) { setBusy(false); toast.error("לא הצלחנו לשכפל את ההצעה"); return; }
+      if (itemError) {
+        setBusy(false);
+        toast.error("לא הצלחנו לשכפל את ההצעה");
+        return;
+      }
     }
     setBusy(false);
     toast.success("ההצעה שוכפלה כהצעה עצמאית ללא שיוך לאירוע");
@@ -244,7 +333,11 @@ function QuotePrintPage() {
       })
       .select("id")
       .single();
-    if (error || !data?.id) { setBusy(false); toast.error("לא הצלחנו ליצור אירוע מההצעה"); return; }
+    if (error || !data?.id) {
+      setBusy(false);
+      toast.error("לא הצלחנו ליצור אירוע מההצעה");
+      return;
+    }
     await db.from("quotes").update({ event_id: data.id }).eq("id", quote.id);
     setBusy(false);
     toast.success("האירוע נוצר");
@@ -263,7 +356,9 @@ function QuotePrintPage() {
         <div className="flex flex-wrap items-center gap-2">
           {canEdit ? (
             <Button asChild variant="outline">
-              <Link to="/quotes/$id" params={{ id: quote.id }}><Pencil className="size-4" /> עריכה</Link>
+              <Link to="/quotes/$id" params={{ id: quote.id }}>
+                <Pencil className="size-4" /> עריכה
+              </Link>
             </Button>
           ) : null}
           {canEdit ? (
@@ -283,8 +378,13 @@ function QuotePrintPage() {
           ) : null}
           {(quote as { paperless_url?: string | null }).paperless_url ? (
             <Button asChild variant="outline">
-              <a href={(quote as { paperless_url?: string | null }).paperless_url ?? "#"} target="_blank" rel="noreferrer">
-                <ExternalLink className="size-4" /> צפה במסמך {(quote as { paperless_document_number?: string | null }).paperless_document_number ?? ""}
+              <a
+                href={(quote as { paperless_url?: string | null }).paperless_url ?? "#"}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <ExternalLink className="size-4" /> צפה במסמך{" "}
+                {(quote as { paperless_document_number?: string | null }).paperless_document_number ?? ""}
               </a>
             </Button>
           ) : null}
@@ -352,7 +452,9 @@ function QuotePrintPage() {
                 </p>
                 <p>
                   <span>אימייל: </span>
-                  <span dir="ltr" className="font-medium text-gray-800">{OFFICE_EMAIL}</span>
+                  <span dir="ltr" className="font-medium text-gray-800">
+                    {OFFICE_EMAIL}
+                  </span>
                 </p>
               </div>
             </div>
@@ -365,33 +467,53 @@ function QuotePrintPage() {
         </div>
 
         <div className="mt-5 space-y-1 text-sm">
-          <p><span className="font-semibold">לכבוד:</span> {resolvedClientName}</p>
+          <p>
+            <span className="font-semibold">לכבוד:</span> {resolvedClientName}
+          </p>
           {resolvedVenue ? (
             <p>
-              <span className="font-semibold">{resolvedVenue.startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}</span>
+              <span className="font-semibold">
+                {resolvedVenue.startsWith("ב") ? "עבור אירוע " : "עבור אירוע ב"}
+              </span>
               {resolvedVenue}
             </p>
           ) : null}
-          {eventAddress ? <p><span className="font-semibold">כתובת האירוע:</span> {eventAddress}</p> : null}
+          {eventAddress ? (
+            <p>
+              <span className="font-semibold">כתובת האירוע:</span> {eventAddress}
+            </p>
+          ) : null}
           {resolvedEventDate ? (
             <p>
-              <span className="font-semibold">בתאריך:</span> יום {weekdayLetter(resolvedEventDate)}, {dateShortYY(resolvedEventDate)}
+              <span className="font-semibold">בתאריך:</span> יום {weekdayLetter(resolvedEventDate)},{" "}
+              {dateShortYY(resolvedEventDate)}
             </p>
           ) : null}
           {timingParts.length ? (
-            <p><span className="font-semibold">שעות האירוע:</span> {timingParts.join(" · ")}</p>
+            <p>
+              <span className="font-semibold">שעות האירוע:</span> {timingParts.join(" · ")}
+            </p>
           ) : null}
           {guestsCount != null ? (
-            <p><span className="font-semibold">מספר משתתפים:</span> {guestsCount}</p>
+            <p>
+              <span className="font-semibold">מספר משתתפים:</span> {guestsCount}
+            </p>
           ) : null}
           {quote.event_contact_name ? (
             <p>
               <span className="font-semibold">איש קשר באירוע:</span> {quote.event_contact_name}
-              {quote.event_contact_phone ? <> · <span dir="ltr">{quote.event_contact_phone}</span></> : null}
+              {quote.event_contact_phone ? (
+                <>
+                  {" "}
+                  · <span dir="ltr">{quote.event_contact_phone}</span>
+                </>
+              ) : null}
             </p>
           ) : null}
           {resolvedDescription && !sameDisplayName(resolvedDescription, resolvedClientName) ? (
-            <p><span className="font-semibold">תיאור הארוע:</span> {resolvedDescription}</p>
+            <p>
+              <span className="font-semibold">תיאור הארוע:</span> {resolvedDescription}
+            </p>
           ) : null}
         </div>
 
@@ -414,14 +536,22 @@ function QuotePrintPage() {
                 <tr key={item.id} className="border-b border-gray-200 align-top">
                   <td className="px-2 py-2 text-xs text-gray-600">{index + 1}</td>
                   <td className="px-2 py-2">
-                    {item.name ? <p className="font-medium"><LtrText>{item.name}</LtrText></p> : null}
+                    {item.name ? (
+                      <p className="font-medium">
+                        <LtrText>{item.name}</LtrText>
+                      </p>
+                    ) : null}
                     {splitLines(item.description).map((line, lineIndex) => (
-                      <p key={lineIndex} className="mt-0.5 text-xs text-gray-600"><LtrText>{line}</LtrText></p>
+                      <p key={lineIndex} className="mt-0.5 text-xs text-gray-600">
+                        <LtrText>{line}</LtrText>
+                      </p>
                     ))}
                     {item.is_optional ? <p className="mt-0.5 text-[10px] text-gray-500">אופציונלי</p> : null}
                   </td>
                   <td className="num px-2 py-2 text-xs">{money2(item.unit_price)}</td>
-                  <td className="px-2 py-2 text-xs">{quoteItemQuantity(item)} {item.unit ?? ""}</td>
+                  <td className="px-2 py-2 text-xs">
+                    {quoteItemQuantity(item)} {item.unit ?? ""}
+                  </td>
                   <td className="num px-2 py-2 text-xs">{money2(unitGross)}</td>
                   <td className="num px-2 py-2 text-xs font-bold text-black">{money2(lineGross)}</td>
                 </tr>
@@ -436,7 +566,11 @@ function QuotePrintPage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {images.map((image) => (
                 <figure key={image.id} className="break-inside-avoid">
-                  <img src={image.data_url} alt={image.caption ?? ""} className="w-full rounded border border-gray-200 object-contain" />
+                  <img
+                    src={image.data_url}
+                    alt={image.caption ?? ""}
+                    className="w-full rounded border border-gray-200 object-contain"
+                  />
                   {image.caption ? <figcaption className="mt-1 text-xs text-gray-600">{image.caption}</figcaption> : null}
                 </figure>
               ))}
@@ -453,7 +587,9 @@ function QuotePrintPage() {
               </tr>
               {totals.discountAmount > 0 ? (
                 <tr>
-                  <td className="py-1 text-gray-700">הנחה {quote.discount_type === "percent" ? `${Number(quote.discount_value)}%` : ""}</td>
+                  <td className="py-1 text-gray-700">
+                    הנחה {quote.discount_type === "percent" ? `${Number(quote.discount_value)}%` : ""}
+                  </td>
                   <td className="num py-1 text-end">{money2(totals.discountAmount)}</td>
                 </tr>
               ) : null}
@@ -478,7 +614,9 @@ function QuotePrintPage() {
             <p className="font-bold">נספחים ומפרטים טכניים המצורפים להצעה זו:</p>
             <ul className="mt-1 list-disc space-y-0.5 pe-4">
               {printableSpecs.map((sp) => (
-                <li key={sp.id}><span className="font-semibold">{sp.title}</span> ({sp.file_name})</li>
+                <li key={sp.id}>
+                  <span className="font-semibold">{sp.title}</span> ({sp.file_name})
+                </li>
               ))}
             </ul>
           </div>
@@ -488,7 +626,9 @@ function QuotePrintPage() {
           <div className="mt-6">
             <h2 className="mb-2 text-base font-bold">הערות</h2>
             <div className="space-y-1 text-sm">
-              {noteLines.map((line, index) => <p key={index}>{line}</p>)}
+              {noteLines.map((line, index) => (
+                <p key={index}>{line}</p>
+              ))}
             </div>
           </div>
         ) : null}
@@ -543,4 +683,3 @@ function QuotePrintPage() {
     </div>
   );
 }
-// END OF FILE - src/routes/_app.quotes.$id_.print.tsx
