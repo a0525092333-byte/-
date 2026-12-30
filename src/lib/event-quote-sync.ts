@@ -1,6 +1,6 @@
 import { db } from "@/integrations/neon/client";
 import type { QuoteEventDetailsSyncPayload } from "@/types/event-quote-transfer";
-
+import { resolveEventDescriptionFromType, syncQuoteDetailsToEventAndDispatch } from "@/lib/event-quote-sync";
 function normalizeTimeValue(val: string | null | undefined): string | null {
   const clean = String(val ?? "").trim();
   if (!clean) return null;
