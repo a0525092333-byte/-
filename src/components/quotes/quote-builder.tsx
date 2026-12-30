@@ -904,14 +904,10 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         </div>
 
         <details className="mt-2 border-t border-border/50 pt-2" open={Boolean(form.client_address.trim() || form.subject.trim())}>
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (כתובת לקוח / נושא הצעה)</summary>
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (תיאור הארוע)</summary>
           <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="quote-client-address" className="mb-1 block text-[11px] font-medium text-muted-foreground">כתובת הלקוח (מסונכרן מכרטיס הלקוח)</label>
-              <Input id="quote-client-address" value={form.client_address} onChange={(e) => updateForm({ client_address: e.target.value })} className="h-9 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">נושא ההצעה (אופציונלי)</label>
+              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">נתיאור הארוע</label>
               <Input id="quote-subject" value={form.subject} onChange={(e) => updateForm({ subject: e.target.value })} className="h-9 text-sm" />
             </div>
           </div>
