@@ -12,6 +12,7 @@ import {
   LogOut,
   MapPin,
   Navigation,
+  Pencil,
   Phone,
   Play,
   Plus,
@@ -464,6 +465,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   }, [assignedEvents, showPastEvents, todayISO]);
 
   const monthEntries = data?.monthEntries ?? [];
+  const expensesList = data?.expenses ?? [];
 
   const effectiveHourlyRate =
     Number(data?.profile?.hourly_rate) ||
@@ -484,6 +486,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
       const dayIdx = new Date(y, m - 1, d).getDay();
       const { mins, crossesMidnight } = computeEntryMinutesAndMidnight(entry);
       const meta = parseEntryMetaFromNote(entry.note);
+      const linkedExpense = expensesList.find((ex) => ex.time_entry_id === entry.id);
       const wage = Math.round(
         (mins / 60) * effectiveHourlyRate * (meta.ratePct / 100) +
           (Number(entry.travel_amount) || meta.commute) +
@@ -502,7 +505,10 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
         mins,
         wage,
         hasNote: Boolean(entry.note && entry.note.trim()),
+        hasReceipt: Boolean(linkedExpense?.data_url),
+        receiptHref: linkedExpense?.data_url || null,
         isApproved: entry.status === "approved" || Boolean(entry.approved_at),
+        isManual: entry.entry_source === "manual",
       };
     });
 
@@ -511,7 +517,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
       const kb = `${b.entry.work_date} ${b.entry.start_time ?? ""}`;
       return hoursSortDesc ? kb.localeCompare(ka) : ka.localeCompare(kb);
     });
-  }, [monthEntries, effectiveHourlyRate, hoursSortDesc]);
+  }, [monthEntries, expensesList, effectiveHourlyRate, hoursSortDesc]);
 
   const hoursTotals = useMemo(() => {
     let totalMins = 0;
@@ -776,7 +782,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   }, [monthKey, assignedEvents]);
 
   return (
-    <div dir="rtl" className="min-h-[100dvh] bg-white text-slate-900 flex flex-col select-none print:bg-white">
+    <div dir="rtl" className="min-h-[100dvh] bg-[#F4F5F7] text-slate-900 flex flex-col select-none print:bg-white">
       <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur-xs print:hidden">
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900">שלום, {firstName}</h1>
@@ -851,7 +857,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
             </div>
 
             <div className="space-y-2.5 pt-2">
-              <div className="rounded-2xl bg-slate-100/90 px-4 py-3.5 text-center">
+              <div className="rounded-2xl bg-white px-4 py-3.5 text-center shadow-2xs">
                 {todayEvent ? (
                   <p className="text-base font-bold leading-snug text-slate-800">{formatEventBannerLine(todayEvent)}</p>
                 ) : nextUpcomingEvent ? (
@@ -892,7 +898,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   <button
                     type="button"
                     disabled
-                    className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-400"
+                    className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-400"
                   >
                     <Navigation className="size-4 shrink-0" />
                     <span>ללא כתובת</span>
@@ -911,7 +917,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   <button
                     type="button"
                     disabled
-                    className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-400"
+                    className="flex h-12 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-400"
                   >
                     <Phone className="size-4 shrink-0" />
                     <span>ללא טלפון</span>
@@ -944,7 +950,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                     type="button"
                     onClick={() => setShowPastEvents((v) => !v)}
                     className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                      showPastEvents ? "border-slate-800 bg-slate-800 text-white" : "border-slate-200 bg-slate-50 text-slate-600"
+                      showPastEvents ? "border-slate-800 bg-slate-800 text-white" : "border-slate-200 bg-white text-slate-600"
                     }`}
                   >
                     {showPastEvents ? "כולל עבר" : "קרובים בלבד"}
@@ -990,7 +996,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                     <ChevronLeft className="size-4" />
                   </button>
                 </div>
-                <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400 mb-1">
+                <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400">
                   <span>א׳</span>
                   <span>ב׳</span>
                   <span>ג׳</span>
@@ -1028,7 +1034,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                 </div>
               </div>
             ) : !filteredAgendaEvents.length ? (
-              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-12 text-center">
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-12 text-center">
                 <CalendarDays className="mx-auto mb-2 size-8 text-slate-400" />
                 <p className="text-base font-bold text-slate-700">אין שיבוצים קרובים ביומן שלך</p>
                 <p className="mt-1 text-xs text-slate-500">ברגע שתשובץ לאירוע הוא יופיע כאן אוטומטית</p>
@@ -1048,7 +1054,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                     <div
                       key={ev.id}
                       className={`rounded-2xl border p-4 shadow-2xs ${
-                        isToday ? "border-emerald-300 bg-emerald-50/30" : "border-slate-200 bg-white"
+                        isToday ? "border-emerald-300 bg-emerald-50/40" : "border-slate-200/80 bg-white"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1158,21 +1164,21 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                 value={venueQuery}
                 onChange={(e) => setVenueQuery(e.target.value)}
                 placeholder="חיפוש אולם או מיקום…"
-                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 ps-9 pe-3 text-base outline-none focus:border-slate-400 focus:bg-white"
+                className="h-11 w-full rounded-xl border border-slate-200 bg-white ps-9 pe-3 text-base outline-none focus:border-slate-400"
               />
             </div>
 
-            <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-950">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 text-xs leading-relaxed text-slate-800 shadow-2xs">
               <p className="font-extrabold">מה יופיע כאן בהפעלת המודול?</p>
-              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] font-medium text-indigo-900">
+              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] font-medium text-slate-600">
                 <span className="flex items-center gap-1.5">
-                  <Truck className="size-3.5 shrink-0 text-indigo-600" /> גישת פריקה למשאית ושער ספקים
+                  <Truck className="size-3.5 shrink-0 text-slate-500" /> גישת פריקה למשאית ושער ספקים
                 </span>
                 <span className="flex items-center gap-1.5">
                   <Zap className="size-3.5 shrink-0 text-amber-600" /> מיקום שקעי תלת-פאזי 32A / 63A
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <Building2 className="size-3.5 shrink-0 text-indigo-600" /> מידות במה, גובה תקרה ותלייה
+                  <Building2 className="size-3.5 shrink-0 text-slate-500" /> מידות במה, גובה תקרה ותלייה
                 </span>
                 <span className="flex items-center gap-1.5">
                   <Phone className="size-3.5 shrink-0 text-emerald-600" /> טלפון מנהל טכני ואיש אחזקה
@@ -1184,7 +1190,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
               <div className="space-y-2">
                 <p className="text-xs font-bold text-slate-500">אולמות מתוך השיבוצים שלך ({knownVenuesPreview.length})</p>
                 {knownVenuesPreview.map((v) => (
-                  <div key={v.name} className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+                  <div key={v.name} className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-extrabold text-slate-900">{v.name}</p>
                       <p className="truncate text-xs text-slate-500">{v.address || "מפרט טכני יתווסף בהמשך"}</p>
@@ -1208,9 +1214,10 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
         {!bootstrapQ.isLoading && !bootstrapQ.isError && tab === "hours" ? (
           <div className="-mx-4 -mt-4 flex flex-1 flex-col">
-            <div className="sticky top-[calc(3.85rem+env(safe-area-inset-top))] z-10 border-b border-slate-200 bg-white">
+            {/* פס שנה, חודשים ומיון */}
+            <div className="sticky top-[calc(3.85rem+env(safe-area-inset-top))] z-10 border-b border-slate-200/80 bg-white">
               <div className="flex items-center gap-2 px-3 py-2">
-                <span className="shrink-0 rounded-full border border-slate-300 bg-slate-50 px-2.5 py-0.5 text-xs font-extrabold text-slate-800">
+                <span className="shrink-0 rounded-full border border-slate-200 bg-[#F4F5F7] px-2.5 py-0.5 text-xs font-extrabold text-slate-900">
                   {hoursViewMeta.yearNum}
                 </span>
                 <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto">
@@ -1224,8 +1231,8 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                         onClick={() => setMonthKey(`${hoursViewMeta.yearNum}-${pad2(m)}`)}
                         className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold transition ${
                           active
-                            ? "bg-slate-900 text-amber-400"
-                            : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            ? "bg-slate-900 text-amber-400 shadow-2xs"
+                            : "text-slate-500 hover:bg-[#F4F5F7] hover:text-slate-900"
                         }`}
                       >
                         {name}
@@ -1236,7 +1243,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                 <button
                   type="button"
                   onClick={() => setHoursSortDesc((v) => !v)}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-2xs"
                   aria-label="היפוך מיון"
                   title={hoursSortDesc ? "חדש לישן" : "ישן לחדש"}
                 >
@@ -1244,7 +1251,8 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                 </button>
               </div>
 
-              <div className="grid grid-cols-[1.4fr_0.85fr_0.85fr_0.85fr_0.95fr] items-center border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-500">
+              {/* כותרות עמודות לפי הסדר המבוקש */}
+              <div className="grid grid-cols-[1.45fr_0.82fr_0.82fr_0.82fr_0.95fr] items-center border-t border-slate-100 bg-[#F4F5F7]/90 px-3 py-2 text-xs font-bold text-slate-500">
                 <span className="text-start">תאריך</span>
                 <span className="text-center">כניסה</span>
                 <span className="text-center">יציאה</span>
@@ -1253,9 +1261,10 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
               </div>
             </div>
 
-            <div className="flex-1 divide-y divide-slate-200/80 pb-20">
+            {/* רשימת דיווחים מעוצבת בכרטיסים בהירים */}
+            <div className="flex-1 space-y-2.5 px-3 py-3 pb-24">
               {!hoursRows.length ? (
-                <div className="py-12 text-center text-sm font-semibold text-slate-500">
+                <div className="rounded-2xl border border-slate-200/80 bg-white py-12 text-center text-sm font-semibold text-slate-500 shadow-2xs">
                   אין דיווחי שעות בחודש זה
                 </div>
               ) : (
@@ -1264,55 +1273,104 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   return (
                     <div
                       key={r.entry.id}
-                      role={canEditShift ? "button" : undefined}
-                      tabIndex={canEditShift ? 0 : undefined}
-                      onClick={() => {
-                        if (canEditShift) setEditingEntry(r.entry);
-                      }}
-                      onKeyDown={(e) => {
-                        if (canEditShift && (e.key === "Enter" || e.key === " ")) {
-                          e.preventDefault();
-                          setEditingEntry(r.entry);
-                        }
-                      }}
-                      className={`grid w-full grid-cols-[1.4fr_0.85fr_0.85fr_0.85fr_0.95fr] items-center px-3 py-3 text-start transition ${
-                        r.isShabbat ? "bg-amber-50/70" : "odd:bg-white even:bg-slate-50/60"
-                      } ${canEditShift ? "cursor-pointer active:bg-slate-100" : ""}`}
+                      className={`rounded-2xl border px-3 py-2.5 shadow-2xs transition ${
+                        r.isShabbat
+                          ? "border-amber-200 bg-amber-50/70"
+                          : "border-slate-200/80 bg-white"
+                      }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <span className="relative flex size-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-900 text-[10px] font-extrabold text-white">
-                          {r.dayLabel}
-                          {r.hasNote ? (
-                            <span
-                              className="absolute -bottom-0.5 -left-0.5 size-2.5 rounded-xs border border-white bg-amber-400"
-                              aria-label="יש הערה"
-                            />
-                          ) : null}
-                        </span>
-                        <div className="flex flex-col leading-tight font-bold text-slate-800">
-                          {r.nextDateLabel ? (
-                            <>
-                              <span className="font-mono text-[11px] text-slate-500">{r.nextDateLabel}</span>
-                              <span className="font-mono text-xs">{r.dateLabel}</span>
-                            </>
-                          ) : (
-                            <span className="font-mono text-sm">{r.dateLabel}</span>
-                          )}
+                      <div className="grid grid-cols-[1.45fr_0.82fr_0.82fr_0.82fr_0.95fr] items-center">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="relative flex size-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-[#F4F5F7] text-[10px] font-extrabold text-slate-800">
+                            {r.dayLabel}
+                            {r.hasNote ? (
+                              <span
+                                className="absolute -bottom-0.5 -left-0.5 size-2.5 rounded-xs border border-white bg-amber-400"
+                                aria-label="יש הערה"
+                              />
+                            ) : null}
+                          </span>
+                          <div className="flex flex-col leading-tight font-bold text-slate-900">
+                            {r.nextDateLabel ? (
+                              <>
+                                <span className="font-mono text-[11px] text-slate-500">{r.nextDateLabel}</span>
+                                <span className="font-mono text-xs">{r.dateLabel}</span>
+                              </>
+                            ) : (
+                              <span className="font-mono text-sm">{r.dateLabel}</span>
+                            )}
+                          </div>
                         </div>
+
+                        <span className="font-mono text-center text-sm font-semibold text-slate-600">{r.startLabel}</span>
+                        <span className="font-mono text-center text-sm font-semibold text-slate-600">{r.endLabel}</span>
+                        <span className="font-mono text-center text-sm font-bold text-slate-800">{r.hoursLabel}</span>
+                        <span className="font-mono text-end text-sm font-extrabold text-slate-900">
+                          ₪{r.wage.toLocaleString("he-IL")}
+                        </span>
                       </div>
 
-                      <span className="font-mono text-center text-sm font-medium text-slate-600">{r.startLabel}</span>
-                      <span className="font-mono text-center text-sm font-medium text-slate-600">{r.endLabel}</span>
-                      <span className="font-mono text-center text-sm font-bold text-slate-800">{r.hoursLabel}</span>
-                      <span className="font-mono text-end text-sm font-extrabold text-slate-900">
-                        ₪{r.wage.toLocaleString("he-IL")}
-                      </span>
+                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {r.isApproved ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                              <CheckCircle2 className="size-3" /> אושר
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-700">
+                              <span className="size-1.5 rounded-full bg-sky-500" /> הוגש
+                            </span>
+                          )}
+                          {r.isManual ? (
+                            <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">
+                              שונה ידנית
+                            </span>
+                          ) : null}
+                          {r.entry.event_title ? (
+                            <span className="max-w-[160px] truncate text-[11px] text-slate-500">
+                              {r.entry.event_title}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {r.hasReceipt && r.receiptHref ? (
+                            <a
+                              href={r.receiptHref}
+                              download={expensesList.find((ex) => ex.time_entry_id === r.entry.id)?.file_name || "receipt.jpg"}
+                              className="inline-flex h-8 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-800"
+                            >
+                              <Receipt className="size-3" /> קבלה
+                            </a>
+                          ) : null}
+                          {canEditShift ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntry(r.entry)}
+                                className="flex size-8 items-center justify-center rounded-full border border-slate-200 bg-[#F4F5F7] text-slate-700 active:bg-slate-200/70"
+                                aria-label="עריכת דיווח"
+                              >
+                                <Pencil className="size-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(r.entry)}
+                                className="flex size-8 items-center justify-center rounded-full border border-red-100 bg-red-50 text-red-600 active:bg-red-100"
+                                aria-label="מחיקת דיווח משמרת"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
                   );
                 })
               )}
 
-              <div className="space-y-3 bg-slate-50/70 px-4 py-4">
+              <div className="space-y-2.5 pt-2">
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1330,11 +1388,11 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   </button>
                 </div>
 
-                {(data?.expenses?.length ?? 0) > 0 ? (
+                {expensesList.length > 0 ? (
                   <div className="space-y-2">
-                    <h3 className="text-xs font-extrabold text-slate-700">קבלות והוצאות החודש ({data!.expenses.length})</h3>
-                    {data!.expenses.map((ex) => (
-                      <div key={ex.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                    <h3 className="text-xs font-extrabold text-slate-700">קבלות והוצאות החודש ({expensesList.length})</h3>
+                    {expensesList.map((ex) => (
+                      <div key={ex.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white p-2.5 shadow-2xs">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-slate-900">
                             ₪{Number(ex.amount || 0).toFixed(0)} · {formatShortDateHe(ex.work_date)}
@@ -1345,7 +1403,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                           <a
                             href={ex.data_url}
                             download={ex.file_name || "receipt.jpg"}
-                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                            className="rounded-lg border border-slate-200 bg-[#F4F5F7] px-2.5 py-1 text-[11px] font-bold text-slate-700"
                           >
                             צפייה בקבלה
                           </a>
@@ -1359,7 +1417,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                   <div className="space-y-2">
                     <h3 className="text-xs font-extrabold text-slate-700">המסמכים שלי ({data!.myDocuments.length})</h3>
                     {data!.myDocuments.map((doc) => (
-                      <div key={doc.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                      <div key={doc.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white p-2.5 shadow-2xs">
                         <div className="min-w-0">
                           <p className="truncate text-xs font-bold text-slate-900">{doc.file_name || doc.doc_type || "מסמך אישי"}</p>
                           {doc.expiry_date ? (
@@ -1371,7 +1429,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                             href={doc.file_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-700"
+                            className="rounded-lg border border-slate-200 bg-[#F4F5F7] px-2.5 py-1 text-[11px] font-bold text-slate-700"
                           >
                             פתיחה
                           </a>
@@ -1384,7 +1442,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                 <button
                   type="button"
                   onClick={() => setLogoutConfirmOpen(true)}
-                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/70 text-sm font-extrabold text-red-700"
+                  className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50/80 text-sm font-extrabold text-red-700"
                 >
                   <LogOut className="size-4" />
                   <span>התנתקות מהמערכת</span>
@@ -1392,11 +1450,12 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
               </div>
             </div>
 
-            <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-slate-200 bg-slate-900 text-white">
-              <div className="mx-auto flex max-w-md items-center justify-between px-4 py-2.5 text-sm font-extrabold">
-                <span>דיווחים: <span className="font-mono text-amber-400">{hoursTotals.count}</span></span>
-                <span>שעות: <span className="font-mono text-amber-400">{hoursTotals.hoursLabel}</span></span>
-                <span>שכר: <span className="font-mono text-amber-400">₪{hoursTotals.wageLabel}</span></span>
+            {/* פס סיכום תחתון קבוע מעל סרגל הניווט */}
+            <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 border-t border-slate-200/90 bg-white/95 backdrop-blur-xs">
+              <div className="mx-auto flex max-w-md items-center justify-between px-4 py-2.5 text-sm font-extrabold text-slate-900">
+                <span>דיווחים: <span className="font-mono text-amber-700">{hoursTotals.count}</span></span>
+                <span>שעות: <span className="font-mono text-amber-700">{hoursTotals.hoursLabel}</span></span>
+                <span>שכר: <span className="font-mono text-amber-700">₪{hoursTotals.wageLabel}</span></span>
               </div>
             </div>
           </div>
@@ -1870,19 +1929,19 @@ function FullEventReportOverlay({
                     <div key={idx} className="rounded-xl border border-slate-100 bg-slate-50 p-3 print:bg-white">
                       <p className="mb-2 text-xs font-extrabold text-slate-700">{formatShortDateHe(d.day_date)}</p>
                       <div className="grid grid-cols-4 gap-2 text-center">
-                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                        <div className="rounded-lg border border-slate-200 bg-white p-1.5">
                           <p className="text-[10px] font-bold text-slate-500">מחסן</p>
                           <p className="font-mono text-sm font-extrabold">{shortTime(d.warehouse_time ?? ev.warehouse_time)}</p>
                         </div>
-                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                        <div className="rounded-lg border border-slate-200 bg-white p-1.5">
                           <p className="text-[10px] font-bold text-slate-500">מוכנות</p>
                           <p className="font-mono text-sm font-extrabold">{shortTime(d.ready_time ?? ev.ready_time)}</p>
                         </div>
-                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                        <div className="rounded-lg border border-slate-200 bg-white p-1.5">
                           <p className="text-[10px] font-bold text-slate-500">תחילה</p>
                           <p className="font-mono text-sm font-extrabold">{shortTime(d.start_time ?? ev.start_time)}</p>
                         </div>
-                        <div className="rounded-lg bg-white p-1.5 border border-slate-200">
+                        <div className="rounded-lg border border-slate-200 bg-white p-1.5">
                           <p className="text-[10px] font-bold text-slate-500">סיום</p>
                           <p className="font-mono text-sm font-extrabold">{shortTime(d.end_time ?? ev.end_time)}</p>
                         </div>
