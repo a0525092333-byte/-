@@ -1,15 +1,27 @@
 import { db } from "@/integrations/neon/client";
-import type { QuoteEventDetailsSyncPayload } from "@/types/event-quote-transfer";
-import { resolveEventDescriptionFromType, syncQuoteDetailsToEventAndDispatch } from "@/lib/event-quote-sync";
-function normalizeTimeValue(val: string | null | undefined): string | null {
-  const clean = String(val ?? "").trim();
-  if (!clean) return null;
-  return clean.slice(0, 5);
+
+export type QuoteEventSyncInput = {
+  eventId: string | null | undefined;
+  quoteId?: string | null;
+  eventDescription: string;
+  startTime: string | null | undefined;
+  endTime: string | null | undefined;
+  warehouseTime: string | null | undefined;
+  readyTime: string | null | undefined;
+  venue: string | null | undefined;
+  address: string | null | undefined;
+  status: string | null | undefined;
+  guestsCount: number | null | undefined;
+};
+
+function normTime(v: string | null | undefined): string | null {
+  const s = String(v ?? "").trim();
+  return s ? s.slice(0, 5) : null;
 }
 
-function normalizeTextValue(val: string | null | undefined): string | null {
-  const clean = String(val ?? "").trim();
-  return clean || null;
+function normText(v: string | null | undefined): string | null {
+  const s = String(v ?? "").trim();
+  return s || null;
 }
 
 export function resolveEventDescriptionFromType(params: {
@@ -17,29 +29,29 @@ export function resolveEventDescriptionFromType(params: {
   currentValue?: string | null;
   manuallyEdited: boolean;
 }): string {
-  const trimmedCurrent = String(params.currentValue ?? "").trim();
-  if (params.manuallyEdited) return trimmedCurrent;
-  const trimmedType = String(params.eventType ?? "").trim();
-  return trimmedType || trimmedCurrent;
+  const current = String(params.currentValue ?? "").trim();
+  if (params.manuallyEdited) return current;
+  const eventType = String(params.eventType ?? "").trim();
+  return eventType || current;
 }
 
 export async function syncQuoteDetailsToEventAndDispatch(
-  payload: QuoteEventDetailsSyncPayload,
+  input: QuoteEventSyncInput,
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!payload.eventId) return { ok: true };
+  if (!input.eventId) return { ok: true };
 
-  const startTime = normalizeTimeValue(payload.startTime);
-  const endTime = normalizeTimeValue(payload.endTime);
-  const warehouseTime = normalizeTimeValue(payload.warehouseTime);
-  const readyTime = normalizeTimeValue(payload.readyTime);
-  const venue = normalizeTextValue(payload.venue);
-  const address = normalizeTextValue(payload.address);
-  const status = normalizeTextValue(payload.status);
-  const eventDescription = String(payload.eventDescription ?? "").trim();
+  const startTime = normTime(input.startTime);
+  const endTime = normTime(input.endTime);
+  const warehouseTime = normTime(input.warehouseTime);
+  const readyTime = normTime(input.readyTime);
+  const venue = normText(input.venue);
+  const address = normText(input.address);
+  const status = normText(input.status);
+  const description = String(input.eventDescription ?? "").trim();
   const guestsCount =
-    payload.guestsCount == null || Number.isNaN(Number(payload.guestsCount))
+    input.guestsCount == null || (input.guestsCount as unknown) === ""
       ? null
-      : Math.max(0, Math.round(Number(payload.guestsCount)));
+      : Math.max(0, Math.round(Number(input.guestsCount) || 0));
 
   const eventPatch: Record<string, unknown> = {
     start_time: startTime,
@@ -50,16 +62,16 @@ export async function syncQuoteDetailsToEventAndDispatch(
     address,
     guests_count: guestsCount,
   };
-  if (eventDescription) eventPatch.title = eventDescription;
+  if (description) eventPatch.title = description;
   if (status) eventPatch.status = status;
 
-  const { error: eventErr } = await db
+  const { error: evErr } = await db
     .from("events")
     .update(eventPatch)
-    .eq("id", payload.eventId);
+    .eq("id", input.eventId);
 
-  if (eventErr) {
-    return { ok: false, error: eventErr.message || "עדכון פרטי האירוע נכשל" };
+  if (evErr) {
+    return { ok: false, error: evErr.message || "עדכון פרטי האירוע נכשל" };
   }
 
   const { error: taskErr } = await db
@@ -69,7 +81,7 @@ export async function syncQuoteDetailsToEventAndDispatch(
       end_time: endTime,
       warehouse_time: warehouseTime,
     })
-    .eq("event_id", payload.eventId);
+    .eq("event_id", input.eventId);
 
   if (taskErr) {
     return { ok: false, error: taskErr.message || "סנכרון הזמנים ללוח התפעול נכשל" };
