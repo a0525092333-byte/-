@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import { ensureLiveQuerySync, useClients, useCrewMembers, useEvents, useProfiles } from "@/hooks/use-data";
 import { dataApiToken, db } from "@/integrations/neon/client";
+import { currentUser, getAccessToken, refreshSession } from "@/integrations/neon/auth";
 import { isLiveSyncConnected, setEditingActive, subscribeLiveStatus } from "@/lib/data-events";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +24,7 @@ import { assignableCrew } from "@/lib/crew";
 import {
   CrewMemberScheduleDialog, CrewSelfServiceView, DailyWhatsappDialog, EquipmentChangeDialog,
   TASK_ROLE_OPTIONS, TASK_TYPE_META, TASK_TYPE_ORDER, UnavailabilityDialog,
-  WORKER_OFFICE_HOURS_FOOTER, buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
+  WORKER_OFFICE_HOURS_FOOTER, buildShortDispatchNoticeMessage, buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
   encodeTaskOpsNotes, formatTaskTypesLabel, getTaskTypes,
   normalizeWaPhone, taskDisplayTitle,
 } from "./office-window";
@@ -1717,7 +1718,7 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
-         {/* מובייל: 2 ימים מוצגים בו-זמנית בגלילה אופקית לצד, וכל יום נגלל לאורך */}
+          {/* מובייל: 2 ימים מוצגים בו-זמנית בגלילה אופקית לצד, וכל יום נגלל לאורך */}
           <div className="flex flex-row gap-2 overflow-x-auto pb-1.5 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden">
             {mobileOrderedDays.map((d) => {
               const dKey = dateKey(d);
@@ -1790,6 +1791,7 @@ export function OfficeBoard() {
               );
             })}
           </div>
+
           {(viewMode === "two_weeks" ? [boardDays.slice(0, 7), boardDays.slice(7, 14)] : [boardDays]).map((weekSlice, rowIdx) => {
             const { colKeys, laneCells, singleGroupsByCol } = buildSliceLayout(weekSlice);
             const hasOverflowSingles = singleGroupsByCol.some((groups) => groups.length > 0);
@@ -2686,6 +2688,9 @@ function SingleTaskWhatsappDialog({
     message: "",
   });
   const [mode, setMode] = useState<"personal" | "consolidated">("personal");
+  const [summaryKind, setSummaryKind] = useState<"full" | "short_dispatch">("full");
+  const [sendShortNoticeOnDispatch, setSendShortNoticeOnDispatch] = useState(false);
+  const [shortNoticePhone, setShortNoticePhone] = useState("");
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const [customWorkerTexts, setCustomWorkerTexts] = useState<Record<string, string>>({});
   const [consolidatedText, setConsolidatedText] = useState("");
@@ -2773,6 +2778,16 @@ function SingleTaskWhatsappDialog({
     });
   }, [task, sortedCrewRows, eventsMap, clientsMap, crewMap, vehicleMap, origin]);
 
+  const shortDispatchMessage = useMemo(() => {
+    if (!task) return "";
+    return buildShortDispatchNoticeMessage({
+      task,
+      crewRows: sortedCrewRows,
+      eventsMap,
+      crewMap,
+    });
+  }, [task, sortedCrewRows, eventsMap, crewMap]);
+
   const leadRow = useMemo(
     () =>
       sortedCrewRows.find((r) => {
@@ -2789,6 +2804,9 @@ function SingleTaskWhatsappDialog({
   useEffect(() => {
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
+    setSummaryKind("full");
+    setSendShortNoticeOnDispatch(false);
+    setShortNoticePhone("");
     setConsolidatedText(defaultConsolidatedMessage);
     setConsolidatedPhone(leadMember?.phone ?? "");
     setCopiedKey(null);
@@ -2825,6 +2843,11 @@ function SingleTaskWhatsappDialog({
       return localSentStamps[row.id] ?? null;
     }
     return null;
+  }
+
+  function switchSummaryKind(nextKind: "full" | "short_dispatch") {
+    setSummaryKind(nextKind);
+    setConsolidatedText(nextKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage);
   }
 
   const taskTitle = taskDisplayTitle(currentTask, eventsMap);
@@ -3007,6 +3030,30 @@ function SingleTaskWhatsappDialog({
     } else {
       toast.error("אף הודעה לא נשלחה — בדוק את חיבור ה-Green-API ומספרי הטלפון");
     }
+  }
+
+  async function handleSendShortNoticeManual() {
+    const cleanPhone = normalizeWaPhone(shortNoticePhone || consolidatedPhone);
+    if (!cleanPhone) {
+      toast.error("בחר או הזן מספר טלפון לשליחת ההודעה הקצרה");
+      return;
+    }
+    setSendingConsolidated(true);
+    const res = await sendTaskWhatsappBulkViaServer([
+      {
+        member_id: "",
+        member_name: "עדכון שיבוץ קצר",
+        phone: cleanPhone,
+        message: shortDispatchMessage,
+        task_ids: [currentTask.id],
+      },
+    ]);
+    setSendingConsolidated(false);
+    if (!res.ok || res.sentCount === 0) {
+      toast.error(res.errorMessage || "שליחת ההודעה הקצרה נכשלה");
+      return;
+    }
+    toast.success("ההודעה הקצרה על השיבוץ נשלחה");
   }
 
   async function handleOpenManualExternal(row: DispatchTaskCrew | null, phone: string | null | undefined, text: string) {
@@ -3542,19 +3589,84 @@ function SingleTaskWhatsappDialog({
           )
         ) : (
           <div className="space-y-3 rounded-xl border border-border bg-card p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2">
+              <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => switchSummaryKind("full")}
+                  className={`rounded px-2.5 py-1 font-bold ${
+                    summaryKind === "full" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  סידור מלא
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchSummaryKind("short_dispatch")}
+                  className={`rounded px-2.5 py-1 font-bold ${
+                    summaryKind === "short_dispatch" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  הודעה קצרה לשיבוץ
+                </button>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-foreground">
+                <input
+                  type="checkbox"
+                  checked={sendShortNoticeOnDispatch}
+                  onChange={(e) => setSendShortNoticeOnDispatch(e.target.checked)}
+                  className="size-4 rounded border-border"
+                />
+                שלח הודעה קצרה ליעד נבחר
+              </label>
+            </div>
+
+            {sendShortNoticeOnDispatch ? (
+              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
+                <div className="min-w-[190px] flex-1">
+                  <label htmlFor="short-notice-phone" className="mb-1 block text-[11px] font-bold text-indigo-950">
+                    יעד להודעה הקצרה (טלפון):
+                  </label>
+                  <Input
+                    id="short-notice-phone"
+                    dir="ltr"
+                    value={shortNoticePhone}
+                    onChange={(e) => setShortNoticePhone(e.target.value)}
+                    placeholder={consolidatedPhone || "05X-XXXXXXX"}
+                    className="h-8 bg-white text-xs"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isAnySending || !apiStatus.authorized}
+                  className="h-8 border-indigo-300 bg-white text-xs font-bold text-indigo-950"
+                  onClick={() => void handleSendShortNoticeManual()}
+                >
+                  שלח הודעה קצרה עכשיו
+                </Button>
+              </div>
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-extrabold text-foreground">
-                  סידור עבודה מרוכז למשימה (לשליחה אוטומטית לראש הצוות / מנהל או להעתקה לקבוצה)
+                  {summaryKind === "short_dispatch"
+                    ? "הודעה קצרה לשיבוץ (אירוע, זמן, עובדים ותפקידים)"
+                    : "סידור עבודה מרוכז למשימה (לשליחה אוטומטית לראש הצוות / מנהל או להעתקה לקבוצה)"}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
-                  כולל את כל אנשי הצוות, הרכבים, הזמנים והדגשים של משימה זו בלבד — ניתן לערוך חופשית לפני השליחה
+                  ניתן לערוך חופשית לפני השליחה או ההעתקה
                 </p>
               </div>
-              {consolidatedText !== defaultConsolidatedMessage ? (
+              {consolidatedText !== (summaryKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage) ? (
                 <button
                   type="button"
-                  onClick={() => setConsolidatedText(defaultConsolidatedMessage)}
+                  onClick={() =>
+                    setConsolidatedText(summaryKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage)
+                  }
                   className="text-xs font-bold text-indigo-700 hover:underline"
                 >
                   איפוס לנוסח אוטומטי
@@ -3640,7 +3752,9 @@ function SingleTaskWhatsappDialog({
                   void handleCopyText(
                     "consolidated",
                     consolidatedText,
-                    "סידור המשימה המרוכז הועתק — מוכן להדבקה בקבוצת וואטסאפ",
+                    summaryKind === "short_dispatch"
+                      ? "ההודעה הקצרה הועתקה ללוח"
+                      : "סידור המשימה המרוכז הועתק — מוכן להדבקה בקבוצת וואטסאפ",
                   )
                 }
               >
@@ -3670,4 +3784,3 @@ function SingleTaskWhatsappDialog({
   );
 }
 // END OF FILE - src/components/office/office-board.tsx
-
