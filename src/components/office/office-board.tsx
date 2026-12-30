@@ -22,6 +22,14 @@ import { dateKey, dateShort, sameDisplayName, timeShort, todayISO, weekdayShort 
 import { isFullScope } from "@/lib/scope";
 import { assignableCrew } from "@/lib/crew";
 import {
+  isExcludedDefaultRecipient,
+  isManagerProfile,
+  NATI_DEFAULT_RECIPIENT,
+  resolveDefaultNoticeRecipients,
+  saveNoticeRecipients,
+  type NoticeTarget,
+} from "@/lib/dispatch-notice-recipients";
+import {
   CrewMemberScheduleDialog, CrewSelfServiceView, DailyWhatsappDialog, EquipmentChangeDialog,
   TASK_ROLE_OPTIONS, TASK_TYPE_META, TASK_TYPE_ORDER, UnavailabilityDialog,
   WORKER_OFFICE_HOURS_FOOTER, buildShortDispatchNoticeMessage, buildWorkerDayWhatsappMessage, cleanTaskOpsNotes, crewBoardDisplayName,
@@ -101,71 +109,6 @@ type LaneCell =
       palette: LanePalette;
     }
   | null;
-
-type NoticeTarget = {
-  id: string;
-  name: string;
-  phone: string;
-  isManager?: boolean;
-};
-
-const DEFAULT_NOTICE_MATCHERS = ["נתי", "גור אריה"] as const;
-const FALLBACK_NOTICE_TARGETS: NoticeTarget[] = [
-  { id: "", name: "נתי גור אריה", phone: "972528815995", isManager: true },
-];
-
-function isManagerProfile(p: Profile): boolean {
-  const role = String(p.role ?? "").toLowerCase();
-  return (
-    role.includes("admin") ||
-    role.includes("manager") ||
-    role.includes("owner") ||
-    role.includes("מנהל") ||
-    role.includes("office")
-  );
-}
-
-function resolveDefaultNoticeRecipients(
-  crewMap: Map<string, CrewMember>,
-  profiles: Profile[],
-): NoticeTarget[] {
-  const byPhone = new Map<string, NoticeTarget>();
-
-  const tryAdd = (id: string, name: string, rawPhone: string | null | undefined, isManager = false) => {
-    const norm = normalizeWaPhone(rawPhone);
-    if (!norm || byPhone.has(norm)) return;
-    byPhone.set(norm, { id, name: name.trim() || norm, phone: rawPhone?.trim() || norm, isManager });
-  };
-
-  try {
-    const saved = localStorage.getItem("office.defaultNoticePhones") ?? "";
-    for (const part of saved.split(/[\s,;]+/)) {
-      const clean = part.trim();
-      if (clean) tryAdd("", clean, clean, true);
-    }
-  } catch { /* ignore */ }
-
-  for (const p of profiles) {
-    const full = p.full_name?.trim() ?? "";
-    if (DEFAULT_NOTICE_MATCHERS.some((m) => full.includes(m))) {
-      tryAdd(p.id, full, (p as Profile & { phone?: string | null }).phone, true);
-    }
-  }
-
-  for (const [id, member] of crewMap.entries()) {
-    if (member.no_smartphone) continue;
-    const full = member.full_name?.trim() ?? "";
-    if (DEFAULT_NOTICE_MATCHERS.some((m) => full.includes(m))) {
-      tryAdd(id, full, member.phone, true);
-    }
-  }
-
-  for (const fb of FALLBACK_NOTICE_TARGETS) {
-    tryAdd(fb.id, fb.name, fb.phone, fb.isManager);
-  }
-
-  return Array.from(byPhone.values());
-}
 
 function startOfWeekSunday(d: Date): Date {
   const c = new Date(d);
@@ -1168,7 +1111,7 @@ export function OfficeBoard() {
         })),
       ).then((res) => {
         if (!res.ok || res.sentCount === 0) {
-          toast.warning(res.errorMessage || "המשימה נשמרה, אך שליחת ההודעה הקצרה ליעדי ברירת המחדל נכשלה");
+          toast.warning(res.errorMessage || "המשימה נשמרה, אך שליחת ההודעה הקצרה לנמענים הקבועים נכשלה");
         }
       });
     }
@@ -2784,9 +2727,12 @@ function SingleTaskWhatsappDialog({
   const [mode, setMode] = useState<"personal" | "consolidated">("personal");
   const [summaryKind, setSummaryKind] = useState<"full" | "short_dispatch">("short_dispatch");
   const [sendShortNoticeOnDispatch, setSendShortNoticeOnDispatch] = useState(false);
-  const [shortNoticeTargets, setShortNoticeTargets] = useState<NoticeTarget[]>([]);
-  const [shortNoticePickerId, setShortNoticePickerId] = useState("");
-  const [manualTargetInput, setManualTargetInput] = useState("");
+  const [permanentTargets, setPermanentTargets] = useState<NoticeTarget[]>(() =>
+    resolveDefaultNoticeRecipients(new Map(), []),
+  );
+  const [directoryPickerId, setDirectoryPickerId] = useState("");
+  const [externalNameInput, setExternalNameInput] = useState("");
+  const [externalPhoneInput, setExternalPhoneInput] = useState("");
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const [customWorkerTexts, setCustomWorkerTexts] = useState<Record<string, string>>({});
   const [consolidatedText, setConsolidatedText] = useState("");
@@ -2868,19 +2814,18 @@ function SingleTaskWhatsappDialog({
     for (const p of profiles) {
       const phoneRaw = (p as Profile & { phone?: string | null }).phone || "";
       const clean = normalizeWaPhone(phoneRaw);
-      if (!clean) continue;
-      const mgr = isManagerProfile(p);
+      if (!clean || isExcludedDefaultRecipient(p.full_name)) continue;
       byPhone.set(clean, {
         id: `mgr:${p.id}`,
         name: p.full_name || "מנהל",
         phone: phoneRaw,
-        isManager: mgr,
+        isManager: isManagerProfile(p),
       });
     }
 
     for (const [id, m] of crewMap.entries()) {
       const clean = normalizeWaPhone(m.phone);
-      if (!clean || m.no_smartphone) continue;
+      if (!clean || m.no_smartphone || isExcludedDefaultRecipient(m.full_name)) continue;
       const existing = byPhone.get(clean);
       byPhone.set(clean, {
         id,
@@ -2936,16 +2881,17 @@ function SingleTaskWhatsappDialog({
   const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
 
   useEffect(() => {
-    const defaultTargets = resolveDefaultNoticeRecipients(crewMap, profiles);
+    const resolvedDefaults = resolveDefaultNoticeRecipients(crewMap, profiles);
+    setPermanentTargets(resolvedDefaults);
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
     setSummaryKind("short_dispatch");
     setSendShortNoticeOnDispatch(false);
-    setShortNoticeTargets(defaultTargets);
-    setShortNoticePickerId("");
-    setManualTargetInput("");
+    setDirectoryPickerId("");
+    setExternalNameInput("");
+    setExternalPhoneInput("");
     setConsolidatedText(shortDispatchMessage || defaultConsolidatedMessage);
-    setConsolidatedPhone(leadMember?.phone ?? defaultTargets[0]?.phone ?? "");
+    setConsolidatedPhone(leadMember?.phone ?? resolvedDefaults[0]?.phone ?? NATI_DEFAULT_RECIPIENT.phone);
     setCopiedKey(null);
     setLocalSentStamps({});
     setQueuedRowIds({});
@@ -2987,37 +2933,51 @@ function SingleTaskWhatsappDialog({
     setConsolidatedText(nextKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage);
   }
 
-  function addCompanyContactToShortNotice(contactId: string) {
+  function updatePermanentTargets(next: NoticeTarget[]) {
+    const saved = saveNoticeRecipients(next);
+    setPermanentTargets(saved);
+  }
+
+  function addContactToPermanentTargets(contactId: string) {
     const found = companyContacts.find((c) => c.id === contactId);
     if (!found) return;
     const norm = normalizeWaPhone(found.phone);
     if (!norm) return;
-    setShortNoticeTargets((prev) =>
-      prev.some((t) => normalizeWaPhone(t.phone) === norm)
-        ? prev
-        : [...prev, { id: found.id, name: found.name, phone: found.phone, isManager: found.isManager }],
-    );
-    setShortNoticePickerId("");
+    updatePermanentTargets([...permanentTargets, found]);
+    setDirectoryPickerId("");
+    toast.success(`${found.name} נוסף לנמענים הקבועים`);
   }
 
-  function addManualShortNoticeTarget() {
-    const raw = manualTargetInput.trim();
-    const norm = normalizeWaPhone(raw);
+  function addExternalPermanentTarget() {
+    const cleanName = externalNameInput.trim();
+    const cleanPhone = externalPhoneInput.trim();
+    const norm = normalizeWaPhone(cleanPhone);
     if (!norm) {
-      toast.error("הזן מספר טלפון תקין או בחר משתמש מהמאגר");
+      toast.error("נא להזין מספר טלפון תקין");
       return;
     }
-    setShortNoticeTargets((prev) =>
-      prev.some((t) => normalizeWaPhone(t.phone) === norm)
-        ? prev
-        : [...prev, { id: "", name: raw, phone: raw }],
-    );
-    setManualTargetInput("");
+    updatePermanentTargets([
+      ...permanentTargets,
+      {
+        id: `ext:${norm}`,
+        name: cleanName || cleanPhone,
+        phone: cleanPhone,
+        isExternal: true,
+      },
+    ]);
+    setExternalNameInput("");
+    setExternalPhoneInput("");
+    toast.success(`${cleanName || cleanPhone} נוסף לנמענים הקבועים`);
   }
 
-  function removeShortNoticeTarget(phone: string) {
+  function removePermanentTarget(phone: string) {
     const norm = normalizeWaPhone(phone);
-    setShortNoticeTargets((prev) => prev.filter((t) => normalizeWaPhone(t.phone) !== norm));
+    updatePermanentTargets(permanentTargets.filter((t) => normalizeWaPhone(t.phone) !== norm));
+  }
+
+  function resetPermanentTargetsToNati() {
+    updatePermanentTargets([{ ...NATI_DEFAULT_RECIPIENT }]);
+    toast.success("אופס לברירת המחדל: נתי גור אריה (0528815995)");
   }
 
   const taskTitle = taskDisplayTitle(currentTask, eventsMap);
@@ -3203,12 +3163,12 @@ function SingleTaskWhatsappDialog({
   }
 
   async function handleSendShortNoticeManual() {
-    const validTargets = shortNoticeTargets
+    const validTargets = permanentTargets
       .map((t) => ({ ...t, normPhone: normalizeWaPhone(t.phone) }))
       .filter((t): t is NoticeTarget & { normPhone: string } => Boolean(t.normPhone));
 
     if (!validTargets.length) {
-      toast.error("בחר מנהל או עובד מהמאגר או הוסף מספר טלפון לשליחת ההודעה הקצרה");
+      toast.error("הוסף לפחות נמען קבוע אחד לשליחת ההודעה הקצרה");
       return;
     }
 
@@ -3227,7 +3187,7 @@ function SingleTaskWhatsappDialog({
       toast.error(res.errorMessage || "שליחת ההודעה הקצרה נכשלה");
       return;
     }
-    toast.success(`ההודעה הקצרה על השיבוץ נשלחה ל-${res.sentCount} נמענים`);
+    toast.success(`ההודעה הקצרה על השיבוץ נשלחה ל-${res.sentCount} נמענים קבועים`);
   }
 
   async function handleOpenManualExternal(row: DispatchTaskCrew | null, phone: string | null | undefined, text: string) {
@@ -3380,63 +3340,6 @@ function SingleTaskWhatsappDialog({
           </button>
         </div>
 
-        {sameDayTasks.length > 1 ? (
-          <div className="rounded-xl border border-border bg-muted/30 p-2">
-            <p className="mb-1.5 text-[11px] font-bold text-muted-foreground">
-              משימות ביום {weekdayShort(currentTask.task_date)} {dateShort(currentTask.task_date).slice(0, 5)} (בחר משימה לשליחה נפרדת):
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {sameDayTasks.map((tItem, idx) => {
-                const isActive = tItem.id === currentTask.id;
-                const tCrewRaw = tItem.id === currentTask.id ? sortedCrewRows : crewByTask.get(tItem.id) ?? [];
-                const tCrewEligible = tCrewRaw.filter((c) => !crewMap.get(c.crew_member_id)?.no_smartphone);
-                const tTarget = tCrewEligible.length > 0 ? tCrewEligible : tCrewRaw;
-                const tSent =
-                  tItem.id === currentTask.id
-                    ? sentCount
-                    : tTarget.filter((c) => Boolean(c.whatsapp_sent_at)).length;
-                const tAllSent = tTarget.length > 0 && tSent === tTarget.length;
-                const tSched = formatTaskScheduleHeader(tItem);
-                return (
-                  <button
-                    key={tItem.id}
-                    type="button"
-                    disabled={isAnySending}
-                    onClick={() => onSelectTask(tItem)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition-all ${
-                      isActive
-                        ? "border-emerald-600 bg-emerald-600 text-white shadow-xs"
-                        : "border-border bg-card text-foreground hover:border-emerald-400 hover:bg-emerald-50/50"
-                    }`}
-                  >
-                    <span>
-                      {idx + 1}. {formatTaskTypesLabel(getTaskTypes(tItem))} · {taskDisplayTitle(tItem, eventsMap)}
-                    </span>
-                    {tSched ? <span className="num text-[10.5px] opacity-85">({tSched})</span> : null}
-                    {tAllSent ? (
-                      <span
-                        className={`rounded px-1 text-[10px] font-black ${
-                          isActive ? "bg-white/25 text-white" : "bg-emerald-100 text-emerald-800"
-                        }`}
-                      >
-                        ✓
-                      </span>
-                    ) : tTarget.length > 0 ? (
-                      <span
-                        className={`num rounded px-1 text-[10px] font-bold ${
-                          isActive ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        {tSent}/{tTarget.length}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
         <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-muted/45 p-1">
           <button
             type="button"
@@ -3473,12 +3376,7 @@ function SingleTaskWhatsappDialog({
               <p className="mt-1 text-xs text-amber-800">
                 ניתן לשבץ עובדים למשימה או לעבור ללשונית ״הודעה מרוכזת למשימה״.
               </p>
-              <Button
-                type="button"
-                size="sm"
-                className="mt-3"
-                onClick={() => onEditTask(currentTask)}
-              >
+              <Button type="button" size="sm" className="mt-3" onClick={() => onEditTask(currentTask)}>
                 <Plus className="size-3.5" /> שבץ צוות למשימה
               </Button>
             </div>
@@ -3505,19 +3403,10 @@ function SingleTaskWhatsappDialog({
                         className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
                         onClick={() => void handleSendAllTaskCrewAuto(true)}
                       >
-                        {bulkBusy ? (
-                          <>
-                            <Loader2 className="size-3.5 animate-spin" />
-                            שולח…
-                          </>
-                        ) : (
-                          <>
-                            <Send className="size-3.5" />
-                            {sentCount > 0
-                              ? `שלח אוטומטית למי שטרם נשלח (${unsentSendableRows.length})`
-                              : `שלח אוטומטית לכל צוות המשימה (${unsentSendableRows.length})`}
-                          </>
-                        )}
+                        {bulkBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                        {sentCount > 0
+                          ? `שלח אוטומטית למי שטרם נשלח (${unsentSendableRows.length})`
+                          : `שלח אוטומטית לכל צוות המשימה (${unsentSendableRows.length})`}
                       </Button>
                     ) : null}
 
@@ -3530,17 +3419,8 @@ function SingleTaskWhatsappDialog({
                         className="h-8 border-emerald-300 bg-white text-xs font-bold text-emerald-900 hover:bg-emerald-100"
                         onClick={() => void handleSendAllTaskCrewAuto(false)}
                       >
-                        {bulkBusy ? (
-                          <>
-                            <Loader2 className="size-3.5 animate-spin" />
-                            שולח…
-                          </>
-                        ) : (
-                          <>
-                            <Send className="size-3.5" />
-                            שלח שוב לכולם ({sendableRows.length})
-                          </>
-                        )}
+                        <Send className="size-3.5" />
+                        שלח שוב לכולם ({sendableRows.length})
                       </Button>
                     ) : null}
                   </div>
@@ -3599,7 +3479,7 @@ function SingleTaskWhatsappDialog({
                           ) : null}
                           {noWhatsapp ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.2 text-[10px] font-bold text-amber-950">
-                              <PhoneOff className="size-3" /> טלפון כשר / ללא וואטסאפ (מתוזכר לראש צוות)
+                              <PhoneOff className="size-3" /> ללא וואטסאפ
                             </span>
                           ) : isSent ? (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-2 py-0.2 text-[10px] font-extrabold text-emerald-900">
@@ -3617,7 +3497,7 @@ function SingleTaskWhatsappDialog({
                           ) : null}
                         </div>
                         <p className="text-[11px] text-muted-foreground">
-                          {member.phone ? `טלפון: ${member.phone}` : "ללא טלפון מוגדר בכרטיס העובד"}
+                          {member.phone ? `טלפון: ${member.phone}` : "ללא טלפון מוגדר"}
                           {row.personal_note ? ` · דגש: ${row.personal_note}` : ""}
                         </p>
                       </div>
@@ -3633,80 +3513,33 @@ function SingleTaskWhatsappDialog({
                         >
                           {isExpanded ? "הסתר הודעה" : "צפה / ערוך"}
                         </Button>
-
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           className="h-8 px-2 text-xs"
                           disabled={isAnySending}
-                          onClick={() =>
-                            void handleCopyText(
-                              `worker:${member.id}`,
-                              msgText,
-                              `סידור המשימה של ${member.full_name} הועתק`,
-                            )
-                          }
-                          title="העתק הודעה אישית ללוח"
+                          onClick={() => void handleCopyText(`worker:${member.id}`, msgText, `הועתק עבור ${member.full_name}`)}
                         >
-                          {copiedKey === `worker:${member.id}` ? (
-                            <Check className="size-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="size-3.5" />
-                          )}
+                          {copiedKey === `worker:${member.id}` ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
                         </Button>
-
                         {noWhatsapp ? (
                           member.phone ? (
-                            <Button
-                              asChild
-                              variant="outline"
-                              size="sm"
-                              className="h-8 border-amber-300 bg-white text-xs text-amber-950 hover:bg-amber-50"
-                            >
-                              <a href={`tel:${member.phone}`}>
-                                <Phone className="size-3.5 text-amber-700" /> חיוג
-                              </a>
+                            <Button asChild variant="outline" size="sm" className="h-8 border-amber-300 bg-white text-xs text-amber-950">
+                              <a href={`tel:${member.phone}`}><Phone className="size-3.5" /> חיוג</a>
                             </Button>
                           ) : null
                         ) : apiStatus.authorized && canReceiveWa ? (
-                          <>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              className="h-8 px-2 text-xs text-muted-foreground"
-                              disabled={isAnySending}
-                              onClick={() => void handleOpenManualExternal(row, member.phone, msgText)}
-                              title="פתיחה ידנית באפליקציית וואטסאפ חיצונית (גיבוי)"
-                            >
-                              <ExternalLink className="size-3.5" />
-                            </Button>
-
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={isAnySending}
-                              className={`h-8 text-xs font-bold text-white ${
-                                isSent
-                                  ? "bg-emerald-700 hover:bg-emerald-800"
-                                  : "bg-emerald-600 hover:bg-emerald-700"
-                              }`}
-                              onClick={() => void handleSendPersonalAuto(row, member)}
-                            >
-                              {isRowSending ? (
-                                <>
-                                  <Loader2 className="size-3.5 animate-spin" />
-                                  שולח…
-                                </>
-                              ) : (
-                                <>
-                                  <Send className="size-3.5" />
-                                  {isSent ? "שלח שוב אוטומטית" : "שלח אוטומטית"}
-                                </>
-                              )}
-                            </Button>
-                          </>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isAnySending}
+                            className="h-8 bg-emerald-600 text-xs font-bold text-white hover:bg-emerald-700"
+                            onClick={() => void handleSendPersonalAuto(row, member)}
+                          >
+                            {isRowSending ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                            {isSent ? "שלח שוב" : "שלח אוטומטית"}
+                          </Button>
                         ) : (
                           <Button
                             type="button"
@@ -3723,35 +3556,10 @@ function SingleTaskWhatsappDialog({
 
                     {isExpanded ? (
                       <div className="mt-2.5 space-y-1.5 border-t border-border/60 pt-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-bold text-muted-foreground">
-                            תוכן ההודעה ל-{member.full_name} (עבור משימה זו בלבד):
-                          </span>
-                          {customWorkerTexts[member.id] !== undefined ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCustomWorkerTexts((prev) => {
-                                  const copy = { ...prev };
-                                  delete copy[member.id];
-                                  return copy;
-                                })
-                              }
-                              className="text-[11px] font-bold text-indigo-700 hover:underline"
-                            >
-                              איפוס לנוסח אוטומטי
-                            </button>
-                          ) : null}
-                        </div>
                         <Textarea
-                          rows={6}
+                          rows={5}
                           value={msgText}
-                          onChange={(e) =>
-                            setCustomWorkerTexts((prev) => ({
-                              ...prev,
-                              [member.id]: e.target.value,
-                            }))
-                          }
+                          onChange={(e) => setCustomWorkerTexts((prev) => ({ ...prev, [member.id]: e.target.value }))}
                           className="text-xs leading-relaxed"
                         />
                       </div>
@@ -3792,150 +3600,130 @@ function SingleTaskWhatsappDialog({
                   onChange={(e) => setSendShortNoticeOnDispatch(e.target.checked)}
                   className="size-4 rounded border-border"
                 />
-                שליחה מרובה של הודעה קצרה לנמענים נבחרים
+                ניהול נמענים קבועים להודעה קצרה
               </label>
             </div>
 
             {sendShortNoticeOnDispatch ? (
-              <div className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {shortNoticeTargets.map((t) => (
-                    <span
-                      key={`${t.phone}-${t.name}`}
-                      className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-950"
-                    >
-                      {t.isManager ? "★ " : ""}{t.name} ({t.phone})
-                      <button
-                        type="button"
-                        onClick={() => removeShortNoticeTarget(t.phone)}
-                        className="text-indigo-600 hover:text-red-600"
-                        aria-label={`הסר את ${t.name}`}
-                      >
-                        <X className="size-3" />
-                      </button>
-                    </span>
-                  ))}
+              <div className="space-y-2.5 rounded-lg border border-indigo-200 bg-indigo-50/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-indigo-950">
+                    נמענים קבועים (יקבלו אוטומטית בכל שמירת משימה עד שתשנה או תמחק):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetPermanentTargetsToNati}
+                    className="text-[11px] font-bold text-indigo-700 hover:underline"
+                  >
+                    אפס לנתי גור אריה (0528815995)
+                  </button>
                 </div>
 
-                <div className="flex flex-wrap items-end gap-2">
-                  {companyContacts.length > 0 ? (
-                    <div className="min-w-[220px] flex-1">
-                      <label htmlFor="short-notice-user-picker" className="mb-1 block text-[11px] font-bold text-indigo-950">
-                        הוסף מנהל או עובד לפי שם ממאגר החברה והמנהלים:
-                      </label>
-                      <select
-                        id="short-notice-user-picker"
-                        value={shortNoticePickerId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setShortNoticePickerId(val);
-                          if (val) addCompanyContactToShortNotice(val);
-                        }}
-                        className="h-8 w-full rounded-md border border-indigo-200 bg-white px-2 text-xs font-semibold text-foreground"
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {permanentTargets.length === 0 ? (
+                    <span className="text-xs text-muted-foreground">אין נמענים קבועים מוגדרים כרגע.</span>
+                  ) : (
+                    permanentTargets.map((t) => (
+                      <span
+                        key={`${t.phone}-${t.name}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-950"
                       >
-                        <option value="">— בחר מנהל או עובד להוספה —</option>
-                        {companyContacts.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.isManager ? "[מנהל] " : ""}{c.name} ({c.phone})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
+                        {t.isExternal ? "[חיצוני] " : t.isManager ? "★ " : ""}
+                        {t.name} ({t.phone})
+                        <button
+                          type="button"
+                          onClick={() => removePermanentTarget(t.phone)}
+                          className="text-indigo-600 hover:text-red-600"
+                          aria-label={`הסר את ${t.name}`}
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
 
-                  <div className="min-w-[160px] flex-1">
-                    <label htmlFor="short-notice-manual-phone" className="mb-1 block text-[11px] font-bold text-indigo-950">
-                      או הוסף מספר ידני:
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="perm-dir-picker" className="mb-1 block text-[11px] font-bold text-indigo-950">
+                      הוסף ממאגר המנהלים והצוות:
                     </label>
-                    <Input
-                      id="short-notice-manual-phone"
-                      dir="ltr"
-                      value={manualTargetInput}
-                      onChange={(e) => setManualTargetInput(e.target.value)}
-                      placeholder="05X-XXXXXXX"
-                      className="h-8 bg-white text-xs"
-                    />
+                    <select
+                      id="perm-dir-picker"
+                      value={directoryPickerId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDirectoryPickerId(val);
+                        if (val) addContactToPermanentTargets(val);
+                      }}
+                      className="h-8 w-full rounded-md border border-indigo-200 bg-white px-2 text-xs font-semibold text-foreground"
+                    >
+                      <option value="">— בחר מנהל או עובד —</option>
+                      {companyContacts.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.isManager ? "[מנהל] " : ""}{c.name} ({c.phone})
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8 border-indigo-300 bg-white text-xs font-bold text-indigo-950"
-                    onClick={addManualShortNoticeTarget}
-                  >
-                    + הוסף מספר
-                  </Button>
+                  <div className="flex flex-wrap items-end gap-1.5">
+                    <div className="min-w-[110px] flex-1">
+                      <label htmlFor="ext-target-name" className="mb-1 block text-[11px] font-bold text-indigo-950">
+                        שם (לא במאגר):
+                      </label>
+                      <Input
+                        id="ext-target-name"
+                        value={externalNameInput}
+                        onChange={(e) => setExternalNameInput(e.target.value)}
+                        placeholder="לדוגמה: מפיק חיצוני"
+                        className="h-8 bg-white text-xs"
+                      />
+                    </div>
+                    <div className="min-w-[115px] flex-1">
+                      <label htmlFor="ext-target-phone" className="mb-1 block text-[11px] font-bold text-indigo-950">
+                        מספר נייד:
+                      </label>
+                      <Input
+                        id="ext-target-phone"
+                        dir="ltr"
+                        value={externalPhoneInput}
+                        onChange={(e) => setExternalPhoneInput(e.target.value)}
+                        placeholder="05X-XXXXXXX"
+                        className="h-8 bg-white text-xs"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 border-indigo-300 bg-white text-xs font-bold text-indigo-950"
+                      onClick={addExternalPermanentTarget}
+                    >
+                      + הוסף
+                    </Button>
+                  </div>
+                </div>
 
+                <div className="flex justify-end pt-1">
                   <Button
                     type="button"
                     size="sm"
-                    disabled={isAnySending || !apiStatus.authorized || shortNoticeTargets.length === 0}
+                    disabled={isAnySending || !apiStatus.authorized || permanentTargets.length === 0}
                     className="h-8 bg-indigo-700 text-xs font-extrabold text-white hover:bg-indigo-800"
                     onClick={() => void handleSendShortNoticeManual()}
                   >
                     <Send className="size-3.5" />
-                    שלח קצרה ל־{shortNoticeTargets.length}
+                    שלח הודעה קצרה עכשיו ל־{permanentTargets.length} קבועים
                   </Button>
                 </div>
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-extrabold text-foreground">
-                  {summaryKind === "short_dispatch"
-                    ? "הודעה קצרה לשיבוץ (אירוע, זמן, עובדים ותפקידים)"
-                    : "סידור עבודה מרוכז למשימה (לשליחה אוטומטית לראש הצוות / מנהל או להעתקה לקבוצה)"}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  ניתן לערוך חופשית לפני השליחה או ההעתקה
-                </p>
-              </div>
-              {consolidatedText !== (summaryKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage) ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConsolidatedText(summaryKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage)
-                  }
-                  className="text-xs font-bold text-indigo-700 hover:underline"
-                >
-                  איפוס לנוסח אוטומטי
-                </button>
-              ) : null}
-            </div>
-
-            {companyContacts.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-muted-foreground">בחר ממאגר המנהלים והצוות:</span>
-                <select
-                  aria-label="בחירת מנהל או איש צוות ממאגר החברה"
-                  value={
-                    companyContacts.find((c) => normalizeWaPhone(c.phone) === normalizeWaPhone(consolidatedPhone))?.id ?? ""
-                  }
-                  onChange={(e) => {
-                    const chosen = companyContacts.find((c) => c.id === e.target.value);
-                    if (chosen) {
-                      setConsolidatedPhone(chosen.phone);
-                      addCompanyContactToShortNotice(chosen.id);
-                    }
-                  }}
-                  className="h-8 max-w-[300px] rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
-                >
-                  <option value="">— בחר מנהל / עובד / מספר ידני —</option>
-                  {companyContacts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.isManager ? "[מנהל] " : ""}{c.name} ({c.phone})
-                    </option>
-                  ))}
-                </select>
               </div>
             ) : null}
 
             <div className="flex flex-wrap items-end gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
               <div className="min-w-[190px] flex-1">
                 <label htmlFor="consolidated-wa-phone" className="mb-1 block text-[11px] font-bold text-emerald-950">
-                  מספר טלפון לשליחה אוטומטית מהמערכת:
+                  שליחה חד-פעמית למספר / נמען:
                 </label>
                 <Input
                   id="consolidated-wa-phone"
@@ -3953,17 +3741,8 @@ function SingleTaskWhatsappDialog({
                 className="h-8 bg-emerald-600 text-xs font-extrabold text-white hover:bg-emerald-700"
                 onClick={() => void handleSendConsolidatedAuto()}
               >
-                {sendingConsolidated ? (
-                  <>
-                    <Loader2 className="size-3.5 animate-spin" />
-                    שולח אוטומטית…
-                  </>
-                ) : (
-                  <>
-                    <Send className="size-3.5" />
-                    שלח מרוכז אוטומטית
-                  </>
-                )}
+                {sendingConsolidated ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                שלח מרוכז אוטומטית
               </Button>
             </div>
 
@@ -3984,18 +3763,12 @@ function SingleTaskWhatsappDialog({
                   void handleCopyText(
                     "consolidated",
                     consolidatedText,
-                    summaryKind === "short_dispatch"
-                      ? "ההודעה הקצרה הועתקה ללוח"
-                      : "סידור המשימה המרוכז הועתק — מוכן להדבקה בקבוצת וואטסאפ",
+                    summaryKind === "short_dispatch" ? "ההודעה הקצרה הועתקה" : "הסידור המרוכז הועתק",
                   )
                 }
               >
-                {copiedKey === "consolidated" ? (
-                  <Check className="size-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="size-3.5" />
-                )}
-                {copiedKey === "consolidated" ? "הועתק ללוח" : "העתק הודעה להדבקה בקבוצה"}
+                {copiedKey === "consolidated" ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                {copiedKey === "consolidated" ? "הועתק ללוח" : "העתק הודעה"}
               </Button>
 
               <Button
@@ -4005,8 +3778,7 @@ function SingleTaskWhatsappDialog({
                 className="text-xs text-muted-foreground"
                 onClick={() => void handleOpenManualExternal(null, null, consolidatedText)}
               >
-                <ExternalLink className="size-3.5" />
-                פתיחה ידנית בוואטסאפ חיצוני
+                <ExternalLink className="size-3.5" /> פתיחה ידנית בוואטסאפ
               </Button>
             </div>
           </div>
