@@ -148,6 +148,10 @@ export const TASK_ROLE_OPTIONS = [
   "ראש צוות - פירוק",
   "עובד פירוק",
   "נהג",
+  "מסכים",
+  "במות",
+  "תאורה",
+  "הגברה",
 ] as const;
 
 export function normalizeWaPhone(phone: string | null | undefined): string | null {
