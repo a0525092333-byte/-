@@ -109,6 +109,11 @@ type NoticeTarget = {
   isManager?: boolean;
 };
 
+const DEFAULT_NOTICE_MATCHERS = ["נתי", "גור אריה"] as const;
+const FALLBACK_NOTICE_TARGETS: NoticeTarget[] = [
+  { id: "", name: "נתי גור אריה", phone: "972528815995", isManager: true },
+];
+
 function isManagerProfile(p: Profile): boolean {
   const role = String(p.role ?? "").toLowerCase();
   return (
@@ -120,27 +125,46 @@ function isManagerProfile(p: Profile): boolean {
   );
 }
 
-function resolveNatiRecipient(crewMap: Map<string, CrewMember>, profiles: Profile[]): NoticeTarget {
+function resolveDefaultNoticeRecipients(
+  crewMap: Map<string, CrewMember>,
+  profiles: Profile[],
+): NoticeTarget[] {
+  const byPhone = new Map<string, NoticeTarget>();
+
+  const tryAdd = (id: string, name: string, rawPhone: string | null | undefined, isManager = false) => {
+    const norm = normalizeWaPhone(rawPhone);
+    if (!norm || byPhone.has(norm)) return;
+    byPhone.set(norm, { id, name: name.trim() || norm, phone: rawPhone?.trim() || norm, isManager });
+  };
+
+  try {
+    const saved = localStorage.getItem("office.defaultNoticePhones") ?? "";
+    for (const part of saved.split(/[\s,;]+/)) {
+      const clean = part.trim();
+      if (clean) tryAdd("", clean, clean, true);
+    }
+  } catch { /* ignore */ }
+
   for (const p of profiles) {
     const full = p.full_name?.trim() ?? "";
-    const phone = normalizeWaPhone((p as Profile & { phone?: string | null }).phone);
-    if ((full.includes("נתי") || full.includes("גור אריה")) && phone) {
-      return {
-        id: p.id,
-        name: full,
-        phone: (p as Profile & { phone?: string | null }).phone || phone,
-        isManager: true,
-      };
+    if (DEFAULT_NOTICE_MATCHERS.some((m) => full.includes(m))) {
+      tryAdd(p.id, full, (p as Profile & { phone?: string | null }).phone, true);
     }
   }
-  for (const [, member] of crewMap.entries()) {
+
+  for (const [id, member] of crewMap.entries()) {
+    if (member.no_smartphone) continue;
     const full = member.full_name?.trim() ?? "";
-    const phone = normalizeWaPhone(member.phone);
-    if ((full.includes("נתי") || full.includes("גור אריה")) && phone && !member.no_smartphone) {
-      return { id: member.id, name: full, phone: member.phone || phone, isManager: true };
+    if (DEFAULT_NOTICE_MATCHERS.some((m) => full.includes(m))) {
+      tryAdd(id, full, member.phone, true);
     }
   }
-  return { id: "", name: "נתי גור אריה", phone: "972528815995", isManager: true };
+
+  for (const fb of FALLBACK_NOTICE_TARGETS) {
+    tryAdd(fb.id, fb.name, fb.phone, fb.isManager);
+  }
+
+  return Array.from(byPhone.values());
 }
 
 function startOfWeekSunday(d: Date): Date {
@@ -1123,26 +1147,28 @@ export function OfficeBoard() {
       updated_at: nowIso,
     };
 
-    const nati = resolveNatiRecipient(crewMap, profileList);
-    const natiPhone = normalizeWaPhone(nati.phone);
-    if (natiPhone) {
+    const defaultRecipients = resolveDefaultNoticeRecipients(crewMap, profileList)
+      .map((t) => ({ ...t, normPhone: normalizeWaPhone(t.phone) }))
+      .filter((t): t is NoticeTarget & { normPhone: string } => Boolean(t.normPhone));
+
+    if (defaultRecipients.length > 0) {
       const shortNoticeMsg = buildShortDispatchNoticeMessage({
         task: savedTaskObj,
         crewRows: insertedCrewObjects,
         eventsMap,
         crewMap,
       });
-      void sendTaskWhatsappBulkViaServer([
-        {
-          member_id: nati.id,
-          member_name: nati.name,
-          phone: natiPhone,
+      void sendTaskWhatsappBulkViaServer(
+        defaultRecipients.map((t) => ({
+          member_id: t.id,
+          member_name: t.name,
+          phone: t.normPhone,
           message: shortNoticeMsg,
           task_ids: [id],
-        },
-      ]).then((res) => {
+        })),
+      ).then((res) => {
         if (!res.ok || res.sentCount === 0) {
-          toast.warning(res.errorMessage || "המשימה נשמרה, אך שליחת ההודעה הקצרה לנתי גור אריה נכשלה");
+          toast.warning(res.errorMessage || "המשימה נשמרה, אך שליחת ההודעה הקצרה ליעדי ברירת המחדל נכשלה");
         }
       });
     }
@@ -2910,16 +2936,16 @@ function SingleTaskWhatsappDialog({
   const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
 
   useEffect(() => {
-    const nati = resolveNatiRecipient(crewMap, profiles);
+    const defaultTargets = resolveDefaultNoticeRecipients(crewMap, profiles);
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
     setSummaryKind("short_dispatch");
     setSendShortNoticeOnDispatch(false);
-    setShortNoticeTargets([nati]);
+    setShortNoticeTargets(defaultTargets);
     setShortNoticePickerId("");
     setManualTargetInput("");
     setConsolidatedText(shortDispatchMessage || defaultConsolidatedMessage);
-    setConsolidatedPhone(leadMember?.phone ?? nati.phone);
+    setConsolidatedPhone(leadMember?.phone ?? defaultTargets[0]?.phone ?? "");
     setCopiedKey(null);
     setLocalSentStamps({});
     setQueuedRowIds({});
