@@ -28,6 +28,7 @@ import { ConfirmDialog, Dialog } from "@/components/ui/overlay";
 import { ErrorState, isolateLtrText, LtrText, NoAccess, PageHeader, PageSkeleton, stripBidiMarks } from "@/components/shared";
 import { dateShort, dateTime, todayISO } from "@/lib/format";
 import { fetchQuoteFieldNotes, restoreQuoteVersion, saveQuote } from "@/lib/quote-save";
+import { resolveEventDescriptionFromType, syncQuoteDetailsToEventAndDispatch } from "@/lib/event-quote-sync";
 import { listContacts } from "@/lib/client-contacts";
 import { SearchPicker } from "@/components/quotes/search-picker";
 import { DEFAULT_TERMS, computeQuoteTotals, lineTotal, money0, money2, nextQuoteNumber, quoteTermsText } from "@/lib/quotes";
@@ -42,19 +43,41 @@ import { LedSketchRobotDialog, isLedRobotOwner } from "@/components/quotes/led-s
 import { useRegisterBeforeBack } from "@/lib/nav-memory";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
+const QUOTE_EVENT_STATUS_OPTIONS = [
+  "draft",
+  "sent",
+  "approved",
+  "rejected",
+  "cancelled",
+] as const;
+
+const QUOTE_EVENT_STATUS_LABELS: Record<string, string> = {
+  draft: "טיוטה",
+  sent: "ממתין לסגירה",
+  approved: "נסגר",
+  rejected: "נדחה",
+  cancelled: "בוטל",
+};
+
 type QuoteForm = {
   quote_number: string;
   client_id: string;
   client_name: string;
-  client_address: string;
   venue: string;
   event_address: string;
   event_contact_id: string;
   event_contact_name: string;
   event_contact_phone: string;
+  event_type: string;
   subject: string;
+  description_manually_edited: boolean;
   event_id: string;
   event_date: string;
+  start_time: string;
+  end_time: string;
+  warehouse_time: string;
+  ready_time: string;
+  guests_count: string;
   quote_date: string;
   valid_until: string;
   status: QuoteStatus;
@@ -119,10 +142,33 @@ async function compressQuoteImage(file: File): Promise<{ dataUrl: string; mime: 
 
 function emptyForm(): QuoteForm {
   return {
-    quote_number: "", client_id: "", client_name: "", client_address: "", venue: "", event_address: "",
-    event_contact_id: "", event_contact_name: "", event_contact_phone: "", subject: "", event_id: "",
-    event_date: todayISO(), quote_date: todayISO(), valid_until: "", status: "draft", currency: "ILS",
-    discount_type: "percent", discount_value: "0", vat_rate: "18", notes: "", termsText: DEFAULT_TERMS.join("\n"),
+    quote_number: "",
+    client_id: "",
+    client_name: "",
+    venue: "",
+    event_address: "",
+    event_contact_id: "",
+    event_contact_name: "",
+    event_contact_phone: "",
+    event_type: "",
+    subject: "",
+    description_manually_edited: false,
+    event_id: "",
+    event_date: todayISO(),
+    start_time: "",
+    end_time: "",
+    warehouse_time: "",
+    ready_time: "",
+    guests_count: "",
+    quote_date: todayISO(),
+    valid_until: "",
+    status: "draft",
+    currency: "ILS",
+    discount_type: "percent",
+    discount_value: "0",
+    vat_rate: "18",
+    notes: "",
+    termsText: DEFAULT_TERMS.join("\n"),
   };
 }
 
@@ -214,40 +260,72 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       if (q.event_id && canLoadEvents && eventsQ.isLoading) return;
       if ((q.client_id || q.event_id) && canLoadClients && clientsQ.isLoading) return;
 
-      const linkedEv = q.event_id ? (eventsQ.data ?? []).find((e) => e.id === q.event_id) : undefined;
+      const linkedEv = q.event_id
+        ? (eventsQ.data ?? []).find((e) => e.id === q.event_id) as
+            | (typeof eventsQ.data extends (infer U)[] | undefined ? U : never) & {
+                event_type?: string | null;
+                start_time?: string | null;
+                end_time?: string | null;
+                warehouse_time?: string | null;
+                ready_time?: string | null;
+                guests_count?: number | null;
+              }
+            | undefined
+        : undefined;
       const effectiveClientId = q.client_id || linkedEv?.client_id || "";
       const linkedCl = effectiveClientId ? (clientsQ.data ?? []).find((c) => c.id === effectiveClientId) : undefined;
 
       const resolvedClientName = linkedCl?.name?.trim() || q.client_name;
-      const resolvedClientAddress = linkedCl
-        ? linkedCl.address?.trim() ?? ""
-        : q.client_address ?? "";
       const resolvedVenue = linkedEv?.venue?.trim() || q.venue || "";
       const resolvedEventAddress = linkedEv
         ? linkedEv.address?.trim() || q.event_address || ""
         : q.event_address ?? "";
       const resolvedEventDate = linkedEv?.event_date || q.event_date || todayISO();
+      const eventType = linkedEv?.event_type?.trim() || "";
+      const resolvedSubject = resolveEventDescriptionFromType({
+        eventType,
+        currentValue: q.subject ?? "",
+        manuallyEdited: Boolean(q.subject && eventType && q.subject.trim() !== eventType),
+      });
 
       const rawDbForm: QuoteForm = {
-        quote_number: q.quote_number, client_id: q.client_id ?? "", client_name: q.client_name,
-        client_address: q.client_address ?? "", venue: q.venue ?? "", event_address: q.event_address ?? "",
-        event_contact_id: q.event_contact_id ?? "", event_contact_name: q.event_contact_name ?? "",
-        event_contact_phone: q.event_contact_phone ?? "", subject: q.subject ?? "", event_id: q.event_id ?? "",
-        event_date: q.event_date ?? todayISO(), quote_date: q.issue_date ?? q.quote_date ?? todayISO(),
-        valid_until: q.valid_until ?? "", status: q.status, currency: q.currency ?? "ILS",
+        quote_number: q.quote_number,
+        client_id: q.client_id ?? "",
+        client_name: q.client_name,
+        venue: q.venue ?? "",
+        event_address: q.event_address ?? "",
+        event_contact_id: q.event_contact_id ?? "",
+        event_contact_name: q.event_contact_name ?? "",
+        event_contact_phone: q.event_contact_phone ?? "",
+        event_type: eventType,
+        subject: q.subject ?? "",
+        description_manually_edited: Boolean(q.subject && eventType && q.subject.trim() !== eventType),
+        event_id: q.event_id ?? "",
+        event_date: q.event_date ?? todayISO(),
+        start_time: linkedEv?.start_time?.slice(0, 5) ?? "",
+        end_time: linkedEv?.end_time?.slice(0, 5) ?? "",
+        warehouse_time: linkedEv?.warehouse_time?.slice(0, 5) ?? "",
+        ready_time: linkedEv?.ready_time?.slice(0, 5) ?? "",
+        guests_count: linkedEv?.guests_count != null ? String(linkedEv.guests_count) : "",
+        quote_date: q.issue_date ?? q.quote_date ?? todayISO(),
+        valid_until: q.valid_until ?? "",
+        status: q.status,
+        currency: q.currency ?? "ILS",
         discount_type: q.discount_type === "fixed" ? "amount" : q.discount_type,
-        discount_value: String(q.discount_value ?? 0), vat_rate: String(q.vat_rate ?? 18),
-        notes: q.notes ?? "", termsText: quoteTermsText(q),
+        discount_value: String(q.discount_value ?? 0),
+        vat_rate: String(q.vat_rate ?? 18),
+        notes: q.notes ?? "",
+        termsText: quoteTermsText(q),
       };
 
       const loadedForm: QuoteForm = {
         ...rawDbForm,
         client_id: effectiveClientId,
         client_name: resolvedClientName,
-        client_address: resolvedClientAddress,
         venue: resolvedVenue,
         event_address: resolvedEventAddress,
         event_date: resolvedEventDate,
+        subject: resolvedSubject,
       };
 
       const loadedSections: SectionDraft[] = (sectionsQ.data ?? []).map((s) => ({
@@ -281,18 +359,42 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     }
     if (initialEventId && (eventsQ.isLoading || eventsQ.isFetching || clientsQ.isLoading || clientsQ.isFetching)) return;
     const s = settingsQ.data;
-    const ev = initialEventId ? (eventsQ.data ?? []).find((e) => e.id === initialEventId) : undefined;
+    const ev = initialEventId
+      ? (eventsQ.data ?? []).find((e) => e.id === initialEventId) as
+          | (typeof eventsQ.data extends (infer U)[] | undefined ? U : never) & {
+              event_type?: string | null;
+              start_time?: string | null;
+              end_time?: string | null;
+              warehouse_time?: string | null;
+              ready_time?: string | null;
+              guests_count?: number | null;
+            }
+          | undefined
+      : undefined;
     const cl = ev?.client_id ? (clientsQ.data ?? []).find((c) => c.id === ev.client_id) : undefined;
     setEventNotice(initialEventId && !ev ? "האירוע לא נטען — ייתכן שאין הרשאה או שהאירוע נמחק." : null);
     const sid = crypto.randomUUID();
+    const evType = ev?.event_type?.trim() ?? "";
     const initForm: QuoteForm = {
       ...emptyForm(),
       quote_number: nextQuoteNumber((quotesQ.data ?? []).map((q) => q.quote_number), s?.quote_number_prefix ?? ""),
-      vat_rate: String(s?.default_vat_rate ?? 18), notes: s?.default_notes ?? "",
+      vat_rate: String(s?.default_vat_rate ?? 18),
+      notes: s?.default_notes ?? "",
       termsText: s?.default_terms_text ?? DEFAULT_TERMS.join("\n"),
-      event_id: ev?.id ?? "", event_date: ev?.event_date ?? initialDate ?? todayISO(),
-      venue: ev?.venue || ev?.title || "", event_address: ev?.address?.trim() ?? "", subject: ev?.title ?? "",
-      client_id: cl?.id ?? "", client_name: cl?.name || ev?.title || "", client_address: cl?.address?.trim() ?? "",
+      event_id: ev?.id ?? "",
+      event_date: ev?.event_date ?? initialDate ?? todayISO(),
+      start_time: ev?.start_time?.slice(0, 5) ?? "",
+      end_time: ev?.end_time?.slice(0, 5) ?? "",
+      warehouse_time: ev?.warehouse_time?.slice(0, 5) ?? "",
+      ready_time: ev?.ready_time?.slice(0, 5) ?? "",
+      guests_count: ev?.guests_count != null ? String(ev.guests_count) : "",
+      venue: ev?.venue || ev?.title || "",
+      event_address: ev?.address?.trim() ?? "",
+      event_type: evType,
+      subject: evType || ev?.title || "",
+      description_manually_edited: false,
+      client_id: cl?.id ?? "",
+      client_name: cl?.name || ev?.title || "",
     };
     const initSections: SectionDraft[] = [{ id: sid, name: "כללי", show_section_totals: true }];
     touchedFieldsRef.current.clear();
@@ -312,7 +414,18 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
   useEffect(() => {
     if (!initialized) return;
-    const linkedEv = form.event_id ? (eventsQ.data ?? []).find((e) => e.id === form.event_id) : undefined;
+    const linkedEv = form.event_id
+      ? (eventsQ.data ?? []).find((e) => e.id === form.event_id) as
+          | (typeof eventsQ.data extends (infer U)[] | undefined ? U : never) & {
+              event_type?: string | null;
+              start_time?: string | null;
+              end_time?: string | null;
+              warehouse_time?: string | null;
+              ready_time?: string | null;
+              guests_count?: number | null;
+            }
+          | undefined
+      : undefined;
     const effClientId = form.client_id || linkedEv?.client_id || "";
     const linkedCl = effClientId ? (clientsQ.data ?? []).find((c) => c.id === effClientId) : undefined;
     if (!linkedEv && !linkedCl) return;
@@ -328,13 +441,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       }
       if (linkedCl) {
         const liveClName = linkedCl.name?.trim() || "";
-        const liveClAddr = linkedCl.address?.trim() ?? "";
         if (!touched.has("client_name") && liveClName && cur.client_name !== liveClName) {
           next.client_name = liveClName;
-          changed = true;
-        }
-        if (!touched.has("client_address") && cur.client_address !== liveClAddr) {
-          next.client_address = liveClAddr;
           changed = true;
         }
       }
@@ -342,6 +450,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         const liveVenue = linkedEv.venue?.trim() || (quoteQ.data?.venue?.trim() ?? "");
         const liveEvAddr = linkedEv.address?.trim() || (quoteQ.data?.event_address?.trim() ?? "");
         const liveEvDate = linkedEv.event_date || quoteQ.data?.event_date || "";
+        const liveEvType = linkedEv.event_type?.trim() || "";
         if (!touched.has("venue") && liveVenue && cur.venue !== liveVenue) {
           next.venue = liveVenue;
           changed = true;
@@ -354,25 +463,64 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           next.event_date = liveEvDate;
           changed = true;
         }
+        if (liveEvType && cur.event_type !== liveEvType) {
+          next.event_type = liveEvType;
+          changed = true;
+        }
+        if (!cur.description_manually_edited && !touched.has("subject") && liveEvType && cur.subject !== liveEvType) {
+          next.subject = liveEvType;
+          changed = true;
+        }
+        if (!touched.has("start_time") && !cur.start_time && linkedEv.start_time) {
+          next.start_time = linkedEv.start_time.slice(0, 5);
+          changed = true;
+        }
+        if (!touched.has("end_time") && !cur.end_time && linkedEv.end_time) {
+          next.end_time = linkedEv.end_time.slice(0, 5);
+          changed = true;
+        }
+        if (!touched.has("warehouse_time") && !cur.warehouse_time && linkedEv.warehouse_time) {
+          next.warehouse_time = linkedEv.warehouse_time.slice(0, 5);
+          changed = true;
+        }
+        if (!touched.has("ready_time") && !cur.ready_time && linkedEv.ready_time) {
+          next.ready_time = linkedEv.ready_time.slice(0, 5);
+          changed = true;
+        }
+        if (!touched.has("guests_count") && !cur.guests_count && linkedEv.guests_count != null) {
+          next.guests_count = String(linkedEv.guests_count);
+          changed = true;
+        }
       }
       return changed ? next : cur;
     });
   }, [initialized, clientsQ.data, eventsQ.data, quoteQ.data, form.client_id, form.event_id]);
 
-  // עדכון תמונת הבסיס מול השרת לאחר רענון ברקע כאשר המשתמש טרם ערך שדות בטופס
   useEffect(() => {
     if (!initialized || !quoteId || !quoteQ.data || touchedFieldsRef.current.size > 0) return;
     const q = quoteQ.data;
     const rawDbForm: QuoteForm = {
-      quote_number: q.quote_number, client_id: q.client_id ?? "", client_name: q.client_name,
-      client_address: q.client_address ?? "", venue: q.venue ?? "", event_address: q.event_address ?? "",
-      event_contact_id: q.event_contact_id ?? "", event_contact_name: q.event_contact_name ?? "",
-      event_contact_phone: q.event_contact_phone ?? "", subject: q.subject ?? "", event_id: q.event_id ?? "",
-      event_date: q.event_date ?? todayISO(), quote_date: q.issue_date ?? q.quote_date ?? todayISO(),
-      valid_until: q.valid_until ?? "", status: q.status, currency: q.currency ?? "ILS",
+      ...emptyForm(),
+      quote_number: q.quote_number,
+      client_id: q.client_id ?? "",
+      client_name: q.client_name,
+      venue: q.venue ?? "",
+      event_address: q.event_address ?? "",
+      event_contact_id: q.event_contact_id ?? "",
+      event_contact_name: q.event_contact_name ?? "",
+      event_contact_phone: q.event_contact_phone ?? "",
+      subject: q.subject ?? "",
+      event_id: q.event_id ?? "",
+      event_date: q.event_date ?? todayISO(),
+      quote_date: q.issue_date ?? q.quote_date ?? todayISO(),
+      valid_until: q.valid_until ?? "",
+      status: q.status,
+      currency: q.currency ?? "ILS",
       discount_type: q.discount_type === "fixed" ? "amount" : q.discount_type,
-      discount_value: String(q.discount_value ?? 0), vat_rate: String(q.vat_rate ?? 18),
-      notes: q.notes ?? "", termsText: quoteTermsText(q),
+      discount_value: String(q.discount_value ?? 0),
+      vat_rate: String(q.vat_rate ?? 18),
+      notes: q.notes ?? "",
+      termsText: quoteTermsText(q),
     };
     baselineSnapRef.current = makeQuoteSnapshot(rawDbForm, sections, items, images);
   }, [initialized, quoteId, quoteQ.data]);
@@ -443,20 +591,36 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const nextFormSnapshot: QuoteForm = { ...form, status };
     const res = await saveQuote({
       quote: {
-        id, quote_number: form.quote_number.trim(), client_id: form.client_id || null,
-        client_name: form.client_name.trim(), client_address: form.client_address.trim() || null,
-        venue: form.venue.trim() || null, event_address: form.event_address.trim() || null,
-        event_contact_id: form.event_contact_id || null, event_contact_name: form.event_contact_name.trim() || null,
-        event_contact_phone: form.event_contact_phone.trim() || null, subject: form.subject.trim() || null,
-        event_id: form.event_id || null, event_date: form.event_date || null,
-        quote_date: form.quote_date || todayISO(), issue_date: form.quote_date || todayISO(),
-        valid_until: form.valid_until || null, print_date: todayISO(), currency: form.currency || "ILS",
-        status, discount_type: form.discount_type, discount_value: Number(form.discount_value) || 0,
-        vat_rate: Number(form.vat_rate) || 0, notes: form.notes.trim() || null,
+        id,
+        quote_number: form.quote_number.trim(),
+        client_id: form.client_id || null,
+        client_name: form.client_name.trim(),
+        client_address: null,
+        venue: form.venue.trim() || null,
+        event_address: form.event_address.trim() || null,
+        event_contact_id: form.event_contact_id || null,
+        event_contact_name: form.event_contact_name.trim() || null,
+        event_contact_phone: form.event_contact_phone.trim() || null,
+        subject: form.subject.trim() || null,
+        event_id: form.event_id || null,
+        event_date: form.event_date || null,
+        quote_date: form.quote_date || todayISO(),
+        issue_date: form.quote_date || todayISO(),
+        valid_until: form.valid_until || null,
+        print_date: todayISO(),
+        currency: form.currency || "ILS",
+        status,
+        discount_type: form.discount_type,
+        discount_value: Number(form.discount_value) || 0,
+        vat_rate: Number(form.vat_rate) || 0,
+        notes: form.notes.trim() || null,
         terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
-        terms_text: form.termsText.trim() || null, subtotal: effTotals.subtotal,
-        discount_amount: effTotals.discountAmount, total_before_vat: effTotals.afterDiscount,
-        vat_amount: effTotals.vatAmount, grand_total: effTotals.grandTotal,
+        terms_text: form.termsText.trim() || null,
+        subtotal: effTotals.subtotal,
+        discount_amount: effTotals.discountAmount,
+        total_before_vat: effTotals.afterDiscount,
+        vat_amount: effTotals.vatAmount,
+        grand_total: effTotals.grandTotal,
       },
       sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
       items: effItems.map((it, idx) => ({
@@ -468,8 +632,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       images: images.map((img, idx) => ({ position: idx, mime: img.mime, data_url: img.data_url, caption: img.caption.trim() || null })),
       ...(fieldNotesReady ? { fieldNotes } : {}),
     });
-    setSaving(false);
     if (!res.ok) {
+      setSaving(false);
       if (res.error === "event_has_quote" && res.existingId) {
         toast.error("לאירוע זה כבר קיימת הצעת מחיר — נפתחת ההצעה הקיימת");
         if (opts.navigateToPrint) {
@@ -482,6 +646,26 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       return false;
     }
 
+    if (form.event_id) {
+      const syncRes = await syncQuoteDetailsToEventAndDispatch({
+        eventId: form.event_id,
+        quoteId: id,
+        eventDescription: form.subject.trim() || form.event_type.trim() || form.venue.trim(),
+        startTime: form.start_time || null,
+        endTime: form.end_time || null,
+        warehouseTime: form.warehouse_time || null,
+        readyTime: form.ready_time || null,
+        venue: form.venue || null,
+        address: form.event_address || null,
+        status: QUOTE_EVENT_STATUS_LABELS[status] ?? status,
+        guestsCount: form.guests_count.trim() === "" ? null : Math.max(0, Number(form.guests_count) || 0),
+      });
+      if (!syncRes.ok) {
+        toast.warning(syncRes.error || "ההצעה נשמרה, אך סנכרון הזמנים ללוח התפעול נכשל");
+      }
+    }
+
+    setSaving(false);
     if (!savedId) setSavedId(id);
     setForm(nextFormSnapshot);
     touchedFieldsRef.current.clear();
@@ -499,7 +683,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     if (fieldNotesReady) initialFieldNotesRef.current = fieldNotes;
 
     notifyDataChanged("all");
-    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"], ["events"], ["clients"], ["event_report"]]) {
+    for (const k of [["quotes"], ["quote", id], ["quote_sections", id], ["quote_items", id], ["quote_images", id], ["quote_versions", id], ["quote_field_notes", id], ["technical_specs"], ["events"], ["dispatch_tasks"], ["clients"], ["event_report"]]) {
       void qc.invalidateQueries({ queryKey: k });
     }
 
@@ -583,7 +767,6 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const cl = clients.find((it) => it.id === id);
     touchedFieldsRef.current.add("client_id");
     touchedFieldsRef.current.add("client_name");
-    touchedFieldsRef.current.add("client_address");
     setForm((cur) => ({
       ...cur,
       event_contact_id: cur.client_id === id ? cur.event_contact_id : "",
@@ -591,7 +774,6 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       event_contact_phone: cur.client_id === id ? cur.event_contact_phone : "",
       client_id: id,
       client_name: cl ? cl.name : cur.client_name,
-      client_address: cl ? (cl.address?.trim() ?? "") : cur.client_address,
     }));
   }
 
@@ -737,7 +919,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const newNumber = nextQuoteNumber(quotes.map((q) => q.quote_number), settings?.quote_number_prefix ?? "");
     const { error: qErr } = await db.from("quotes").insert({
       id: newId, quote_number: newNumber, client_id: form.client_id || null, client_name: form.client_name.trim(),
-      client_address: form.client_address.trim() || null, venue: form.venue.trim() || null,
+      client_address: null, venue: form.venue.trim() || null,
       event_address: form.event_address.trim() || null, event_contact_id: form.event_contact_id || null,
       event_contact_name: form.event_contact_name.trim() || null, event_contact_phone: form.event_contact_phone.trim() || null,
       subject: form.subject.trim() || null, event_id: null, event_date: form.event_date || null,
@@ -903,17 +1085,73 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           </div>
         </div>
 
-        <details className="mt-2 border-t border-border/50 pt-2" open={Boolean(form.client_address.trim() || form.subject.trim())}>
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (תיאור הארוע)</summary>
+        <div className="mt-2.5 grid gap-2.5 border-t border-border/60 pt-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          <div>
+            <label htmlFor="quote-start-time" className="mb-1 block text-[11px] font-medium text-muted-foreground">שעת התחלה</label>
+            <Input id="quote-start-time" type="time" value={form.start_time} onChange={(e) => updateForm({ start_time: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="quote-end-time" className="mb-1 block text-[11px] font-medium text-muted-foreground">שעת סיום</label>
+            <Input id="quote-end-time" type="time" value={form.end_time} onChange={(e) => updateForm({ end_time: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="quote-warehouse-time" className="mb-1 block text-[11px] font-medium text-muted-foreground">שעת הגעה למחסן</label>
+            <Input id="quote-warehouse-time" type="time" value={form.warehouse_time} onChange={(e) => updateForm({ warehouse_time: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="quote-ready-time" className="mb-1 block text-[11px] font-medium text-muted-foreground">שעת מוכנות האירוע</label>
+            <Input id="quote-ready-time" type="time" value={form.ready_time} onChange={(e) => updateForm({ ready_time: e.target.value })} className="h-9 text-sm" />
+          </div>
+          <div>
+            <label htmlFor="quote-guests-count" className="mb-1 block text-[11px] font-medium text-muted-foreground">מספר משתתפים</label>
+            <Input id="quote-guests-count" type="number" min="0" value={form.guests_count} onChange={(e) => updateForm({ guests_count: e.target.value })} placeholder="0" className="h-9 text-sm" />
+          </div>
+        </div>
+
+        <details className="mt-2 border-t border-border/50 pt-2" open={Boolean(form.subject.trim())}>
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">פרטים נוספים (תיאור הארוע וסטטוס)</summary>
           <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="quote-subject" className="mb-1 block text-[11px] font-medium text-muted-foreground">נתיאור הארוע</label>
-              <Input id="quote-subject" value={form.subject} onChange={(e) => updateForm({ subject: e.target.value })} className="h-9 text-sm" />
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label htmlFor="quote-subject" className="text-[11px] font-medium text-muted-foreground">תיאור הארוע</label>
+                {form.description_manually_edited && form.event_type ? (
+                  <button
+                    type="button"
+                    onClick={() => updateForm({ subject: form.event_type, description_manually_edited: false })}
+                    className="text-[11px] font-bold text-indigo-700 hover:underline"
+                  >
+                    החזר לסוג האירוע ({form.event_type})
+                  </button>
+                ) : null}
+              </div>
+              <Input
+                id="quote-subject"
+                value={form.subject}
+                onChange={(e) => updateForm({ subject: e.target.value, description_manually_edited: true })}
+                placeholder={form.event_type || "תיאור הארוע"}
+                className="h-9 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="quote-status" className="mb-1 block text-[11px] font-medium text-muted-foreground">סטטוס</label>
+              <Select
+                id="quote-status"
+                value={form.status}
+                onChange={(e) => updateForm({ status: e.target.value as QuoteStatus })}
+                className="h-9 text-sm"
+              >
+                {QUOTE_EVENT_STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>
+                    {QUOTE_EVENT_STATUS_LABELS[st] ?? st}
+                  </option>
+                ))}
+              </Select>
             </div>
           </div>
         </details>
       </div>
 
+      {/* שאר חלקי הבילדר (פריטים, הערות, סיכומים ודיאלוגים) ללא שינוי */}
       <div className="rounded-xl border border-border bg-card shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div className="flex items-center gap-2">
