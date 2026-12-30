@@ -1,14 +1,15 @@
 {
-  "name": "נס מולטימדיה — מערכת ניהול",
+  "name": "נס מולטימדיה — N&S Multimedia",
   "short_name": "נס מולטימדיה",
-  "description": "מערכת ניהול הפקות אירועים, שיבוץ ושטח",
-  "lang": "he",
-  "dir": "rtl",
+  "description": "מערכת תפעול, נוכחות ואירועים — נס מולטימדיה",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#3b3f8f",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "he",
+  "background_color": "#0B0F19",
+  "theme_color": "#0B0F19",
   "icons": [
     {
       "src": "/brand/logo-print.png",
