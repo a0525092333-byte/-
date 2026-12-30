@@ -30,7 +30,7 @@ import {
 } from "./office-window";
 import { TaskDayOverviewPanel, TaskTopResourcesBar } from "./task-day-panel";
 import type {
-  CompanyVehicle, CrewMember, CrewUnavailability, DispatchTask, DispatchTaskCrew, DispatchTaskType, EventRow,
+  CompanyVehicle, CrewMember, CrewUnavailability, DispatchTask, DispatchTaskCrew, DispatchTaskType, EventRow, Profile,
 } from "@/lib/types";
 
 type LanePalette = {
@@ -106,17 +106,41 @@ type NoticeTarget = {
   id: string;
   name: string;
   phone: string;
+  isManager?: boolean;
 };
 
-function resolveNatiRecipient(crewMap: Map<string, CrewMember>): NoticeTarget {
+function isManagerProfile(p: Profile): boolean {
+  const role = String(p.role ?? "").toLowerCase();
+  return (
+    role.includes("admin") ||
+    role.includes("manager") ||
+    role.includes("owner") ||
+    role.includes("מנהל") ||
+    role.includes("office")
+  );
+}
+
+function resolveNatiRecipient(crewMap: Map<string, CrewMember>, profiles: Profile[]): NoticeTarget {
+  for (const p of profiles) {
+    const full = p.full_name?.trim() ?? "";
+    const phone = normalizeWaPhone((p as Profile & { phone?: string | null }).phone);
+    if ((full.includes("נתי") || full.includes("גור אריה")) && phone) {
+      return {
+        id: p.id,
+        name: full,
+        phone: (p as Profile & { phone?: string | null }).phone || phone,
+        isManager: true,
+      };
+    }
+  }
   for (const [, member] of crewMap.entries()) {
     const full = member.full_name?.trim() ?? "";
     const phone = normalizeWaPhone(member.phone);
     if ((full.includes("נתי") || full.includes("גור אריה")) && phone && !member.no_smartphone) {
-      return { id: member.id, name: full, phone: member.phone || phone };
+      return { id: member.id, name: full, phone: member.phone || phone, isManager: true };
     }
   }
-  return { id: "", name: "נתי גור אריה", phone: "972528815995" };
+  return { id: "", name: "נתי גור אריה", phone: "972528815995", isManager: true };
 }
 
 function startOfWeekSunday(d: Date): Date {
@@ -715,6 +739,7 @@ export function OfficeBoard() {
       ["events"],
       ["clients"],
       ["crew_members"],
+      ["profiles"],
       ["pending_equipment_changes"],
       ["event_equipment_changes"],
     ]) {
@@ -1098,8 +1123,7 @@ export function OfficeBoard() {
       updated_at: nowIso,
     };
 
-    // שליחת הודעה קצרה אוטומטית לנתי גור אריה בכל שמירה (ללא חסימת השמירה)
-    const nati = resolveNatiRecipient(crewMap);
+    const nati = resolveNatiRecipient(crewMap, profileList);
     const natiPhone = normalizeWaPhone(nati.phone);
     if (natiPhone) {
       const shortNoticeMsg = buildShortDispatchNoticeMessage({
@@ -1761,7 +1785,6 @@ export function OfficeBoard() {
 
       <div className="flex flex-col gap-2.5 xl:flex-row">
         <div className="min-w-0 flex-1 space-y-2.5">
-          {/* מובייל: 2 ימים מוצגים בו-זמנית בגלילה אופקית לצד, וכל יום נגלל לאורך */}
           <div className="flex flex-row gap-2 overflow-x-auto pb-1.5 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden">
             {mobileOrderedDays.map((d) => {
               const dKey = dateKey(d);
@@ -2168,7 +2191,6 @@ export function OfficeBoard() {
         ) : null}
       </div>
 
-      {/* חלון עריכת משימה */}
       {editorOpen && typeof document !== "undefined"
         ? createPortal(
             <div className="fixed inset-0 z-50 flex h-[100dvh] items-end justify-center sm:items-center sm:p-2.5 lg:p-4">
@@ -2621,6 +2643,7 @@ export function OfficeBoard() {
         eventsMap={eventsMap}
         clientsMap={clientsMap}
         crewMap={crewMap}
+        profiles={profileList}
         vehicleMap={vehicleMap}
         onSelectTask={(nextTask) => {
           setTaskWaFallback(null);
@@ -2702,6 +2725,7 @@ function SingleTaskWhatsappDialog({
   eventsMap,
   clientsMap,
   crewMap,
+  profiles,
   vehicleMap,
   onSelectTask,
   onEditTask,
@@ -2716,6 +2740,7 @@ function SingleTaskWhatsappDialog({
   eventsMap: Map<string, EventRow>;
   clientsMap: Map<string, string>;
   crewMap: Map<string, CrewMember>;
+  profiles: Profile[];
   vehicleMap: Map<string, CompanyVehicle>;
   onSelectTask: (t: DispatchTask) => void;
   onEditTask: (t: DispatchTask) => void;
@@ -2810,27 +2835,43 @@ function SingleTaskWhatsappDialog({
     });
   }, [crewRows, crewMap]);
 
-  const companyContacts = useMemo(() => {
-    const list: { id: string; name: string; phone: string; isLead: boolean }[] = [];
+  const companyContacts = useMemo<NoticeTarget[]>(() => {
+    const byPhone = new Map<string, NoticeTarget>();
     const assignedIds = new Set(sortedCrewRows.map((r) => r.crew_member_id));
+
+    for (const p of profiles) {
+      const phoneRaw = (p as Profile & { phone?: string | null }).phone || "";
+      const clean = normalizeWaPhone(phoneRaw);
+      if (!clean) continue;
+      const mgr = isManagerProfile(p);
+      byPhone.set(clean, {
+        id: `mgr:${p.id}`,
+        name: p.full_name || "מנהל",
+        phone: phoneRaw,
+        isManager: mgr,
+      });
+    }
 
     for (const [id, m] of crewMap.entries()) {
       const clean = normalizeWaPhone(m.phone);
       if (!clean || m.no_smartphone) continue;
-      const isLead = sortedCrewRows.some(
-        (r) => r.crew_member_id === id && r.task_roles?.some((role) => role.includes("ראש צוות")),
-      );
-      list.push({ id, name: m.full_name, phone: m.phone || "", isLead });
+      const existing = byPhone.get(clean);
+      byPhone.set(clean, {
+        id,
+        name: m.full_name,
+        phone: m.phone || "",
+        isManager: existing?.isManager ?? false,
+      });
     }
 
-    return list.sort((a, b) => {
+    return Array.from(byPhone.values()).sort((a, b) => {
+      if (Boolean(a.isManager) !== Boolean(b.isManager)) return a.isManager ? -1 : 1;
       const aAssigned = assignedIds.has(a.id) ? 0 : 1;
       const bAssigned = assignedIds.has(b.id) ? 0 : 1;
       if (aAssigned !== bAssigned) return aAssigned - bAssigned;
-      if (a.isLead !== b.isLead) return a.isLead ? -1 : 1;
       return a.name.localeCompare(b.name, "he");
     });
-  }, [crewMap, sortedCrewRows]);
+  }, [profiles, crewMap, sortedCrewRows]);
 
   const defaultConsolidatedMessage = useMemo(() => {
     if (!task) return "";
@@ -2869,7 +2910,7 @@ function SingleTaskWhatsappDialog({
   const leadMember = leadRow ? crewMap.get(leadRow.crew_member_id) ?? null : null;
 
   useEffect(() => {
-    const nati = resolveNatiRecipient(crewMap);
+    const nati = resolveNatiRecipient(crewMap, profiles);
     setExpandedMemberId(null);
     setCustomWorkerTexts({});
     setSummaryKind("short_dispatch");
@@ -2883,7 +2924,7 @@ function SingleTaskWhatsappDialog({
     setLocalSentStamps({});
     setQueuedRowIds({});
     setRowErrors({});
-  }, [task?.id, shortDispatchMessage, defaultConsolidatedMessage, leadMember?.phone, crewMap]);
+  }, [task?.id, shortDispatchMessage, defaultConsolidatedMessage, leadMember?.phone, crewMap, profiles]);
 
   const hasActiveQueuedRows = useMemo(
     () =>
@@ -2920,15 +2961,15 @@ function SingleTaskWhatsappDialog({
     setConsolidatedText(nextKind === "short_dispatch" ? shortDispatchMessage : defaultConsolidatedMessage);
   }
 
-  function addCompanyContactToShortNotice(memberId: string) {
-    const found = companyContacts.find((c) => c.id === memberId);
+  function addCompanyContactToShortNotice(contactId: string) {
+    const found = companyContacts.find((c) => c.id === contactId);
     if (!found) return;
     const norm = normalizeWaPhone(found.phone);
     if (!norm) return;
     setShortNoticeTargets((prev) =>
       prev.some((t) => normalizeWaPhone(t.phone) === norm)
         ? prev
-        : [...prev, { id: found.id, name: found.name, phone: found.phone }],
+        : [...prev, { id: found.id, name: found.name, phone: found.phone, isManager: found.isManager }],
     );
     setShortNoticePickerId("");
   }
@@ -3141,7 +3182,7 @@ function SingleTaskWhatsappDialog({
       .filter((t): t is NoticeTarget & { normPhone: string } => Boolean(t.normPhone));
 
     if (!validTargets.length) {
-      toast.error("בחר משתמש ממאגר החברה או הוסף מספר טלפון לשליחת ההודעה הקצרה");
+      toast.error("בחר מנהל או עובד מהמאגר או הוסף מספר טלפון לשליחת ההודעה הקצרה");
       return;
     }
 
@@ -3737,7 +3778,7 @@ function SingleTaskWhatsappDialog({
                       key={`${t.phone}-${t.name}`}
                       className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-950"
                     >
-                      {t.name} ({t.phone})
+                      {t.isManager ? "★ " : ""}{t.name} ({t.phone})
                       <button
                         type="button"
                         onClick={() => removeShortNoticeTarget(t.phone)}
@@ -3752,9 +3793,9 @@ function SingleTaskWhatsappDialog({
 
                 <div className="flex flex-wrap items-end gap-2">
                   {companyContacts.length > 0 ? (
-                    <div className="min-w-[200px] flex-1">
+                    <div className="min-w-[220px] flex-1">
                       <label htmlFor="short-notice-user-picker" className="mb-1 block text-[11px] font-bold text-indigo-950">
-                        הוסף משתמש לפי שם ממאגר החברה:
+                        הוסף מנהל או עובד לפי שם ממאגר החברה והמנהלים:
                       </label>
                       <select
                         id="short-notice-user-picker"
@@ -3766,10 +3807,10 @@ function SingleTaskWhatsappDialog({
                         }}
                         className="h-8 w-full rounded-md border border-indigo-200 bg-white px-2 text-xs font-semibold text-foreground"
                       >
-                        <option value="">— בחר עובד להוספה —</option>
+                        <option value="">— בחר מנהל או עובד להוספה —</option>
                         {companyContacts.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.isLead ? "★ " : ""}{c.name} ({c.phone})
+                            {c.isManager ? "[מנהל] " : ""}{c.name} ({c.phone})
                           </option>
                         ))}
                       </select>
@@ -3840,9 +3881,9 @@ function SingleTaskWhatsappDialog({
 
             {companyContacts.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-muted-foreground">בחר ממאגר החברה:</span>
+                <span className="text-[11px] font-bold text-muted-foreground">בחר ממאגר המנהלים והצוות:</span>
                 <select
-                  aria-label="בחירת איש צוות ממאגר החברה"
+                  aria-label="בחירת מנהל או איש צוות ממאגר החברה"
                   value={
                     companyContacts.find((c) => normalizeWaPhone(c.phone) === normalizeWaPhone(consolidatedPhone))?.id ?? ""
                   }
@@ -3853,12 +3894,12 @@ function SingleTaskWhatsappDialog({
                       addCompanyContactToShortNotice(chosen.id);
                     }
                   }}
-                  className="h-8 max-w-[280px] rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
+                  className="h-8 max-w-[300px] rounded-md border border-border bg-background px-2 text-xs font-semibold text-foreground"
                 >
-                  <option value="">— בחר עובד / מספר ידני —</option>
+                  <option value="">— בחר מנהל / עובד / מספר ידני —</option>
                   {companyContacts.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.isLead ? "★ " : ""}{c.name} ({c.phone})
+                      {c.isManager ? "[מנהל] " : ""}{c.name} ({c.phone})
                     </option>
                   ))}
                 </select>
