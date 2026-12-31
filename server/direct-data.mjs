@@ -559,6 +559,7 @@ function applyRowAccessScope(table, tableMeta, caller, whereParts, params) {
     return { allowed: false, status: 403, message: "אין הרשאה למודול הצעות המחיר" };
   }
   return { allowed: true };
+  }
   if (table === "clients") {
     if (
       caller.fullScope ||
