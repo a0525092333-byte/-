@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { addMonths, format, subMonths } from "date-fns";
-import { BarChart3, ChevronLeft, ChevronRight, LayoutGrid, Plus, Printer, Star } from "lucide-react";
+import { BarChart3, ChevronLeft, ChevronRight, FilePlus2, LayoutGrid, Plus, Printer, Star } from "lucide-react";
 import { useSession } from "@/hooks/use-session";
 import { useClients, useCrewMembers, useEventDayCrew, useEventDays, useEvents, useProfiles, useShifts } from "@/hooks/use-data";
 import { db } from "@/integrations/neon/client";
@@ -83,6 +83,7 @@ function CalendarPage() {
 
   const canViewCalendar = isSuperAdmin || can("calendar", "view");
   const canEditCalendar = isSuperAdmin || can("calendar", "edit");
+  const canCreateQuote = isSuperAdmin || isAdmin || can("quotes", "edit");
   const fullScope = isFullScope(profile, isSuperAdmin);
   const hasDeptFullAccess = Boolean(profile?.full_calendar_access) || can("office", "edit");
   const scope = isSuperAdmin ? "all" : calendarScopeForRole(profile?.role, hasDeptFullAccess);
@@ -544,6 +545,15 @@ function CalendarPage() {
     setEventOpen(true);
   }
 
+  function handleAddQuoteForDay(dateISO: string) {
+    setDaySheet(null);
+    writeCalendarMemory({ openSheetDate: null, focusedDate: dateISO });
+    navigate({
+      to: "/quotes/new",
+      search: { date: dateISO },
+    });
+  }
+
   function handleNavigateEvent(eventId: string) {
     const ev = eventsById.get(eventId);
     if (ev?.event_date) {
@@ -624,7 +634,7 @@ function CalendarPage() {
             </button>
           </div>
 
-          {can("quotes", "edit") ? <QuoteImportButton /> : null}
+          {canCreateQuote ? <QuoteImportButton /> : null}
           {fullScope && can("clients", "edit") ? (
             <Button type="button" size="sm" className="h-8 text-xs" onClick={() => openEvent()}>
               <Plus className="size-3.5" /> אירוע חדש
@@ -724,15 +734,30 @@ function CalendarPage() {
             : ""
         }
         footer={
-          daySheet && fullScope && can("clients", "edit") ? (
-            <Button
-              type="button"
-              className="w-full"
-              onClick={() => openEvent(format(daySheet, "yyyy-MM-dd"))}
-            >
-              <Plus className="size-4" />
-              {calendarContent.addEventOnDay}
-            </Button>
+          daySheet && (canCreateQuote || (fullScope && can("clients", "edit"))) ? (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              {canCreateQuote ? (
+                <Button
+                  type="button"
+                  variant={fullScope && can("clients", "edit") ? "outline" : "default"}
+                  className="w-full"
+                  onClick={() => handleAddQuoteForDay(format(daySheet, "yyyy-MM-dd"))}
+                >
+                  <FilePlus2 className="size-4 text-amber-600" />
+                  הוסף הצעת מחיר ליום זה
+                </Button>
+              ) : null}
+              {fullScope && can("clients", "edit") ? (
+                <Button
+                  type="button"
+                  className="w-full"
+                  onClick={() => openEvent(format(daySheet, "yyyy-MM-dd"))}
+                >
+                  <Plus className="size-4" />
+                  {calendarContent.addEventOnDay}
+                </Button>
+              ) : null}
+            </div>
           ) : null
         }
       >
@@ -756,7 +781,7 @@ function CalendarPage() {
             restrictedStatusColors={!canEditCalendar}
             showAssignmentBadges={showDeptAssignmentControls}
             canOpenManagementEvent={canOpenManagementEvent}
-            canCreateQuote={can("quotes", "edit")}
+            canCreateQuote={canCreateQuote}
             canViewReport={(eventId) =>
               isSuperAdmin ||
               hasDeptFullAccess ||
