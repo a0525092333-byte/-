@@ -2,7 +2,7 @@ import { QuoteConfidentialBox } from "@/components/quotes/quote-confidential-box
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { BookOpen, ChevronDown, ChevronUp, Copy, Cpu, FileText, History, ImagePlus, Plus, Save, Trash2, UserPlus, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Copy, Cpu, FileText, History, ImagePlus, Lock, Plus, Save, Send, Trash2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -43,16 +43,20 @@ import { LedSketchRobotDialog, isLedRobotOwner } from "@/components/quotes/led-s
 import { useRegisterBeforeBack } from "@/lib/nav-memory";
 import type { ClientContact, DiscountType, PriceCatalogItem, QuoteItem, QuoteSection, QuoteStatus, QuoteVersion } from "@/lib/types";
 
-const QUOTE_EVENT_STATUS_OPTIONS = [
+type ExtendedQuoteStatus = QuoteStatus | "pending_approval";
+
+const QUOTE_EVENT_STATUS_OPTIONS: readonly ExtendedQuoteStatus[] = [
   "draft",
+  "pending_approval",
   "sent",
   "approved",
   "rejected",
   "cancelled",
-] as const;
+];
 
 const QUOTE_EVENT_STATUS_LABELS: Record<string, string> = {
   draft: "טיוטה",
+  pending_approval: "ממתין לאישור מנהל",
   sent: "ממתין לסגירה",
   approved: "נסגר",
   rejected: "נדחה",
@@ -80,7 +84,7 @@ type QuoteForm = {
   guests_count: string;
   quote_date: string;
   valid_until: string;
-  status: QuoteStatus;
+  status: ExtendedQuoteStatus;
   currency: string;
   discount_type: DiscountType;
   discount_value: string;
@@ -173,7 +177,7 @@ function emptyForm(): QuoteForm {
 }
 
 export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId?: string; initialDate?: string; initialEventId?: string }) {
-  const { user, profile, can } = useSession();
+  const { user, profile, can, isAdmin } = useSession();
   const canEdit = can("quotes", "edit");
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -395,6 +399,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       description_manually_edited: false,
       client_id: cl?.id ?? "",
       client_name: cl?.name || ev?.title || "",
+      status: isAdmin ? "draft" : "pending_approval",
     };
     const initSections: SectionDraft[] = [{ id: sid, name: "כללי", show_section_totals: true }];
     touchedFieldsRef.current.clear();
@@ -409,7 +414,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     initialized, quoteId, quoteQ.isLoading, quoteQ.data, sectionsQ.isLoading, sectionsQ.data,
     itemsQ.isLoading, itemsQ.data, imagesQ.isLoading, imagesQ.data, settingsQ.isLoading, settingsQ.data,
     quotesQ.isLoading, quotesQ.data, initialDate, initialEventId, eventsQ.isLoading, eventsQ.isFetching,
-    eventsQ.data, clientsQ.isLoading, clientsQ.isFetching, clientsQ.data, canLoadClients, canLoadEvents, navigate,
+    eventsQ.data, clientsQ.isLoading, clientsQ.isFetching, clientsQ.data, canLoadClients, canLoadEvents, navigate, isAdmin,
   ]);
 
   useEffect(() => {
@@ -533,11 +538,20 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
   const vatRateNum = Math.max(0, Number(form.vat_rate) || 0);
   const vatFactor = 1 + vatRateNum / 100;
   const defaultSectionId = sections[0]?.id ?? null;
-  const nextSaveStatus = (cur: QuoteStatus): QuoteStatus => (cur === "rejected" || cur === "cancelled" ? cur : "approved");
+
+  const nextSaveStatus = (cur: ExtendedQuoteStatus): ExtendedQuoteStatus => {
+    if (!isAdmin) return "pending_approval";
+    return cur === "rejected" || cur === "cancelled" ? cur : "approved";
+  };
 
   const totals = computeQuoteTotals(
-    items.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
-    form.discount_type, Number(form.discount_value) || 0, vatRateNum,
+    items.map((it) => ({
+      qty: Number(it.qty) || 0,
+      unit_price: isAdmin ? Number(it.unit_price) || 0 : 0,
+    })),
+    isAdmin ? form.discount_type : "percent",
+    isAdmin ? Number(form.discount_value) || 0 : 0,
+    vatRateNum,
   );
 
   function hasUnsavedChanges(): boolean {
@@ -545,15 +559,57 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const hasQuick =
       Boolean(stripBidiMarks(quickDraft.name).trim()) ||
       Boolean(stripBidiMarks(quickDraft.description).trim()) ||
-      Number(quickDraft.unit_price) > 0;
+      (isAdmin && Number(quickDraft.unit_price) > 0);
     if (hasQuick) return true;
     if (pendingSpecs.length > 0) return true;
     if (fieldNotesReady && fieldNotes !== initialFieldNotesRef.current) return true;
     return makeQuoteSnapshot(form, sections, items, images) !== baselineSnapRef.current;
   }
 
+  async function ensureEventForAdminPublish(quoteIdToLink: string, grandTotal: number): Promise<string | null> {
+    if (!isAdmin) return null;
+    if (form.event_id) {
+      await db.from("events").update({
+        title: form.client_name.trim(),
+        event_date: form.event_date || todayISO(),
+        start_date: form.event_date || todayISO(),
+        end_date: form.event_date || todayISO(),
+        venue: form.venue.trim() || null,
+        address: form.event_address.trim() || null,
+        total_amount: grandTotal,
+        notes: form.notes.trim() || null,
+      }).eq("id", form.event_id);
+      return form.event_id;
+    }
+
+    const newEventId = crypto.randomUUID();
+    const { error: evErr } = await db.from("events").insert({
+      id: newEventId,
+      title: form.client_name.trim(),
+      client_id: form.client_id || null,
+      event_date: form.event_date || todayISO(),
+      start_date: form.event_date || todayISO(),
+      end_date: form.event_date || todayISO(),
+      start_time: form.start_time || null,
+      end_time: form.end_time || null,
+      warehouse_time: form.warehouse_time || null,
+      ready_time: form.ready_time || null,
+      venue: form.venue.trim() || null,
+      address: form.event_address.trim() || null,
+      status: "ממתין לסגירה",
+      total_amount: grandTotal,
+      notes: form.notes.trim() || null,
+    });
+    if (evErr) {
+      toast.warning("ההצעה נשמרה, אך יצירת האירוע בבנק האירועים נכשלה");
+      return null;
+    }
+    setForm((cur) => ({ ...cur, event_id: newEventId }));
+    return newEventId;
+  }
+
   async function performSave(
-    status: QuoteStatus,
+    requestedStatus: ExtendedQuoteStatus,
     opts: { navigateToPrint: boolean; silentAutoSave?: boolean },
   ): Promise<boolean> {
     setError(null);
@@ -570,25 +626,40 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       return false;
     }
 
+    const effectiveStatus: ExtendedQuoteStatus = isAdmin ? requestedStatus : "pending_approval";
+
     let effItems = items;
-    if (stripBidiMarks(quickDraft.name).trim() || Number(quickDraft.unit_price) > 0) {
+    if (stripBidiMarks(quickDraft.name).trim() || (isAdmin && Number(quickDraft.unit_price) > 0)) {
       effItems = [...items, {
         id: crypto.randomUUID(), section_id: defaultSectionId,
         name: stripBidiMarks(quickDraft.name).trim(), description: stripBidiMarks(quickDraft.description).trim(),
-        qty: quickDraft.qty.trim() || "1", unit: "", unit_price: quickDraft.unit_price.trim() || "0", is_optional: false,
+        qty: quickDraft.qty.trim() || "1", unit: "",
+        unit_price: isAdmin ? quickDraft.unit_price.trim() || "0" : "0",
+        is_optional: false,
       }];
       setItems(effItems);
       setQuickDraft({ name: "", unit_price: "", qty: "1", description: "" });
     }
 
     const effTotals = computeQuoteTotals(
-      effItems.map((it) => ({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
-      form.discount_type, Number(form.discount_value) || 0, Number(form.vat_rate) || 0,
+      effItems.map((it) => ({
+        qty: Number(it.qty) || 0,
+        unit_price: isAdmin ? Number(it.unit_price) || 0 : 0,
+      })),
+      isAdmin ? form.discount_type : "percent",
+      isAdmin ? Number(form.discount_value) || 0 : 0,
+      vatRateNum,
     );
 
     setSaving(true);
     const id = savedId ?? crypto.randomUUID();
-    const nextFormSnapshot: QuoteForm = { ...form, status };
+
+    let linkedEventId = form.event_id || null;
+    if (isAdmin && effectiveStatus === "approved" && !opts.silentAutoSave) {
+      linkedEventId = await ensureEventForAdminPublish(id, effTotals.grandTotal);
+    }
+
+    const nextFormSnapshot: QuoteForm = { ...form, status: effectiveStatus, event_id: linkedEventId ?? "" };
     const res = await saveQuote({
       quote: {
         id,
@@ -602,17 +673,17 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         event_contact_name: form.event_contact_name.trim() || null,
         event_contact_phone: form.event_contact_phone.trim() || null,
         subject: form.subject.trim() || null,
-        event_id: form.event_id || null,
+        event_id: isAdmin ? linkedEventId : null,
         event_date: form.event_date || null,
         quote_date: form.quote_date || todayISO(),
         issue_date: form.quote_date || todayISO(),
         valid_until: form.valid_until || null,
         print_date: todayISO(),
         currency: form.currency || "ILS",
-        status,
-        discount_type: form.discount_type,
-        discount_value: Number(form.discount_value) || 0,
-        vat_rate: Number(form.vat_rate) || 0,
+        status: effectiveStatus as QuoteStatus,
+        discount_type: isAdmin ? form.discount_type : "percent",
+        discount_value: isAdmin ? Number(form.discount_value) || 0 : 0,
+        vat_rate: vatRateNum,
         notes: form.notes.trim() || null,
         terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
         terms_text: form.termsText.trim() || null,
@@ -623,15 +694,20 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         grand_total: effTotals.grandTotal,
       },
       sections: sections.map((s, idx) => ({ id: s.id, name: s.name.trim() || "סעיף", sort_order: idx, show_section_totals: s.show_section_totals })),
-      items: effItems.map((it, idx) => ({
-        id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
-        description: it.description.trim() || null, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
-        unit: it.unit.trim() || null, unit_price: Number(it.unit_price) || 0,
-        line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
-      })),
+      items: effItems.map((it, idx) => {
+        const priceNum = isAdmin ? Number(it.unit_price) || 0 : 0;
+        const qtyNum = Number(it.qty) || 0;
+        return {
+          id: it.id, section_id: it.section_id, sort_order: idx, name: it.name.trim() || "פריט",
+          description: it.description.trim() || null, qty: qtyNum, quantity: qtyNum,
+          unit: it.unit.trim() || null, unit_price: priceNum,
+          line_total: lineTotal({ qty: qtyNum, unit_price: priceNum }), is_optional: it.is_optional,
+        };
+      }),
       images: images.map((img, idx) => ({ position: idx, mime: img.mime, data_url: img.data_url, caption: img.caption.trim() || null })),
       ...(fieldNotesReady ? { fieldNotes } : {}),
     });
+
     if (!res.ok) {
       setSaving(false);
       if (res.error === "event_has_quote" && res.existingId) {
@@ -646,9 +722,9 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       return false;
     }
 
-    if (form.event_id) {
+    if (isAdmin && linkedEventId) {
       const syncRes = await syncQuoteDetailsToEventAndDispatch({
-        eventId: form.event_id,
+        eventId: linkedEventId,
         quoteId: id,
         eventDescription: form.subject.trim() || form.event_type.trim() || form.venue.trim(),
         startTime: form.start_time || null,
@@ -657,7 +733,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
         readyTime: form.ready_time || null,
         venue: form.venue || null,
         address: form.event_address || null,
-        status: QUOTE_EVENT_STATUS_LABELS[status] ?? status,
+        status: QUOTE_EVENT_STATUS_LABELS[effectiveStatus] ?? effectiveStatus,
         guestsCount: form.guests_count.trim() === "" ? null : Math.max(0, Number(form.guests_count) || 0),
       });
       if (!syncRes.ok) {
@@ -672,7 +748,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     if (pendingSpecs.length > 0) {
       await flushPendingQuoteSpecs({
         quoteId: id,
-        eventId: form.event_id || null,
+        eventId: isAdmin ? linkedEventId : null,
         pendingSpecs,
         userId: user?.id ?? null,
         userName: profile?.full_name ?? null,
@@ -689,8 +765,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
     if (opts.silentAutoSave) {
       toast.success("השינויים בהצעה נשמרו אוטומטית");
+    } else if (!isAdmin) {
+      toast.success("הצעת המחיר נשלחה למנהל לאישור והוספת תמחור");
+      navigate({ to: "/quotes" });
+      return true;
     } else {
-      toast.success(savedId ? "ההצעה עודכנה — המצב הקודם נשמר בהיסטוריית הגרסאות" : "ההצעה נשמרה");
+      toast.success(savedId ? "ההצעה עודכנה ופורסמה לבנק האירועים" : "ההצעה נשמרה ונוספה לבנק האירועים");
     }
 
     if (opts.navigateToPrint) {
@@ -826,7 +906,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const nextItm: ItemDraft[] = (itmRes.data ?? []).map((it) => ({
       id: crypto.randomUUID(), section_id: it.section_id ? secMap.get(it.section_id) ?? fb : fb,
       name: it.name, description: it.description ?? "", qty: String(it.qty ?? 1),
-      unit: it.unit ?? "", unit_price: String(it.unit_price ?? 0), is_optional: it.is_optional,
+      unit: it.unit ?? "", unit_price: isAdmin ? String(it.unit_price ?? 0) : "0", is_optional: it.is_optional,
     }));
     const exp: Record<string, boolean> = {};
     for (const it of nextItm) if (it.description.trim()) exp[it.id] = true;
@@ -851,12 +931,12 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
   function commitQuickDraft() {
     const cleanName = stripBidiMarks(quickDraft.name).trim();
-    if (!cleanName && !(Number(quickDraft.unit_price) > 0)) { quickNameRef.current?.focus(); return; }
+    if (!cleanName && !(isAdmin && Number(quickDraft.unit_price) > 0)) { quickNameRef.current?.focus(); return; }
     const newId = crypto.randomUUID();
     const cleanDesc = stripBidiMarks(quickDraft.description).trim();
     setItems((cur) => [...cur, {
       id: newId, section_id: defaultSectionId, name: cleanName, description: cleanDesc,
-      qty: quickDraft.qty.trim() || "1", unit: "", unit_price: quickDraft.unit_price.trim() || "0", is_optional: false,
+      qty: quickDraft.qty.trim() || "1", unit: "", unit_price: isAdmin ? quickDraft.unit_price.trim() || "0" : "0", is_optional: false,
     }]);
     if (cleanDesc) setExpandedDescIds((prev) => ({ ...prev, [newId]: true }));
     setQuickDraft({ name: "", unit_price: "", qty: "1", description: "" });
@@ -872,7 +952,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const desc = item.description ?? "";
     setItems((cur) => [...cur, {
       id: newId, section_id: defaultSectionId, name: item.name, description: desc,
-      qty: "1", unit: item.unit ?? "", unit_price: String(item.default_price ?? 0), is_optional: false,
+      qty: "1", unit: item.unit ?? "", unit_price: isAdmin ? String(item.default_price ?? 0) : "0", is_optional: false,
     }]);
     if (desc.trim()) setExpandedDescIds((prev) => ({ ...prev, [newId]: true }));
     setCatalogOpen(false);
@@ -908,8 +988,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     setNewContact({ full_name: "", phone: "", role: "", email: "" });
   }
 
-  async function save(status: QuoteStatus) {
-    await performSave(status, { navigateToPrint: true, silentAutoSave: false });
+  async function save(status: ExtendedQuoteStatus) {
+    await performSave(status, { navigateToPrint: isAdmin, silentAutoSave: false });
   }
 
   async function duplicateCurrent() {
@@ -924,8 +1004,9 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       event_contact_name: form.event_contact_name.trim() || null, event_contact_phone: form.event_contact_phone.trim() || null,
       subject: form.subject.trim() || null, event_id: null, event_date: form.event_date || null,
       quote_date: todayISO(), issue_date: todayISO(), valid_until: form.valid_until || null, print_date: todayISO(),
-      currency: form.currency || "ILS", status: "draft", discount_type: form.discount_type,
-      discount_value: Number(form.discount_value) || 0, vat_rate: Number(form.vat_rate) || 0,
+      currency: form.currency || "ILS", status: isAdmin ? "draft" : "pending_approval",
+      discount_type: form.discount_type,
+      discount_value: isAdmin ? Number(form.discount_value) || 0 : 0, vat_rate: vatRateNum,
       notes: form.notes.trim() || null, terms: form.termsText.split("\n").map((t) => t.trim()).filter(Boolean),
       terms_text: form.termsText.trim() || null, subtotal: totals.subtotal, discount_amount: totals.discountAmount,
       total_before_vat: totals.afterDiscount, vat_amount: totals.vatAmount, grand_total: totals.grandTotal,
@@ -945,8 +1026,8 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     const newItm = items.map((it, idx) => ({
       id: crypto.randomUUID(), quote_id: newId, section_id: it.section_id ? secMap.get(it.section_id) ?? null : null,
       sort_order: idx, name: it.name, description: it.description, qty: Number(it.qty) || 0, quantity: Number(it.qty) || 0,
-      unit: it.unit, unit_price: Number(it.unit_price) || 0,
-      line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 }), is_optional: it.is_optional,
+      unit: it.unit, unit_price: isAdmin ? Number(it.unit_price) || 0 : 0,
+      line_total: lineTotal({ qty: Number(it.qty) || 0, unit_price: isAdmin ? Number(it.unit_price) || 0 : 0 }), is_optional: it.is_optional,
     }));
     if (newItm.length) {
       const { error: iErr } = await db.from("quote_items").insert(newItm);
@@ -983,13 +1064,14 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
     <div className="space-y-3">
       <PageHeader
         title={quoteId ? "עריכת הצעת מחיר" : "הצעת מחיר חדשה"}
-        description="לקוח, אירוע, פריטים ומחירים"
+        description={isAdmin ? "לקוח, אירוע, פריטים ומחירים" : "לקוח, אירוע ומפרט פריטים (תמחור ואישור ע״י מנהל)"}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={() => setVersionsOpen(true)}><History className="size-4" /> גרסאות</Button> : null}
             {savedId ? <Button type="button" variant="outline" size="sm" className="h-9" onClick={duplicateCurrent} disabled={saving || quotesQ.isLoading}><Copy className="size-4" /> שכפול</Button> : null}
             <Button type="button" size="sm" className="h-9 px-4" onClick={() => void save(nextSaveStatus(form.status))} disabled={saving}>
-              <Save className="size-4" /> {saving ? "שומר…" : "עדכון"}
+              {isAdmin ? <Save className="size-4" /> : <Send className="size-4" />}
+              {saving ? "שומר…" : isAdmin ? "פרסם ושמור לבנק האירועים" : "שלח לאישור ותמחור מנהל"}
             </Button>
           </div>
         }
@@ -997,6 +1079,11 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
       {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p> : null}
       {eventNotice ? <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{eventNotice}</p> : null}
+      {!isAdmin ? (
+        <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+          ההצעה תישלח למנהל בסטטוס „ממתין לאישור מנהל” ללא תמחור מצדך; לאחר הוספת סכום ואישור המנהל היא תתווסף לבנק האירועים.
+        </p>
+      ) : null}
 
       <TechnicalSpecsAlertBanner
         specs={specsQ.data ?? []}
@@ -1134,24 +1221,29 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
             </div>
             <div>
               <label htmlFor="quote-status" className="mb-1 block text-[11px] font-medium text-muted-foreground">סטטוס</label>
-              <Select
-                id="quote-status"
-                value={form.status}
-                onChange={(e) => updateForm({ status: e.target.value as QuoteStatus })}
-                className="h-9 text-sm"
-              >
-                {QUOTE_EVENT_STATUS_OPTIONS.map((st) => (
-                  <option key={st} value={st}>
-                    {QUOTE_EVENT_STATUS_LABELS[st] ?? st}
-                  </option>
-                ))}
-              </Select>
+              {isAdmin ? (
+                <Select
+                  id="quote-status"
+                  value={form.status}
+                  onChange={(e) => updateForm({ status: e.target.value as ExtendedQuoteStatus })}
+                  className="h-9 text-sm"
+                >
+                  {QUOTE_EVENT_STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>
+                      {QUOTE_EVENT_STATUS_LABELS[st] ?? st}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <div id="quote-status" className="flex h-9 items-center rounded-md border border-amber-200 bg-amber-50 px-3 text-xs font-bold text-amber-900">
+                  ממתין לאישור מנהל
+                </div>
+              )}
             </div>
           </div>
         </details>
       </div>
 
-      {/* שאר חלקי הבילדר (פריטים, הערות, סיכומים ודיאלוגים) ללא שינוי */}
       <div className="rounded-xl border border-border bg-card shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div className="flex items-center gap-2">
@@ -1191,7 +1283,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                   id="quote-copy-source"
                   options={copyableQuotes.map((it) => ({
                     id: it.id, label: `${it.quote_number} · ${it.client_name}`,
-                    sub: `${it.event_date ? dateShort(it.event_date) : "—"} · ${money0(it.grand_total)}${it.venue ? ` · ${it.venue}` : ""}`,
+                    sub: `${it.event_date ? dateShort(it.event_date) : "—"}${isAdmin ? ` · ${money0(it.grand_total)}` : ""}${it.venue ? ` · ${it.venue}` : ""}`,
                     search: [it.subject, it.venue].filter(Boolean).join(" "),
                   }))}
                   value={copyPickerValue}
@@ -1214,14 +1306,16 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
 
         <div className="border-b border-indigo-200/70 bg-indigo-50/40 px-3 py-2">
           <div className="grid gap-2 sm:grid-cols-12 sm:items-center">
-            <div className="sm:col-span-5">
+            <div className={isAdmin ? "sm:col-span-5" : "sm:col-span-6"}>
               <Input ref={quickNameRef} value={isolateLtrText(quickDraft.name)} onChange={(e) => setQuickDraft((d) => ({ ...d, name: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="הוספה מהירה: הקלד שם פריט ולחץ Enter…" className="h-9 bg-background text-sm" aria-label="שם פריט להוספה מהירה" />
             </div>
-            <div className="sm:col-span-3">
+            <div className={isAdmin ? "sm:col-span-3" : "sm:col-span-4"}>
               <Input value={isolateLtrText(quickDraft.description)} onChange={(e) => setQuickDraft((d) => ({ ...d, description: stripBidiMarks(e.target.value) }))} onKeyDown={onQuickKeyDown} placeholder="פירוט קצר (אופציונלי)" className="h-9 bg-background text-xs" aria-label="פירוט פריט להוספה מהירה" />
             </div>
-            <div className="grid grid-cols-3 gap-2 sm:col-span-4 sm:flex sm:items-center">
-              <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ללא מע״מ" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
+            <div className={`grid grid-cols-3 gap-2 sm:flex sm:items-center ${isAdmin ? "sm:col-span-4" : "sm:col-span-2"}`}>
+              {isAdmin ? (
+                <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.unit_price} onChange={(e) => setQuickDraft((d) => ({ ...d, unit_price: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="מחיר ללא מע״מ" className="num h-9 bg-background text-sm sm:w-28" aria-label="מחיר יחידה להוספה מהירה" />
+              ) : null}
               <Input type="number" min="0" step="any" inputMode="decimal" value={quickDraft.qty} onChange={(e) => setQuickDraft((d) => ({ ...d, qty: e.target.value }))} onKeyDown={onQuickKeyDown} placeholder="כמות" className="num h-9 bg-background text-center text-sm sm:w-20" aria-label="כמות להוספה מהירה" />
               <Button type="button" size="sm" className="h-9 shrink-0 px-3" onClick={commitQuickDraft}><Plus className="size-4" /> הוסף</Button>
             </div>
@@ -1232,15 +1326,15 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">אין עדיין פריטים בהצעה — הקלד פריט בשורת ההוספה המהירה למעלה או בחר מהמחירון.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] border-collapse text-sm">
+            <table className={`w-full border-collapse text-sm ${isAdmin ? "min-w-[820px]" : "min-w-[540px]"}`}>
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-xs font-semibold text-muted-foreground">
                   <th className="w-9 px-2 py-2 text-center">#</th>
                   <th className="px-2 py-2 text-start">שם הפריט</th>
-                  <th className="w-36 px-2 py-2 text-start">מחיר יחידה ללא מע״מ</th>
+                  {isAdmin ? <th className="w-36 px-2 py-2 text-start">מחיר יחידה ללא מע״מ</th> : null}
                   <th className="w-20 px-2 py-2 text-center">כמות</th>
-                  <th className="w-36 px-2 py-2 text-start">מחיר יחידה כולל מע״מ</th>
-                  <th className="w-32 px-2 py-2 text-end">כולל מע״מ ({vatRateNum}%)</th>
+                  {isAdmin ? <th className="w-36 px-2 py-2 text-start">מחיר יחידה כולל מע״מ</th> : null}
+                  {isAdmin ? <th className="w-32 px-2 py-2 text-end">כולל מע״מ ({vatRateNum}%)</th> : null}
                   <th className="w-28 px-2 py-2 text-center">פעולות</th>
                 </tr>
               </thead>
@@ -1261,43 +1355,47 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                         <td className="px-2 py-1.5">
                           <Input value={isolateLtrText(item.name)} onChange={(e) => updateItem(item.id, { name: stripBidiMarks(e.target.value).replace(/\s*\n+\s*/g, " ") })} placeholder="שם הפריט" className="h-8 border-transparent bg-transparent px-2 text-sm font-medium hover:border-border focus:border-border focus:bg-background" aria-label={`שם הפריט ${idx + 1}`} />
                         </td>
-                        <td className="px-2 py-1.5">
-                          <Input
-                            id={`price-${item.id}`}
-                            type="number"
-                            min="0"
-                            step="any"
-                            inputMode="decimal"
-                            value={item.unit_price}
-                            onChange={(e) => {
-                              if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
-                              updateItem(item.id, { unit_price: e.target.value });
-                            }}
-                            className="num h-8 px-2 text-sm"
-                            aria-label={`מחיר יחידה ללא מע״מ שורה ${idx + 1}`}
-                          />
-                        </td>
+                        {isAdmin ? (
+                          <td className="px-2 py-1.5">
+                            <Input
+                              id={`price-${item.id}`}
+                              type="number"
+                              min="0"
+                              step="any"
+                              inputMode="decimal"
+                              value={item.unit_price}
+                              onChange={(e) => {
+                                if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
+                                updateItem(item.id, { unit_price: e.target.value });
+                              }}
+                              className="num h-8 px-2 text-sm"
+                              aria-label={`מחיר יחידה ללא מע״מ שורה ${idx + 1}`}
+                            />
+                          </td>
+                        ) : null}
                         <td className="px-2 py-1.5">
                           <Input id={`qty-${item.id}`} type="number" min="0" step="any" inputMode="decimal" value={item.qty} onChange={(e) => updateItem(item.id, { qty: e.target.value })} className="num h-8 px-2 text-center text-sm" aria-label={`כמות שורה ${idx + 1}`} />
                         </td>
-                        <td className="px-2 py-1.5">
-                          <Input
-                            id={`price-gross-${item.id}`}
-                            type="number"
-                            min="0"
-                            step="any"
-                            inputMode="decimal"
-                            value={grossDisplay}
-                            onFocus={() => setActiveGrossEdit({ id: item.id, value: formatGrossInputFromNet(item.unit_price) })}
-                            onBlur={() => {
-                              if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
-                            }}
-                            onChange={(e) => updateItemFromGross(item.id, e.target.value)}
-                            className="num h-8 border-indigo-200/80 bg-indigo-50/25 px-2 text-sm focus:bg-background"
-                            aria-label={`מחיר יחידה כולל מע״מ שורה ${idx + 1}`}
-                          />
-                        </td>
-                        <td className="num px-2 py-1.5 text-end text-sm font-bold text-primary">{money2(rowGross)}</td>
+                        {isAdmin ? (
+                          <td className="px-2 py-1.5">
+                            <Input
+                              id={`price-gross-${item.id}`}
+                              type="number"
+                              min="0"
+                              step="any"
+                              inputMode="decimal"
+                              value={grossDisplay}
+                              onFocus={() => setActiveGrossEdit({ id: item.id, value: formatGrossInputFromNet(item.unit_price) })}
+                              onBlur={() => {
+                                if (activeGrossEdit?.id === item.id) setActiveGrossEdit(null);
+                              }}
+                              onChange={(e) => updateItemFromGross(item.id, e.target.value)}
+                              className="num h-8 border-indigo-200/80 bg-indigo-50/25 px-2 text-sm focus:bg-background"
+                              aria-label={`מחיר יחידה כולל מע״מ שורה ${idx + 1}`}
+                            />
+                          </td>
+                        ) : null}
+                        {isAdmin ? <td className="num px-2 py-1.5 text-end text-sm font-bold text-primary">{money2(rowGross)}</td> : null}
                         <td className="px-2 py-1.5">
                           <div className="flex items-center justify-center gap-0.5">
                             <Button type="button" variant={descOpen || hasDesc ? "secondary" : "ghost"} size="icon" className="size-7" onClick={() => setExpandedDescIds((p) => ({ ...p, [item.id]: !p[item.id] }))} title="פירוט לשורה" aria-label={`פירוט שורה ${idx + 1}`}><FileText className="size-3.5" /></Button>
@@ -1310,7 +1408,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                       {descOpen ? (
                         <tr className="bg-muted/20">
                           <td />
-                          <td colSpan={6} className="px-2 pb-2 pt-0.5">
+                          <td colSpan={isAdmin ? 6 : 3} className="px-2 pb-2 pt-0.5">
                             <Textarea value={isolateLtrText(item.description)} onChange={(e) => updateItem(item.id, { description: stripBidiMarks(e.target.value) })} placeholder="פירוט לפריט (לא חובה — כל שורה תודפס כנקודה מתחת לפריט)" rows={2} className="min-h-12 bg-background text-xs" aria-label={`פירוט פריט ${idx + 1}`} />
                           </td>
                         </tr>
@@ -1325,7 +1423,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       </div>
 
       <div className="grid gap-3 lg:grid-cols-12 lg:items-start">
-        <div className="space-y-2.5 lg:col-span-7">
+        <div className={`space-y-2.5 ${isAdmin ? "lg:col-span-7" : "lg:col-span-12"}`}>
           <details className="group rounded-xl border border-border bg-card px-3.5 py-2.5" open={Boolean(form.notes.trim())}>
             <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-foreground">
               <span>הערות ותנאים להדפסה בהצעה</span>
@@ -1427,44 +1525,63 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
           </details>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-4 shadow-xs lg:col-span-5">
-          <div className="space-y-2.5 text-sm">
-            <div className="flex items-center justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num font-medium">{money2(totals.subtotal)}</span></div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="shrink-0 text-xs text-muted-foreground">הנחה</span>
-              <div className="flex items-center gap-1.5">
-                <Select id="discount-type" value={form.discount_type} onChange={(e) => updateForm({ discount_type: e.target.value as DiscountType })} className="h-8 w-24 text-xs" aria-label="סוג הנחה">
-                  <option value="percent">אחוז %</option>
-                  <option value="amount">סכום ₪</option>
-                </Select>
-                <Input id="discount-value" type="number" min="0" step="any" inputMode="decimal" value={form.discount_value} onChange={(e) => updateForm({ discount_value: e.target.value })} className="num h-8 w-24 text-sm" aria-label="ערך הנחה" />
+        {isAdmin ? (
+          <div className="rounded-xl border border-border bg-card p-4 shadow-xs lg:col-span-5">
+            <div className="space-y-2.5 text-sm">
+              <div className="flex items-center justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num font-medium">{money2(totals.subtotal)}</span></div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="shrink-0 text-xs text-muted-foreground">הנחה</span>
+                <div className="flex items-center gap-1.5">
+                  <Select id="discount-type" value={form.discount_type} onChange={(e) => updateForm({ discount_type: e.target.value as DiscountType })} className="h-8 w-24 text-xs" aria-label="סוג הנחה">
+                    <option value="percent">אחוז %</option>
+                    <option value="amount">סכום ₪</option>
+                  </Select>
+                  <Input id="discount-value" type="number" min="0" step="any" inputMode="decimal" value={form.discount_value} onChange={(e) => updateForm({ discount_value: e.target.value })} className="num h-8 w-24 text-sm" aria-label="ערך הנחה" />
+                </div>
+              </div>
+              {totals.discountAmount > 0 ? <div className="flex items-center justify-between text-xs text-amber-800"><span>סכום הנחה</span><span className="num font-medium">-{money2(totals.discountAmount)}</span></div> : null}
+              <div className="flex items-center justify-between border-t border-border/60 pt-2"><span className="text-muted-foreground">מחיר לפני מע״מ</span><span className="num font-medium">{money2(totals.afterDiscount)}</span></div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="vat-rate" className="text-xs text-muted-foreground">מע״מ %</label>
+                  <Input id="vat-rate" type="number" min="0" step="any" inputMode="decimal" value={form.vat_rate} onChange={(e) => updateForm({ vat_rate: e.target.value })} className="num h-7 w-16 px-2 text-center text-xs" />
+                </div>
+                <span className="num font-medium">{money2(totals.vatAmount)}</span>
+              </div>
+              <div className="flex items-center justify-between border-t-2 border-border pt-2.5 text-base">
+                <span className="font-bold text-foreground">סה״כ לתשלום</span>
+                <span className="num text-lg font-bold text-primary">{money0(totals.grandTotal)}</span>
               </div>
             </div>
-            {totals.discountAmount > 0 ? <div className="flex items-center justify-between text-xs text-amber-800"><span>סכום הנחה</span><span className="num font-medium">-{money2(totals.discountAmount)}</span></div> : null}
-            <div className="flex items-center justify-between border-t border-border/60 pt-2"><span className="text-muted-foreground">מחיר לפני מע״מ</span><span className="num font-medium">{money2(totals.afterDiscount)}</span></div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="vat-rate" className="text-xs text-muted-foreground">מע״מ %</label>
-                <Input id="vat-rate" type="number" min="0" step="any" inputMode="decimal" value={form.vat_rate} onChange={(e) => updateForm({ vat_rate: e.target.value })} className="num h-7 w-16 px-2 text-center text-xs" />
+            <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => void save(nextSaveStatus(form.status))} disabled={saving}>
+              <Save className="size-4" /> {saving ? "שומר…" : "פרסם ושמור לבנק האירועים"}
+            </Button>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 shadow-xs lg:col-span-12">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2.5">
+                <Lock className="size-4 text-amber-700" />
+                <div>
+                  <p className="text-sm font-bold text-amber-950">תמחור ופרסום לבנק האירועים מתבצעים ע״י מנהל</p>
+                  <p className="text-xs text-amber-800">שלח את ההצעה לאישור — המנהל יוסיף סכום כסף ויפרסם אותה.</p>
+                </div>
               </div>
-              <span className="num font-medium">{money2(totals.vatAmount)}</span>
-            </div>
-            <div className="flex items-center justify-between border-t-2 border-border pt-2.5 text-base">
-              <span className="font-bold text-foreground">סה״כ לתשלום</span>
-              <span className="num text-lg font-bold text-primary">{money0(totals.grandTotal)}</span>
+              <Button type="button" className="h-10 px-5 text-sm font-semibold" onClick={() => void save("pending_approval")} disabled={saving}>
+                <Send className="size-4" /> {saving ? "שולח…" : "שלח לאישור ותמחור מנהל"}
+              </Button>
             </div>
           </div>
-          <Button type="button" className="mt-3.5 h-10 w-full text-sm font-semibold" onClick={() => void save(nextSaveStatus(form.status))} disabled={saving}>
-            <Save className="size-4" /> {saving ? "שומר…" : "עדכון ושמירה"}
-          </Button>
-        </div>
+        )}
       </div>
 
-      <QuoteConfidentialBox
-        quoteId={savedId ?? quoteId}
-        quoteNetBeforeVat={totals.afterDiscount}
-        vatRate={vatRateNum}
-      />
+      {isAdmin ? (
+        <QuoteConfidentialBox
+          quoteId={savedId ?? quoteId}
+          quoteNetBeforeVat={totals.afterDiscount}
+          vatRate={vatRateNum}
+        />
+      ) : null}
 
       <Dialog open={contactDialogOpen} onOpenChange={(o) => { if (!contactSaving) setContactDialogOpen(o); }} title="איש קשר חדש" description={form.client_id ? "יתווסף לרשימת אנשי הקשר של הלקוח וייבחר לאירוע" : "יישמר בהצעה זו (לא נבחר לקוח מהרשימה)"} size="sm" footer={<div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setContactDialogOpen(false)} disabled={contactSaving}>ביטול</Button><Button type="button" onClick={addContact} disabled={contactSaving}>{contactSaving ? "שומר…" : "הוספה"}</Button></div>}>
         <div className="grid gap-3">
@@ -1482,7 +1599,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
             {filteredCatalog.map((it) => (
               <button key={it.id} type="button" onClick={() => insertCatalogItem(it)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
                 <div className="min-w-0"><p className="truncate text-sm font-medium text-foreground">{it.name}</p><p className="truncate text-xs text-muted-foreground">{it.section || "כללי"} · {it.unit || "יח׳"}</p></div>
-                <span className="num shrink-0 text-sm font-semibold text-foreground">{money2(it.default_price)}</span>
+                {isAdmin ? <span className="num shrink-0 text-sm font-semibold text-foreground">{money2(it.default_price)}</span> : null}
               </button>
             ))}
             {!filteredCatalog.length ? <p className="py-6 text-center text-sm text-muted-foreground">לא נמצאו פריטים במחירון.</p> : null}
@@ -1504,7 +1621,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                 <li key={v.id}>
                   <button type="button" onClick={() => setPreviewVersion(v)} className="flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-start hover:bg-muted/50">
                     <div className="min-w-0"><p className="text-sm font-medium text-foreground">גרסה {v.version_number}</p><p className="truncate text-xs text-muted-foreground">{dateTime(v.created_at)}{v.label ? ` · ${v.label}` : ""}</p></div>
-                    <span className="num shrink-0 text-sm font-semibold text-foreground">{money0(v.total)}</span>
+                    {isAdmin ? <span className="num shrink-0 text-sm font-semibold text-foreground">{money0(v.total)}</span> : null}
                   </button>
                 </li>
               ))}
@@ -1526,19 +1643,21 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                   <div className="min-w-0">
                     <p className="truncate font-medium text-foreground"><LtrText>{it.name}</LtrText></p>
                     {it.description ? <p className="truncate text-xs text-muted-foreground"><LtrText>{it.description}</LtrText></p> : null}
-                    <p className="text-xs text-muted-foreground">{it.qty} × {money2(it.unit_price)}</p>
+                    <p className="text-xs text-muted-foreground">{it.qty}{isAdmin ? ` × ${money2(it.unit_price)}` : ""}</p>
                   </div>
-                  <span className="num shrink-0 font-medium text-foreground">{money2(it.line_total ?? it.qty * it.unit_price)}</span>
+                  {isAdmin ? <span className="num shrink-0 font-medium text-foreground">{money2(it.line_total ?? it.qty * it.unit_price)}</span> : null}
                 </div>
               ))}
               {!(previewVersion.snapshot?.items ?? []).length ? <p className="py-4 text-center text-sm text-muted-foreground">אין פריטים בגרסה זו.</p> : null}
             </div>
-            <div className="space-y-1.5 rounded-lg bg-muted/40 p-3 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.subtotal)}</span></div>
-              {Number(previewVersion.snapshot?.quote?.discount_amount) > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.discount_amount)}</span></div> : null}
-              <div className="flex justify-between"><span className="text-muted-foreground">מע״מ</span><span className="num">{money2(previewVersion.snapshot?.quote?.vat_amount)}</span></div>
-              <div className="flex justify-between border-t border-border pt-1.5 text-base"><span className="font-semibold">סה״כ לתשלום</span><span className="num font-bold text-primary">{money0(previewVersion.snapshot?.quote?.grand_total ?? previewVersion.total)}</span></div>
-            </div>
+            {isAdmin ? (
+              <div className="space-y-1.5 rounded-lg bg-muted/40 p-3 text-sm">
+                <div className="flex justify-between"><span className="text-muted-foreground">סך הכול לפני הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.subtotal)}</span></div>
+                {Number(previewVersion.snapshot?.quote?.discount_amount) > 0 ? <div className="flex justify-between"><span className="text-muted-foreground">הנחה</span><span className="num">{money2(previewVersion.snapshot?.quote?.discount_amount)}</span></div> : null}
+                <div className="flex justify-between"><span className="text-muted-foreground">מע״מ</span><span className="num">{money2(previewVersion.snapshot?.quote?.vat_amount)}</span></div>
+                <div className="flex justify-between border-t border-border pt-1.5 text-base"><span className="font-semibold">סה״כ לתשלום</span><span className="num font-bold text-primary">{money0(previewVersion.snapshot?.quote?.grand_total ?? previewVersion.total)}</span></div>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </Dialog>
@@ -1577,7 +1696,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
                 description: ri.description,
                 qty: String(ri.qty),
                 unit: ri.unit,
-                unit_price: String(ri.unitPrice),
+                unit_price: isAdmin ? String(ri.unitPrice) : "0",
                 is_optional: false,
               }));
               setItems((cur) => [...cur, ...newDrafts]);
