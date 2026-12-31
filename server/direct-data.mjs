@@ -550,12 +550,15 @@ function applyRowAccessScope(table, tableMeta, caller, whereParts, params) {
     table === "quote_images" ||
     table === "quote_cc_settings"
   ) {
-    if (!caller.fullScope && !caller.hasPerm("quotes", "view") && !caller.hasPerm("finance", "view")) {
-      return { allowed: false, status: 403, message: "אין הרשאה למודול הצעות המחיר" };
-    }
-    return { allowed: true };
+    if (
+    !caller.fullScope &&
+    !caller.hasPerm("quotes", "view") &&
+    !caller.hasPerm("quotes", "edit") &&
+    !caller.hasPerm("finance", "view")
+  ) {
+    return { allowed: false, status: 403, message: "אין הרשאה למודול הצעות המחיר" };
   }
-
+  return { allowed: true };
   if (table === "clients") {
     if (
       caller.fullScope ||
