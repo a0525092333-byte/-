@@ -887,8 +887,8 @@ const server = http.createServer(async (req, res) => {
     res.end("Build dist/ not found. Run pnpm build first.");
     return;
   }
-  const ext = path.extname(filePath).toLowerCase();
-  res.writeHead(200, { "content-type": MIME_TYPES[ext] || "application/octet-stream" });
+  const contentType = getMimeType(filePath);
+  res.writeHead(200, { "content-type": contentType });
   fs.createReadStream(filePath).pipe(res);
 });
 
