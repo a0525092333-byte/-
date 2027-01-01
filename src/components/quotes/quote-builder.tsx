@@ -594,6 +594,7 @@ export function QuoteBuilder({ quoteId, initialDate, initialEventId }: { quoteId
       end_time: form.end_time || null,
       warehouse_time: form.warehouse_time || null,
       ready_time: form.ready_time || null,
+      guest_count: form.guests_count.trim() === "" ? null : Math.max(0, Number(form.guests_count) || 0),
       venue: form.venue.trim() || null,
       address: form.event_address.trim() || null,
       status: "ממתין לסגירה",
