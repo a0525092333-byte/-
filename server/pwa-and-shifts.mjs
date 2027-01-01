@@ -455,15 +455,80 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
     });
   }
 
-  if (method === "POST" && path === "/api/crew-mobile/clock-in") {
-    const newId = crypto.randomUUID();
-    const inserted = await db.query(
-      `INSERT INTO public.time_entries (id, user_id, work_date, start_time, end_time, break_minutes, day_type, shift_type, status, entry_source, created_by)
-       VALUES ($1::uuid, $2::uuid, $3::date, $4::time, NULL, 0, 'work', 'day', 'submitted', 'clock', $2::uuid)
-       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, status`,
-      [newId, caller.userId, nowParts.dateISO, nowParts.timeHMS],
+  if (method === "POST" && path === "/api/crew-mobile/update-entry") {
+    let body = {};
+    try { body = typeof json === "function" ? await json() : json || {}; } catch { return reply(400, { ok: false, error: "invalid_json", message: "בקשה לא תקינה" }); }
+    const entryId = String(body?.entry_id || body?.id || "").trim();
+    if (!entryId) return reply(400, { ok: false, error: "missing_id", message: "מזהה משמרת חסר" });
+
+    const existingRows = await db.query(
+      `SELECT id, user_id, work_date::text AS work_date, start_time::text AS start_time,
+              end_time::text AS end_time, break_minutes, note, status, approved_at
+       FROM public.time_entries WHERE id::text = $1 LIMIT 1`,
+      [entryId],
     );
-    return reply(200, { ok: true, entry: inserted?.[0] || null });
+    const current = existingRows?.[0];
+    if (!current) return reply(404, { ok: false, error: "not_found", message: "המשמרת לא נמצאה" });
+
+    const isOwnerEntry = String(current.user_id) === caller.userId;
+    if (!caller.isAdmin && !isOwnerEntry) {
+      return reply(403, { ok: false, error: "forbidden", message: "ניתן לערוך רק משמרת אישית שלך" });
+    }
+
+    const wasApproved = current.status === "approved" || Boolean(current.approved_at);
+    const workDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.work_date || "")) ? String(body.work_date).trim() : String(current.work_date).slice(0, 10);
+    const startTime = body?.start_time ? String(body.start_time).trim() : current.start_time;
+    const endTime = body?.end_time === null || body?.end_time === "" ? null : body?.end_time ? String(body.end_time).trim() : current.end_time;
+    const breakMinutes = Math.max(0, Math.min(720, Number(body?.break_minutes ?? current.break_minutes) || 0));
+    const ratePct = [100, 125, 150, 200].includes(Number(body?.rate_percent)) ? Number(body.rate_percent) : 100;
+    const commuteExpense = Math.max(0, Number(body?.commute_expense) || 0);
+    const bonusAmount = Math.max(0, Number(body?.bonus_amount) || 0);
+    const baseNote = body?.note !== undefined ? String(body.note || "").trim().slice(0, 400) : String(current.note || "").trim();
+
+    const metaParts = [];
+    if (ratePct !== 100) metaParts.push(`[תעריף ${ratePct}%]`);
+    if (commuteExpense > 0) metaParts.push(`[נסיעות ₪${commuteExpense.toFixed(2)}]`);
+    if (bonusAmount > 0) metaParts.push(`[בונוס ₪${bonusAmount.toFixed(2)}]`);
+    if (!caller.isAdmin && wasApproved) metaParts.push("[שונה לאחר אישור]");
+
+    const cleanBaseNote = baseNote
+      .replace(/\s*\[(תעריף \d+%|נסיעות ₪[\d.]+|בונוס ₪[\d.]+|שונה לאחר אישור)\]/g, "")
+      .trim();
+    const finalNote = [cleanBaseNote, ...metaParts].filter(Boolean).join(" · ") || null;
+
+    if (commuteExpense > 0) {
+      await db.query(
+        `INSERT INTO public.crew_shift_expenses (id, user_id, time_entry_id, event_id, work_date, amount, description, status)
+         VALUES ($1::uuid, $2, $3::uuid, NULL, $4, $5, $6, 'submitted') ON CONFLICT DO NOTHING`,
+        [crypto.randomUUID(), caller.userId, current.id, workDate, commuteExpense, cleanBaseNote || "הוצאות נסיעה ממשמרת"],
+      ).catch(() => {});
+    }
+
+    const nextStatus = caller.isAdmin && body?.status ? String(body.status) : wasApproved ? "submitted" : current.status || "submitted";
+
+    const updated = await db.query(
+      `UPDATE public.time_entries
+       SET work_date = $1::date,
+           start_time = $2::time,
+           end_time = $3::time,
+           break_minutes = $4::int,
+           note = $5,
+           status = $6,
+           approved_at = CASE WHEN $6 = 'approved' THEN COALESCE(approved_at, now()) ELSE NULL END,
+           approved_by = CASE WHEN $6 = 'approved' THEN approved_by ELSE NULL END,
+           updated_at = now()
+       WHERE id = $7::uuid
+       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time,
+                 end_time::text AS end_time, break_minutes, note, status, approved_at`,
+      [workDate, startTime, endTime, breakMinutes, finalNote, nextStatus, current.id],
+    );
+
+    return reply(200, {
+      ok: true,
+      entry: updated?.[0] || null,
+      reapprovalRequired: !caller.isAdmin && wasApproved,
+      meta: { rate_percent: ratePct, commute_expense: commuteExpense, bonus_amount: bonusAmount },
+    });
   }
 
   if (method === "POST" && path === "/api/crew-mobile/clock-out") {
