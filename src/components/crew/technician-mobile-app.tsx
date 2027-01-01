@@ -186,13 +186,15 @@ function currentMonthISO(): string {
 }
 
 function shiftMonthISO(monthKey: string, delta: number): string {
-  const [y, m] = monthKey.split("-").map(Number);
+  const base = monthKey === "all" ? currentMonthISO() : monthKey;
+  const [y, m] = base.split("-").map(Number);
   if (!y || !m) return currentMonthISO();
   const d = new Date(y, m - 1 + delta, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
 function formatMonthLabelHe(monthKey: string): string {
+  if (monthKey === "all") return "כל ההיסטוריה";
   const [y, m] = monthKey.split("-").map(Number);
   if (!y || !m) return monthKey;
   const d = new Date(y, m - 1, 1);
@@ -279,7 +281,7 @@ function computeEntryMinutesAndMidnight(entry: CrewTimeEntry): { mins: number; c
   return { mins: Math.max(0, raw - brk), crossesMidnight };
 }
 
-function parseEntryMetaFromNote(note?: string | null): { ratePct: number; commute: number; bonus: number } {
+function parseEntryMetaFromNote(note?: string | null): { ratePct: number; commute: number; bonus: number; editedAfterApproval: boolean } {
   const txt = String(note ?? "");
   const rateMatch = txt.match(/\[תעריף\s+(100|125|150|200)%\]/);
   const commuteMatch = txt.match(/\[נסיעות\s*₪([\d.]+)\]/);
@@ -288,6 +290,7 @@ function parseEntryMetaFromNote(note?: string | null): { ratePct: number; commut
     ratePct: rateMatch ? Number(rateMatch[1]) : 100,
     commute: commuteMatch ? Number(commuteMatch[1]) || 0 : 0,
     bonus: bonusMatch ? Number(bonusMatch[1]) || 0 : 0,
+    editedAfterApproval: txt.includes("[שונה לאחר אישור]"),
   };
 }
 
@@ -381,7 +384,8 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   const qc = useQueryClient();
 
   const [tab, setTab] = useState<TechnicianTab>(initialTab);
-  const [monthKey, setMonthKey] = useState<string>(() => currentMonthISO());
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const [monthKey, setMonthKey] = useState<string>("all");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [clockBusy, setClockBusy] = useState(false);
 
@@ -477,9 +481,10 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   }, [data?.profile, profile]);
 
   const hoursViewMeta = useMemo(() => {
+    if (monthKey === "all") return { yearNum: selectedYear, monthNum: null as number | null };
     const [y, m] = monthKey.split("-").map(Number);
-    return { yearNum: y || new Date().getFullYear(), monthNum: m || new Date().getMonth() + 1 };
-  }, [monthKey]);
+    return { yearNum: y || selectedYear, monthNum: m || null };
+  }, [monthKey, selectedYear]);
 
   const hoursRows = useMemo(() => {
     const mapped = monthEntries.map((entry) => {
@@ -513,6 +518,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
         isShabbat: dayIdx === 6,
         dayLabel: DAY_BADGE_HE[dayIdx] ?? "",
         dateLabel: formatDayMonthNumeric(entry.work_date, 0),
+        yearShort: String(y || "").slice(-2),
         nextDateLabel: crossesMidnight ? formatDayMonthNumeric(entry.work_date, 1) : null,
         startLabel: shortTime(entry.start_time),
         endLabel: entry.end_time ? shortTime(entry.end_time) : "פעיל",
@@ -525,6 +531,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
         receiptName: linkedExpense?.file_name || "receipt.jpg",
         isApproved: entry.status === "approved" || Boolean(entry.approved_at),
         isManual: entry.entry_source === "manual",
+        editedAfterApproval: meta.editedAfterApproval,
       };
     });
 
@@ -575,6 +582,15 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
     await qc.invalidateQueries({ queryKey: ["crew_mobile_bootstrap"] });
     notifyDataChanged("attendance");
   }, [qc]);
+
+  function handleStepYear(delta: number) {
+    const nextYear = selectedYear + delta;
+    setSelectedYear(nextYear);
+    if (monthKey !== "all") {
+      const mPart = monthKey.split("-")[1] || "12";
+      setMonthKey(`${nextYear}-${mPart}`);
+    }
+  }
 
   async function handleClockIn() {
     if (clockBusy) return;
@@ -685,10 +701,17 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
   async function handleSaveEditedShift(payload: ShiftEditPayload) {
     try {
-      await authedApiFetch("/api/crew-mobile/update-entry", { method: "POST", body: JSON.stringify(payload) });
+      const res = await authedApiFetch<{ ok: boolean; reapprovalRequired?: boolean }>(
+        "/api/crew-mobile/update-entry",
+        { method: "POST", body: JSON.stringify(payload) },
+      );
       setEditingEntry(null);
       await refreshAll();
-      toast.success("הדיווח עודכן בהצלחה");
+      toast.success(
+        res?.reapprovalRequired
+          ? "הדיווח עודכן והוחזר לאישור חוזר של מנהל (השורה נשמרה)"
+          : "הדיווח עודכן בהצלחה",
+      );
     } catch (err: any) {
       toast.error(err?.message || "לא הצלחנו לשמור את השינויים");
     }
@@ -761,7 +784,8 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
   }, [assignedEvents, venueQuery]);
 
   const miniMonthCells = useMemo(() => {
-    const [y, m] = monthKey.split("-").map(Number);
+    const base = monthKey === "all" ? `${selectedYear}-01` : monthKey;
+    const [y, m] = base.split("-").map(Number);
     if (!y || !m) return [];
     const firstDow = new Date(y, m - 1, 1).getDay();
     const totalDays = new Date(y, m, 0).getDate();
@@ -772,7 +796,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
       cells.push({ day: d, iso, events: assignedEvents.filter((ev) => eventOccursOnDate(ev, iso)) });
     }
     return cells;
-  }, [monthKey, assignedEvents]);
+  }, [monthKey, selectedYear, assignedEvents]);
 
   return (
     <div dir="rtl" className="min-h-[100dvh] bg-[#F4F5F7] text-slate-900 flex flex-col select-none print:bg-white">
@@ -1017,23 +1041,76 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
         {!bootstrapQ.isLoading && !bootstrapQ.isError && tab === "hours" ? (
           <div className="-mx-4 -mt-4 flex flex-1 flex-col">
             <div className="sticky top-[calc(3.85rem+env(safe-area-inset-top))] z-10 border-b border-slate-200/80 bg-white">
-              <div className="flex items-center gap-2 px-3 py-2">
-                <span className="shrink-0 rounded-full border border-slate-200 bg-[#F4F5F7] px-2.5 py-0.5 text-xs font-extrabold text-slate-900">{hoursViewMeta.yearNum}</span>
+              <div className="flex items-center gap-1.5 px-3 py-2">
+                <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-slate-200 bg-[#F4F5F7] px-1 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStepYear(-1)}
+                    aria-label="שנה קודמת"
+                    className="flex size-6 items-center justify-center rounded-full text-slate-700 hover:bg-white"
+                  >
+                    <ChevronRight className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMonthKey("all")}
+                    className="px-1 text-xs font-extrabold text-slate-900"
+                    title="לחץ להצגת כל ההיסטוריה"
+                  >
+                    {hoursViewMeta.yearNum}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStepYear(1)}
+                    aria-label="שנה הבאה"
+                    className="flex size-6 items-center justify-center rounded-full text-slate-700 hover:bg-white"
+                  >
+                    <ChevronLeft className="size-3.5" />
+                  </button>
+                </div>
+
                 <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto">
+                  <button
+                    type="button"
+                    onClick={() => setMonthKey("all")}
+                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold transition ${
+                      monthKey === "all"
+                        ? "bg-slate-900 text-amber-400 shadow-2xs"
+                        : "text-slate-500 hover:bg-[#F4F5F7] hover:text-slate-900"
+                    }`}
+                  >
+                    הכול
+                  </button>
                   {HEBREW_MONTHS_SHORT.map((name, idx) => {
                     const m = idx + 1;
-                    const active = m === hoursViewMeta.monthNum;
+                    const active = monthKey !== "all" && m === hoursViewMeta.monthNum;
                     return (
-                      <button key={name} type="button" onClick={() => setMonthKey(`${hoursViewMeta.yearNum}-${pad2(m)}`)} className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold transition ${active ? "bg-slate-900 text-amber-400 shadow-2xs" : "text-slate-500 hover:bg-[#F4F5F7] hover:text-slate-900"}`}>
+                      <button
+                        key={name}
+                        type="button"
+                        onClick={() => setMonthKey(`${hoursViewMeta.yearNum}-${pad2(m)}`)}
+                        className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold transition ${
+                          active
+                            ? "bg-slate-900 text-amber-400 shadow-2xs"
+                            : "text-slate-500 hover:bg-[#F4F5F7] hover:text-slate-900"
+                        }`}
+                      >
                         {name}
                       </button>
                     );
                   })}
                 </div>
-                <button type="button" onClick={() => setHoursSortDesc((v) => !v)} className="flex size-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-2xs" aria-label="היפוך מיון">
+
+                <button
+                  type="button"
+                  onClick={() => setHoursSortDesc((v) => !v)}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-2xs"
+                  aria-label="היפוך מיון"
+                >
                   <RefreshCw className={`size-3.5 transition-transform ${hoursSortDesc ? "rotate-180" : ""}`} />
                 </button>
               </div>
+
               <div className="grid grid-cols-[1.45fr_0.82fr_0.82fr_0.82fr_0.95fr] items-center border-t border-slate-100 bg-[#F4F5F7]/90 px-3 py-2 text-xs font-bold text-slate-500">
                 <span className="text-start">תאריך</span>
                 <span className="text-center">כניסה</span>
@@ -1045,10 +1122,35 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
             <div className="flex-1 space-y-2.5 px-3 py-3 pb-24">
               {!hoursRows.length ? (
-                <div className="rounded-2xl border border-slate-200/80 bg-white py-12 text-center text-sm font-semibold text-slate-500 shadow-2xs">אין דיווחי שעות בחודש זה</div>
+                <div className="rounded-2xl border border-slate-200/80 bg-white px-4 py-10 text-center shadow-2xs">
+                  <p className="text-sm font-semibold text-slate-600">אין דיווחי שעות בתקופה זו</p>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    {monthKey !== "all" ? (
+                      <button
+                        type="button"
+                        onClick={() => setMonthKey("all")}
+                        className="inline-flex h-9 items-center justify-center rounded-xl bg-slate-900 px-4 text-xs font-bold text-amber-400"
+                      >
+                        הצג את כל ההיסטוריה
+                      </button>
+                    ) : null}
+                    {monthKey !== "2026-12" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedYear(2026);
+                          setMonthKey("2026-12");
+                        }}
+                        className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-[#F4F5F7] px-3.5 text-xs font-bold text-slate-800"
+                      >
+                        דצמבר 2026
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
               ) : (
                 hoursRows.map((r) => {
-                  const canEditShift = !r.isApproved;
+                  const canEditShift = true;
                   return (
                     <div key={r.entry.id} className={`rounded-2xl border px-3 py-2.5 shadow-2xs transition ${r.isShabbat ? "border-amber-200 bg-amber-50/70" : "border-slate-200/80 bg-white"}`}>
                       <div className="grid grid-cols-[1.45fr_0.82fr_0.82fr_0.82fr_0.95fr] items-center">
@@ -1060,7 +1162,12 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                           <div className="flex flex-col font-bold leading-tight text-slate-900">
                             {r.nextDateLabel ? (
                               <><span className="font-mono text-[11px] text-slate-500">{r.nextDateLabel}</span><span className="font-mono text-xs">{r.dateLabel}</span></>
-                            ) : <span className="font-mono text-sm">{r.dateLabel}</span>}
+                            ) : (
+                              <span className="font-mono text-sm">
+                                {r.dateLabel}
+                                {monthKey === "all" && r.yearShort ? <span className="ms-1 text-[10px] font-semibold text-slate-400">/{r.yearShort}</span> : null}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <span className="font-mono text-center text-sm font-semibold text-slate-600">{r.startLabel}</span>
@@ -1075,6 +1182,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800"><span className="size-1.5 rounded-full bg-amber-500" /> הוגש</span>
                           )}
+                          {r.editedAfterApproval ? <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-bold text-orange-900">שונה לאחר אישור</span> : null}
                           {r.minimumApplied ? <span className="rounded-full bg-amber-100/80 px-2 py-0.5 text-[11px] font-bold text-amber-900">מינימום יומי</span> : null}
                           {r.isManual ? <span className="rounded-full bg-[#F4F5F7] px-2 py-0.5 text-[11px] font-bold text-slate-700">שונה ידנית</span> : null}
                         </div>
@@ -1109,7 +1217,7 @@ export function TechnicianMobileApp({ initialTab = "attendance" }: { initialTab?
 
                 {expensesList.length > 0 ? (
                   <div className="space-y-2">
-                    <h3 className="text-xs font-extrabold text-slate-700">קבלות והוצאות החודש ({expensesList.length})</h3>
+                    <h3 className="text-xs font-extrabold text-slate-700">קבלות והוצאות ({expensesList.length})</h3>
                     {expensesList.map((ex) => (
                       <div key={ex.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white p-2.5 shadow-2xs">
                         <div className="min-w-0">
