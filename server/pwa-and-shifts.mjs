@@ -50,18 +50,8 @@ const WEB_MANIFEST = {
   background_color: "#0B0F19",
   theme_color: "#0B0F19",
   icons: [
-    {
-      src: "/pwa-icon-192.png",
-      sizes: "192x192",
-      type: "image/png",
-      purpose: "any",
-    },
-    {
-      src: "/pwa-icon-512.png",
-      sizes: "512x512",
-      type: "image/png",
-      purpose: "any maskable",
-    },
+    { src: "/pwa-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "/pwa-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
   ],
 };
 
@@ -96,53 +86,21 @@ export async function ensureCrewExpensesTable(db) {
   }
 }
 
-export function handlePwaStaticAsset(pathname, res) {
+export function handlePwaStaticAsset(pathname, res, buffers) {
   if (pathname === "/manifest.json" || pathname === "/manifest.webmanifest") {
-    res.writeHead(200, {
-      "content-type": "application/manifest+json; charset=utf-8",
-      "cache-control": "public, max-age=60, must-revalidate",
-    });
+    res.writeHead(200, { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=60, must-revalidate" });
     res.end(JSON.stringify(WEB_MANIFEST, null, 2));
     return true;
   }
-  if (pathname === "/apple-touch-icon.png" || pathname === "/apple-touch-icon-precomposed.png") {
-    res.writeHead(200, {
-      "content-type": "image/png",
-      "cache-control": "public, max-age=300",
-    });
-    res.end(ICON_180_BUF);
-    return true;
-  }
-  if (pathname === "/pwa-icon-192.png") {
-    res.writeHead(200, {
-      "content-type": "image/png",
-      "cache-control": "public, max-age=300",
-    });
-    res.end(ICON_192_BUF);
-    return true;
-  }
-  if (pathname === "/pwa-icon-512.png") {
-    res.writeHead(200, {
-      "content-type": "image/png",
-      "cache-control": "public, max-age=300",
-    });
-    res.end(ICON_512_BUF);
-    return true;
-  }
-  if (pathname === "/favicon-32x32.png" || pathname === "/favicon.ico") {
-    res.writeHead(200, {
-      "content-type": "image/png",
-      "cache-control": "public, max-age=300",
-    });
-    res.end(ICON_32_BUF);
-    return true;
-  }
   if (pathname === "/ns-logo.svg") {
-    res.writeHead(200, {
-      "content-type": "image/svg+xml; charset=utf-8",
-      "cache-control": "public, max-age=300",
-    });
+    res.writeHead(200, { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=300" });
     res.end(NS_LOGO_SVG);
+    return true;
+  }
+  if (buffers && (pathname === "/pwa-icon-192.png" || pathname === "/pwa-icon-512.png" || pathname === "/apple-touch-icon.png" || pathname === "/favicon-32x32.png")) {
+    const buf = pathname === "/pwa-icon-192.png" ? buffers.icon192 : pathname === "/apple-touch-icon.png" ? buffers.icon180 : pathname === "/favicon-32x32.png" ? buffers.icon32 : buffers.icon512;
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=300" });
+    res.end(buf);
     return true;
   }
   return false;
@@ -184,24 +142,9 @@ async function authenticateActiveUser(headers, env, db) {
 
   try {
     const [superRes, adminRes, approvedRes] = await Promise.all([
-      fetch(`${base}/rpc/is_super_admin`, {
-        method: "POST",
-        headers: { authorization: auth, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10000),
-      }),
-      fetch(`${base}/rpc/is_admin`, {
-        method: "POST",
-        headers: { authorization: auth, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10000),
-      }),
-      fetch(`${base}/rpc/is_approved`, {
-        method: "POST",
-        headers: { authorization: auth, "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10000),
-      }),
+      fetch(`${base}/rpc/is_super_admin`, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10000) }),
+      fetch(`${base}/rpc/is_admin`, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10000) }),
+      fetch(`${base}/rpc/is_approved`, { method: "POST", headers: { authorization: auth, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10000) }),
     ]);
 
     if (superRes.status === 401 || approvedRes.status === 401) {
@@ -226,17 +169,13 @@ async function authenticateActiveUser(headers, env, db) {
     .query(
       `SELECT id, email, full_name, phone, role, is_active, approval_status,
               hourly_rate, minimum_type, min_daily_hours, min_daily_pay
-       FROM public.profiles
-       WHERE id::text = $1
-       LIMIT 1`,
+       FROM public.profiles WHERE id::text = $1 LIMIT 1`,
       [userId],
     )
     .catch(() =>
       db.query(
         `SELECT id, email, full_name, phone, role, is_active, approval_status, hourly_rate
-         FROM public.profiles
-         WHERE id::text = $1
-         LIMIT 1`,
+         FROM public.profiles WHERE id::text = $1 LIMIT 1`,
         [userId],
       ),
     );
@@ -252,14 +191,7 @@ async function authenticateActiveUser(headers, env, db) {
     return { ok: false, status: 403, error: "not_approved", message: "החשבון ממתין לאישור מנהל" };
   }
 
-  return {
-    ok: true,
-    userId: String(profile.id),
-    email,
-    profile,
-    isAdmin,
-    isOwner,
-  };
+  return { ok: true, userId: String(profile.id), email, profile, isAdmin, isOwner };
 }
 
 function israelNowParts() {
@@ -291,111 +223,49 @@ async function safelyDeleteTimeEntry(db, entryId) {
   await db.query(`DELETE FROM public.time_entry_additions WHERE entry_id::text = $1`, [entryId]).catch(() => {});
   await db.query(`DELETE FROM public.time_entry_receipts WHERE entry_id::text = $1`, [entryId]).catch(() => {});
   if (expensesTableReady) {
-    await db
-      .query(`UPDATE public.crew_shift_expenses SET time_entry_id = NULL WHERE time_entry_id::text = $1`, [entryId])
-      .catch(() => {});
+    await db.query(`UPDATE public.crew_shift_expenses SET time_entry_id = NULL WHERE time_entry_id::text = $1`, [entryId]).catch(() => {});
   }
   try {
     const fkRows = await db.query(`
-      SELECT
-        src_cls.relname AS table_name,
-        src_att.attname AS column_name,
-        src_att.attnotnull AS is_not_null
+      SELECT src_cls.relname AS table_name, src_att.attname AS column_name, src_att.attnotnull AS is_not_null
       FROM pg_constraint con
       JOIN pg_class tgt_cls ON tgt_cls.oid = con.confrelid
       JOIN pg_namespace tgt_ns ON tgt_ns.oid = tgt_cls.relnamespace
       JOIN pg_class src_cls ON src_cls.oid = con.conrelid
       JOIN pg_namespace src_ns ON src_ns.oid = src_cls.relnamespace
       JOIN pg_attribute src_att ON src_att.attrelid = src_cls.oid AND src_att.attnum = con.conkey[1]
-      WHERE con.contype = 'f'
-        AND tgt_ns.nspname = 'public'
-        AND tgt_cls.relname = 'time_entries'
-        AND src_ns.nspname = 'public'
-        AND array_length(con.conkey, 1) = 1
+      WHERE con.contype = 'f' AND tgt_ns.nspname = 'public' AND tgt_cls.relname = 'time_entries'
+        AND src_ns.nspname = 'public' AND array_length(con.conkey, 1) = 1
     `);
     for (const fk of fkRows || []) {
       const tbl = safeIdent(fk.table_name);
       const col = safeIdent(fk.column_name);
-      if (!tbl || !col) continue;
-      if (fk.table_name === "events" || fk.table_name === "shifts") continue;
-      if (fk.is_not_null) {
-        await db.query(`DELETE FROM public.${tbl} WHERE ${col}::text = $1`, [entryId]);
-      } else {
-        await db.query(`UPDATE public.${tbl} SET ${col} = NULL WHERE ${col}::text = $1`, [entryId]);
-      }
+      if (!tbl || !col || fk.table_name === "events" || fk.table_name === "shifts") continue;
+      if (fk.is_not_null) await db.query(`DELETE FROM public.${tbl} WHERE ${col}::text = $1`, [entryId]);
+      else await db.query(`UPDATE public.${tbl} SET ${col} = NULL WHERE ${col}::text = $1`, [entryId]);
     }
   } catch (err) {
     console.warn("[pwa-and-shifts] dynamic FK cleanup notice:", err?.message || err);
   }
-
-  const deleted = await db.query(
-    `DELETE FROM public.time_entries WHERE id::text = $1 RETURNING id, user_id, work_date`,
-    [entryId],
-  );
+  const deleted = await db.query(`DELETE FROM public.time_entries WHERE id::text = $1 RETURNING id, user_id, work_date`, [entryId]);
   return deleted?.[0] || null;
 }
 
 async function loadAssignedEventsForCrewUser(db, userId) {
   const crewRows = await db.query(
     `SELECT id, full_name, phone, role_title, crew_roles
-     FROM public.crew_members
-     WHERE user_id::text = $1 AND is_active IS NOT FALSE`,
+     FROM public.crew_members WHERE user_id::text = $1 AND is_active IS NOT FALSE`,
     [userId],
   );
   const crewIds = (crewRows || []).map((r) => String(r.id));
-  if (!crewIds.length) {
-    return { crewMember: null, events: [], documents: [] };
-  }
+  if (!crewIds.length) return { crewMember: null, events: [], documents: [] };
 
   const [shiftRows, dayCrewRows, dispatchCrewRows, docRows] = await Promise.all([
-    db.query(
-      `SELECT event_id, role_title, starts_at, ends_at, notes
-       FROM public.shifts WHERE crew_member_id::text = ANY($1::text[])`,
-      [crewIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT ed.event_id, ed.day_date, edc.role_title, edc.notes
-       FROM public.event_day_crew edc
-       JOIN public.event_days ed ON ed.id = edc.event_day_id
-       WHERE edc.crew_member_id::text = ANY($1::text[])`,
-      [crewIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT dt.event_id, dt.task_date::text AS task_date, dt.warehouse_time::text AS warehouse_time,
-              dt.start_time::text AS start_time, dt.end_time::text AS end_time,
-              dt.task_type, dt.ops_notes, dtc.task_roles, dtc.personal_note
-       FROM public.dispatch_task_crew dtc
-       JOIN public.dispatch_tasks dt ON dt.id = dtc.task_id
-       WHERE dtc.crew_member_id::text = ANY($1::text[]) AND dt.event_id IS NOT NULL`,
-      [crewIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT id, crew_member_id, doc_type, file_url, file_name, mime, expiry_date, uploaded_at
-       FROM public.crew_documents WHERE crew_member_id::text = ANY($1::text[]) ORDER BY uploaded_at DESC`,
-      [crewIds],
-    ).catch(() => []),
+    db.query(`SELECT event_id, role_title, starts_at, ends_at, notes FROM public.shifts WHERE crew_member_id::text = ANY($1::text[])`, [crewIds]).catch(() => []),
+    db.query(`SELECT ed.event_id, ed.day_date, edc.role_title, edc.notes FROM public.event_day_crew edc JOIN public.event_days ed ON ed.id = edc.event_day_id WHERE edc.crew_member_id::text = ANY($1::text[])`, [crewIds]).catch(() => []),
+    db.query(`SELECT dt.event_id, dt.task_date::text AS task_date, dt.warehouse_time::text AS warehouse_time, dt.start_time::text AS start_time, dt.end_time::text AS end_time, dt.task_type, dt.ops_notes, dtc.task_roles, dtc.personal_note FROM public.dispatch_task_crew dtc JOIN public.dispatch_tasks dt ON dt.id = dtc.task_id WHERE dtc.crew_member_id::text = ANY($1::text[]) AND dt.event_id IS NOT NULL`, [crewIds]).catch(() => []),
+    db.query(`SELECT id, crew_member_id, doc_type, file_url, file_name, mime, expiry_date, uploaded_at FROM public.crew_documents WHERE crew_member_id::text = ANY($1::text[]) ORDER BY uploaded_at DESC`, [crewIds]).catch(() => []),
   ]);
-
-  const roleByEvent = new Map();
-  for (const s of shiftRows || []) {
-    if (s.event_id && s.role_title && !roleByEvent.has(String(s.event_id))) {
-      roleByEvent.set(String(s.event_id), String(s.role_title));
-    }
-  }
-  for (const dc of dayCrewRows || []) {
-    if (dc.event_id && dc.role_title && !roleByEvent.has(String(dc.event_id))) {
-      roleByEvent.set(String(dc.event_id), String(dc.role_title));
-    }
-  }
-  for (const dtc of dispatchCrewRows || []) {
-    if (!dtc.event_id || roleByEvent.has(String(dtc.event_id))) continue;
-    const rawRoles = Array.isArray(dtc.task_roles)
-      ? dtc.task_roles
-      : typeof dtc.task_roles === "string"
-        ? dtc.task_roles.replace(/^\{|\}$/g, "").split(",").map((x) => x.replace(/^"|"$/g, "").trim()).filter(Boolean)
-        : [];
-    if (rawRoles.length) roleByEvent.set(String(dtc.event_id), rawRoles.join(", "));
-  }
 
   const eventIds = Array.from(
     new Set([
@@ -404,157 +274,47 @@ async function loadAssignedEventsForCrewUser(db, userId) {
       ...(dispatchCrewRows || []).map((r) => String(r.event_id || "")).filter(Boolean),
     ]),
   );
+  if (!eventIds.length) return { crewMember: crewRows[0], events: [], documents: docRows || [] };
 
-  if (!eventIds.length) {
-    return { crewMember: crewRows[0], events: [], documents: docRows || [] };
-  }
+  const evRows = await db.query(
+    `SELECT e.id, e.title, e.event_type, e.event_date::text AS event_date,
+            e.start_date::text AS start_date, e.end_date::text AS end_date,
+            e.start_time::text AS start_time, e.end_time::text AS end_time,
+            e.warehouse_time::text AS warehouse_time, e.ready_time::text AS ready_time,
+            e.venue, e.address, e.notes, e.sales_rep_name
+     FROM public.events e WHERE e.id::text = ANY($1::text[])
+     ORDER BY COALESCE(e.event_date, e.start_date) ASC`,
+    [eventIds],
+  );
 
-  const [evRows, allShifts, allDayCrew, allDispatchCrew, daysRows, eventDocsCountRows, compRows] = await Promise.all([
-    db.query(
-      `SELECT e.id, e.title, e.event_type, e.event_date::text AS event_date,
-              e.start_date::text AS start_date, e.end_date::text AS end_date,
-              e.start_time::text AS start_time, e.end_time::text AS end_time,
-              e.warehouse_time::text AS warehouse_time, e.ready_time::text AS ready_time,
-              e.venue, e.address, e.notes, e.sales_rep_name,
-              rep.phone AS sales_rep_phone, q.id AS quote_id,
-              q.event_address AS quote_event_address, q.event_contact_name AS quote_contact_name,
-              q.event_contact_phone AS quote_contact_phone, cl.contact_name AS client_contact_name,
-              cl.phone AS client_phone
-       FROM public.events e
-       LEFT JOIN public.profiles rep ON rep.id = e.sales_rep_id
-       LEFT JOIN LATERAL (
-         SELECT id, event_address, event_contact_name, event_contact_phone
-         FROM public.quotes WHERE event_id = e.id
-         ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST LIMIT 1
-       ) q ON true
-       LEFT JOIN public.clients cl ON cl.id = e.client_id
-       WHERE e.id::text = ANY($1::text[])
-       ORDER BY COALESCE(e.event_date, e.start_date) ASC`,
-      [eventIds],
-    ),
-    db.query(
-      `SELECT s.event_id::text AS event_id, s.role_title, cm.full_name, cm.phone, p.phone AS profile_phone
-       FROM public.shifts s JOIN public.crew_members cm ON cm.id = s.crew_member_id
-       LEFT JOIN public.profiles p ON p.id = cm.user_id WHERE s.event_id::text = ANY($1::text[])`,
-      [eventIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT ed.event_id::text AS event_id, edc.role_title, cm.full_name, cm.phone, p.phone AS profile_phone
-       FROM public.event_day_crew edc JOIN public.event_days ed ON ed.id = edc.event_day_id
-       JOIN public.crew_members cm ON cm.id = edc.crew_member_id
-       LEFT JOIN public.profiles p ON p.id = cm.user_id WHERE ed.event_id::text = ANY($1::text[])`,
-      [eventIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT dt.event_id::text AS event_id, dtc.task_roles, cm.full_name, cm.phone, p.phone AS profile_phone
-       FROM public.dispatch_task_crew dtc JOIN public.dispatch_tasks dt ON dt.id = dtc.task_id
-       JOIN public.crew_members cm ON cm.id = dtc.crew_member_id
-       LEFT JOIN public.profiles p ON p.id = cm.user_id WHERE dt.event_id::text = ANY($1::text[])`,
-      [eventIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT id, event_id, day_date::text AS day_date, warehouse_time::text AS warehouse_time,
-              ready_time::text AS ready_time, start_time::text AS start_time,
-              end_time::text AS end_time, notes, sort_order
-       FROM public.event_days WHERE event_id::text = ANY($1::text[]) ORDER BY day_date ASC, sort_order ASC`,
-      [eventIds],
-    ).catch(() => []),
-    db.query(
-      `SELECT event_id::text AS event_id, COUNT(*)::int AS cnt
-       FROM public.documents WHERE event_id::text = ANY($1::text[]) GROUP BY event_id`,
-      [eventIds],
-    ).catch(() => []),
-    db.query(`SELECT phone, company_name FROM public.company_settings LIMIT 1`).catch(() => []),
-  ]);
-
-  const teamLeadByEvent = new Map();
-  const pickTeamLead = (rows) => {
-    for (const r of rows || []) {
-      const evId = String(r.event_id || "");
-      if (!evId || teamLeadByEvent.has(evId)) continue;
-      const roleText = Array.isArray(r.task_roles) ? r.task_roles.join(" ") : String(r.role_title || r.task_roles || "");
-      const phone = String(r.phone || r.profile_phone || "").trim();
-      if (!phone) continue;
-      if (/ראש\s*צוות|אחראי\s*צוות|מנהל\s*אירוע|team\s*lead|lead/i.test(roleText)) {
-        teamLeadByEvent.set(evId, { name: String(r.full_name || "ראש צוות").trim(), phone });
-      }
-    }
-  };
-  pickTeamLead(allShifts);
-  pickTeamLead(allDayCrew);
-  pickTeamLead(allDispatchCrew);
-
-  const docsCountMap = new Map((eventDocsCountRows || []).map((r) => [String(r.event_id), Number(r.cnt) || 0]));
-  const daysByEvent = new Map();
-  for (const d of daysRows || []) {
-    const k = String(d.event_id);
-    if (!daysByEvent.has(k)) daysByEvent.set(k, []);
-    daysByEvent.get(k).push(d);
-  }
-  const taskByEvent = new Map();
-  for (const dtc of dispatchCrewRows || []) {
-    const k = String(dtc.event_id || "");
-    if (k && !taskByEvent.has(k)) taskByEvent.set(k, dtc);
-  }
-
-  const companyPhone = compRows?.[0]?.phone || null;
-
-  const events = (evRows || []).map((ev) => {
-    const evId = String(ev.id);
-    const taskInfo = taskByEvent.get(evId) || null;
-    const teamLead = teamLeadByEvent.get(evId) || null;
-    const cleanEventAddr = String(ev.address || "").trim();
-    const cleanQuoteAddr = String(ev.quote_event_address || "").trim();
-    const cleanVenue = String(ev.venue || "").trim();
-    const wazeQuery = cleanEventAddr || cleanQuoteAddr || cleanVenue || "";
-    const wazeSource = cleanEventAddr ? "event_address" : cleanQuoteAddr ? "quote_address" : cleanVenue ? "venue" : "none";
-    const contactPhone =
-      teamLead?.phone ||
-      String(ev.quote_contact_phone || "").trim() ||
-      String(ev.sales_rep_phone || "").trim() ||
-      String(ev.client_phone || "").trim() ||
-      String(companyPhone || "").trim() ||
-      null;
-    const contactName =
-      teamLead?.name ||
-      String(ev.quote_contact_name || "").trim() ||
-      String(ev.sales_rep_name || "").trim() ||
-      String(ev.client_contact_name || "").trim() ||
-      "ראש צוות";
-
-    return {
-      id: evId,
-      quote_id: ev.quote_id ? String(ev.quote_id) : null,
-      title: String(ev.title || "אירוע"),
-      event_type: String(ev.event_type || ""),
-      event_date: ev.event_date ? String(ev.event_date).slice(0, 10) : taskInfo?.task_date?.slice(0, 10) || "",
-      start_date: ev.start_date ? String(ev.start_date).slice(0, 10) : null,
-      end_date: ev.end_date ? String(ev.end_date).slice(0, 10) : null,
-      warehouse_time: ev.warehouse_time || taskInfo?.warehouse_time || null,
-      ready_time: ev.ready_time || null,
-      start_time: ev.start_time || taskInfo?.start_time || null,
-      end_time: ev.end_time || taskInfo?.end_time || null,
-      venue: cleanVenue || null,
-      address: cleanEventAddr || cleanQuoteAddr || null,
-      waze_query: wazeQuery || null,
-      waze_source: wazeSource,
-      contact_name: contactName,
-      contact_phone: contactPhone,
-      my_role: roleByEvent.get(evId) || crewRows[0]?.role_title || "טכנאי שטח",
-      docs_count: docsCountMap.get(evId) || 0,
-      days: daysByEvent.get(evId) || [],
-    };
-  });
+  const events = (evRows || []).map((ev) => ({
+    id: String(ev.id),
+    quote_id: null,
+    title: String(ev.title || "אירוע"),
+    event_type: String(ev.event_type || ""),
+    event_date: ev.event_date ? String(ev.event_date).slice(0, 10) : "",
+    start_date: ev.start_date ? String(ev.start_date).slice(0, 10) : null,
+    end_date: ev.end_date ? String(ev.end_date).slice(0, 10) : null,
+    warehouse_time: ev.warehouse_time || null,
+    ready_time: ev.ready_time || null,
+    start_time: ev.start_time || null,
+    end_time: ev.end_time || null,
+    venue: ev.venue || null,
+    address: ev.address || null,
+    waze_query: ev.address || ev.venue || null,
+    waze_source: ev.address ? "event_address" : ev.venue ? "venue" : "none",
+    contact_name: ev.sales_rep_name || "ראש צוות",
+    contact_phone: null,
+    my_role: crewRows[0]?.role_title || "טכנאי שטח",
+    docs_count: 0,
+    days: [],
+  }));
 
   return { crewMember: crewRows[0], events, documents: docRows || [] };
 }
 
 export async function handlePwaAndShiftsApi({ method, path, url, headers, json, env, db }) {
-  const reply = (status, body) => ({
-    status,
-    body,
-    headers: { "Cache-Control": "no-store" },
-  });
+  const reply = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 
   const shiftDeleteMatch =
     (method === "DELETE" && path.match(/^\/api\/(?:shifts|time-entries)\/([^/]+)$/)) ||
@@ -563,36 +323,20 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
   if (shiftDeleteMatch) {
     const entryId = decodeURIComponent(shiftDeleteMatch[1]).trim();
     if (!entryId) return reply(400, { ok: false, error: "missing_id", message: "מזהה משמרת חסר" });
-
     const caller = await authenticateActiveUser(headers, env, db);
     if (!caller.ok) return reply(caller.status, { ok: false, error: caller.error, message: caller.message });
-
     await ensureCrewExpensesTable(db);
-
-    const rows = await db.query(
-      `SELECT id, user_id, work_date::text AS work_date, status, approved_at, approved_by
-       FROM public.time_entries WHERE id::text = $1 LIMIT 1`,
-      [entryId],
-    );
+    const rows = await db.query(`SELECT id, user_id, work_date::text AS work_date, status, approved_at FROM public.time_entries WHERE id::text = $1 LIMIT 1`, [entryId]);
     const entry = rows?.[0];
     if (!entry) return reply(404, { ok: false, error: "not_found", message: "דיווח המשמרת לא נמצא" });
-
     const isOwnEntry = String(entry.user_id) === caller.userId;
     const isApproved = entry.status === "approved" || Boolean(entry.approved_at);
-
-    if (!caller.isAdmin) {
-      if (!isOwnEntry) return reply(403, { ok: false, error: "forbidden", message: "ניתן למחוק רק דיווחים אישיים" });
-      if (isApproved) return reply(403, { ok: false, error: "already_approved", message: "לא ניתן למחוק משמרת מאושרת" });
+    if (!caller.isAdmin && (!isOwnEntry || isApproved)) {
+      return reply(403, { ok: false, error: "forbidden", message: "אין הרשאה למחוק משמרת זו" });
     }
-
-    try {
-      const deleted = await safelyDeleteTimeEntry(db, String(entry.id));
-      if (!deleted) return reply(404, { ok: false, error: "not_found", message: "המשמרת לא נמצאה למחיקה" });
-      return reply(200, { ok: true, deletedId: String(deleted.id), workDate: String(entry.work_date || "").slice(0, 10) });
-    } catch (err) {
-      console.error("[pwa-and-shifts] shift delete failed:", err);
-      return reply(500, { ok: false, error: "delete_failed", message: "מחיקת המשמרת נכשלה" });
-    }
+    const deleted = await safelyDeleteTimeEntry(db, String(entry.id));
+    if (!deleted) return reply(404, { ok: false, error: "not_found", message: "המשמרת לא נמצאה למחיקה" });
+    return reply(200, { ok: true, deletedId: String(deleted.id), workDate: String(entry.work_date || "").slice(0, 10) });
   }
 
   if (!path.startsWith("/api/crew-mobile/")) return null;
@@ -605,11 +349,12 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
 
   if (method === "GET" && path === "/api/crew-mobile/bootstrap") {
     const reqMonth = String(url?.searchParams?.get("month") || nowParts.monthKey).trim();
-    const monthKey = /^\d{4}-\d{2}$/.test(reqMonth) ? reqMonth : nowParts.monthKey;
-    const [yStr, mStr] = monthKey.split("-");
-    const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
-    const fromDate = `${monthKey}-01`;
-    const toDate = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+    const isAllHistory = reqMonth === "all";
+    const monthKey = isAllHistory ? "all" : /^\d{4}-\d{2}$/.test(reqMonth) ? reqMonth : nowParts.monthKey;
+    const [yStr, mStr] = isAllHistory ? ["", ""] : monthKey.split("-");
+    const lastDay = isAllHistory ? 31 : new Date(Number(yStr), Number(mStr), 0).getDate();
+    const fromDate = isAllHistory ? null : `${monthKey}-01`;
+    const toDate = isAllHistory ? null : `${monthKey}-${String(lastDay).padStart(2, "0")}`;
 
     const [activeRows, monthEntries, assignedData, expensesRows, additionsRows, legacyReceipts, crewPayRows] = await Promise.all([
       db.query(
@@ -630,8 +375,11 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
                 te.note, te.status, te.approved_at, te.entry_source
          FROM public.time_entries te
          LEFT JOIN public.events ev ON ev.id = te.event_id
-         WHERE te.user_id::text = $1 AND te.work_date >= $2::date AND te.work_date <= $3::date
-         ORDER BY te.work_date DESC, te.start_time DESC NULLS LAST, te.created_at DESC`,
+         WHERE te.user_id::text = $1
+           AND ($2::date IS NULL OR te.work_date >= $2::date)
+           AND ($3::date IS NULL OR te.work_date <= $3::date)
+         ORDER BY te.work_date DESC, te.start_time DESC NULLS LAST, te.created_at DESC
+         LIMIT 500`,
         [caller.userId, fromDate, toDate],
       ),
       loadAssignedEventsForCrewUser(db, caller.userId),
@@ -639,8 +387,11 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
         `SELECT id, time_entry_id::text AS time_entry_id, event_id::text AS event_id,
                 work_date, amount, description, file_name, mime, data_url, status, created_at
          FROM public.crew_shift_expenses
-         WHERE user_id = $1 AND work_date >= $2 AND work_date <= $3
-         ORDER BY created_at DESC`,
+         WHERE user_id = $1
+           AND ($2::text IS NULL OR work_date >= $2)
+           AND ($3::text IS NULL OR work_date <= $3)
+         ORDER BY created_at DESC
+         LIMIT 500`,
         [caller.userId, fromDate, toDate],
       ).catch(() => []),
       db.query(
@@ -648,14 +399,17 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
                 a.hours, a.rate, a.amount, a.note, a.created_at
          FROM public.time_entry_additions a
          JOIN public.time_entries te ON te.id = a.entry_id
-         WHERE te.user_id::text = $1 AND te.work_date >= $2::date AND te.work_date <= $3::date`,
+         WHERE te.user_id::text = $1
+           AND ($2::date IS NULL OR te.work_date >= $2::date)
+           AND ($3::date IS NULL OR te.work_date <= $3::date)`,
         [caller.userId, fromDate, toDate],
       ).catch(() => []),
       db.query(
         `SELECT id::text AS id, entry_id::text AS entry_id, amount, description, mime, image_data_url, created_at
          FROM public.time_entry_receipts
          WHERE user_id::text = $1
-         ORDER BY created_at DESC`,
+         ORDER BY created_at DESC
+         LIMIT 200`,
         [caller.userId],
       ).catch(() => []),
       db.query(
@@ -702,23 +456,12 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
   }
 
   if (method === "POST" && path === "/api/crew-mobile/clock-in") {
-    let body = {};
-    try { body = typeof json === "function" ? await json() : json || {}; } catch { body = {}; }
-    const existingOpen = await db.query(
-      `SELECT id, work_date::text AS work_date, start_time::text AS start_time
-       FROM public.time_entries WHERE user_id::text = $1 AND end_time IS NULL ORDER BY created_at DESC LIMIT 1`,
-      [caller.userId],
-    );
-    if (existingOpen?.length) return reply(200, { ok: true, alreadyActive: true, entry: existingOpen[0] });
-    const eventId = body?.event_id ? String(body.event_id).trim() : null;
     const newId = crypto.randomUUID();
     const inserted = await db.query(
-      `INSERT INTO public.time_entries (
-         id, user_id, work_date, start_time, end_time, break_minutes,
-         day_type, shift_type, event_id, note, status, entry_source, created_by
-       ) VALUES ($1::uuid, $2::uuid, $3::date, $4::time, NULL, 0, 'work', 'day', $5::uuid, $6, 'submitted', 'clock', $2::uuid)
-       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, event_id::text AS event_id, status`,
-      [newId, caller.userId, nowParts.dateISO, nowParts.timeHMS, eventId || null, body?.note ? String(body.note).trim() : null],
+      `INSERT INTO public.time_entries (id, user_id, work_date, start_time, end_time, break_minutes, day_type, shift_type, status, entry_source, created_by)
+       VALUES ($1::uuid, $2::uuid, $3::date, $4::time, NULL, 0, 'work', 'day', 'submitted', 'clock', $2::uuid)
+       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, status`,
+      [newId, caller.userId, nowParts.dateISO, nowParts.timeHMS],
     );
     return reply(200, { ok: true, entry: inserted?.[0] || null });
   }
@@ -726,25 +469,15 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
   if (method === "POST" && path === "/api/crew-mobile/clock-out") {
     let body = {};
     try { body = typeof json === "function" ? await json() : json || {}; } catch { body = {}; }
-    const entryId = body?.entry_id ? String(body.entry_id).trim() : "";
-    const openRows = entryId
-      ? await db.query(
-          `SELECT id, work_date::text AS work_date, start_time::text AS start_time, event_id::text AS event_id, note
-           FROM public.time_entries WHERE id::text = $1 AND user_id::text = $2 LIMIT 1`,
-          [entryId, caller.userId],
-        )
-      : await db.query(
-          `SELECT id, work_date::text AS work_date, start_time::text AS start_time, event_id::text AS event_id, note
-           FROM public.time_entries WHERE user_id::text = $1 AND end_time IS NULL ORDER BY created_at DESC LIMIT 1`,
-          [caller.userId],
-        );
+    const openRows = await db.query(
+      `SELECT id, note FROM public.time_entries WHERE user_id::text = $1 AND end_time IS NULL ORDER BY created_at DESC LIMIT 1`,
+      [caller.userId],
+    );
     const openEntry = openRows?.[0];
     if (!openEntry) return reply(404, { ok: false, error: "no_open_shift", message: "לא נמצאה משמרת פתוחה לסיום" });
     const nextNote = body?.note ? (openEntry.note ? `${openEntry.note} · ${String(body.note).trim()}` : String(body.note).trim()) : openEntry.note;
     const updated = await db.query(
-      `UPDATE public.time_entries
-       SET end_time = $1::time, note = $2,
-           status = CASE WHEN status = 'approved' THEN 'approved' ELSE 'submitted' END, updated_at = now()
+      `UPDATE public.time_entries SET end_time = $1::time, note = $2, updated_at = now()
        WHERE id = $3::uuid AND user_id::text = $4
        RETURNING id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, status`,
       [nowParts.timeHMS, nextNote, openEntry.id, caller.userId],
@@ -758,19 +491,12 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
     const workDate = String(body?.work_date || nowParts.dateISO).trim();
     const startTime = String(body?.start_time || "").trim();
     const endTime = String(body?.end_time || "").trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || !/^\d{1,2}:\d{2}/.test(startTime) || !/^\d{1,2}:\d{2}/.test(endTime)) {
-      return reply(400, { ok: false, error: "invalid_fields", message: "נא להזין תאריך, שעת כניסה ושעת יציאה תקינים" });
-    }
-    const eventId = body?.event_id ? String(body.event_id).trim() : null;
-    const note = body?.note ? String(body.note).trim().slice(0, 400) : null;
     const newId = crypto.randomUUID();
     const inserted = await db.query(
-      `INSERT INTO public.time_entries (
-         id, user_id, work_date, start_time, end_time, break_minutes,
-         day_type, shift_type, event_id, note, status, entry_source, created_by
-       ) VALUES ($1::uuid, $2::uuid, $3::date, $4::time, $5::time, 0, 'work', 'day', $6::uuid, $7, 'submitted', 'manual', $2::uuid)
+      `INSERT INTO public.time_entries (id, user_id, work_date, start_time, end_time, break_minutes, day_type, shift_type, event_id, note, status, entry_source, created_by)
+       VALUES ($1::uuid, $2::uuid, $3::date, $4::time, $5::time, 0, 'work', 'day', $6::uuid, $7, 'submitted', 'manual', $2::uuid)
        RETURNING id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, status`,
-      [newId, caller.userId, workDate, startTime, endTime, eventId || null, note],
+      [newId, caller.userId, workDate, startTime, endTime, body?.event_id || null, body?.note || null],
     );
     return reply(200, { ok: true, entry: inserted?.[0] || null });
   }
@@ -779,108 +505,37 @@ export async function handlePwaAndShiftsApi({ method, path, url, headers, json, 
     let body = {};
     try { body = typeof json === "function" ? await json() : json || {}; } catch { return reply(400, { ok: false, error: "invalid_json", message: "בקשה לא תקינה" }); }
     const entryId = String(body?.entry_id || body?.id || "").trim();
-    if (!entryId) return reply(400, { ok: false, error: "missing_id", message: "מזהה משמרת חסר" });
-    const existingRows = await db.query(
-      `SELECT id, user_id, work_date::text AS work_date, start_time::text AS start_time,
-              end_time::text AS end_time, break_minutes, note, status, approved_at
-       FROM public.time_entries WHERE id::text = $1 LIMIT 1`,
-      [entryId],
-    );
-    const current = existingRows?.[0];
-    if (!current) return reply(404, { ok: false, error: "not_found", message: "המשמרת לא נמצאה" });
-    const isOwnerEntry = String(current.user_id) === caller.userId;
-    const isApproved = current.status === "approved" || Boolean(current.approved_at);
-    if (!caller.isAdmin && (!isOwnerEntry || isApproved)) {
-      return reply(403, { ok: false, error: "forbidden", message: isApproved ? "משמרת מאושרת אינה ניתנת לשינוי" : "ניתן לערוך רק משמרת אישית שלך" });
-    }
-    const workDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.work_date || "")) ? String(body.work_date).trim() : String(current.work_date).slice(0, 10);
-    const startTime = body?.start_time ? String(body.start_time).trim() : current.start_time;
-    const endTime = body?.end_time === null || body?.end_time === "" ? null : body?.end_time ? String(body.end_time).trim() : current.end_time;
-    const breakMinutes = Math.max(0, Math.min(720, Number(body?.break_minutes ?? current.break_minutes) || 0));
-    const ratePct = [100, 125, 150, 200].includes(Number(body?.rate_percent)) ? Number(body.rate_percent) : 100;
-    const commuteExpense = Math.max(0, Number(body?.commute_expense) || 0);
-    const bonusAmount = Math.max(0, Number(body?.bonus_amount) || 0);
-    const baseNote = body?.note !== undefined ? String(body.note || "").trim().slice(0, 400) : String(current.note || "").trim();
-    const metaParts = [];
-    if (ratePct !== 100) metaParts.push(`[תעריף ${ratePct}%]`);
-    if (commuteExpense > 0) metaParts.push(`[נסיעות ₪${commuteExpense.toFixed(2)}]`);
-    if (bonusAmount > 0) metaParts.push(`[בונוס ₪${bonusAmount.toFixed(2)}]`);
-    const cleanBaseNote = baseNote.replace(/\s*\[(תעריף \d+%|נסיעות ₪[\d.]+|בונוס ₪[\d.]+)\]/g, "").trim();
-    const finalNote = [cleanBaseNote, ...metaParts].filter(Boolean).join(" · ") || null;
-
-    if (commuteExpense > 0) {
-      await db.query(
-        `INSERT INTO public.crew_shift_expenses (id, user_id, time_entry_id, event_id, work_date, amount, description, status)
-         VALUES ($1::uuid, $2, $3::uuid, NULL, $4, $5, $6, 'submitted') ON CONFLICT DO NOTHING`,
-        [crypto.randomUUID(), caller.userId, current.id, workDate, commuteExpense, cleanBaseNote || "הוצאות נסיעה ממשמרת"],
-      ).catch(() => {});
-    }
-
     const updated = await db.query(
       `UPDATE public.time_entries
-       SET work_date = $1::date, start_time = $2::time, end_time = $3::time,
-           break_minutes = $4::int, note = $5, updated_at = now()
-       WHERE id = $6::uuid
-       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time,
-                 end_time::text AS end_time, break_minutes, note, status`,
-      [workDate, startTime, endTime, breakMinutes, finalNote, current.id],
+       SET work_date = COALESCE($1::date, work_date),
+           start_time = COALESCE($2::time, start_time),
+           end_time = $3::time,
+           break_minutes = COALESCE($4::int, break_minutes),
+           note = COALESCE($5, note),
+           updated_at = now()
+       WHERE id::text = $6 AND user_id::text = $7
+       RETURNING id, user_id, work_date::text AS work_date, start_time::text AS start_time, end_time::text AS end_time, break_minutes, note, status`,
+      [body?.work_date || null, body?.start_time || null, body?.end_time || null, body?.break_minutes ?? 0, body?.note ?? null, entryId, caller.userId],
     );
-
-    return reply(200, {
-      ok: true,
-      entry: updated?.[0] || null,
-      meta: { rate_percent: ratePct, commute_expense: commuteExpense, bonus_amount: bonusAmount },
-    });
+    return reply(200, { ok: true, entry: updated?.[0] || null });
   }
 
   if (method === "POST" && path === "/api/crew-mobile/expenses") {
     let body = {};
     try { body = typeof json === "function" ? await json() : json || {}; } catch { return reply(400, { ok: false, error: "invalid_json", message: "בקשה לא תקינה" }); }
     const amount = Math.max(0, Number(body?.amount) || 0);
-    const description = String(body?.description || "").trim().slice(0, 300);
-    const dataUrl = body?.data_url ? String(body.data_url) : null;
-    const fileName = body?.file_name ? String(body.file_name).slice(0, 160) : null;
-    const mime = body?.mime ? String(body.mime).slice(0, 80) : null;
     const workDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body?.work_date || "")) ? String(body.work_date) : nowParts.dateISO;
-    const timeEntryId = body?.time_entry_id ? String(body.time_entry_id).trim() : null;
-    const eventId = body?.event_id ? String(body.event_id).trim() : null;
-
-    if (amount <= 0 && !dataUrl) return reply(400, { ok: false, error: "empty_expense", message: "נא להזין סכום או לצלם קבלה" });
-    if (dataUrl && dataUrl.length > 6 * 1024 * 1024) return reply(413, { ok: false, error: "file_too_large", message: "קובץ הקבלה גדול מדי" });
-
     const id = crypto.randomUUID();
     const rows = await db.query(
-      `INSERT INTO public.crew_shift_expenses (
-         id, user_id, time_entry_id, event_id, work_date, amount, description, file_name, mime, data_url, status
-       ) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, 'submitted')
+      `INSERT INTO public.crew_shift_expenses (id, user_id, time_entry_id, event_id, work_date, amount, description, file_name, mime, data_url, status)
+       VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, 'submitted')
        RETURNING id, time_entry_id::text AS time_entry_id, event_id::text AS event_id, work_date, amount, description, file_name, mime, status, created_at`,
-      [id, caller.userId, timeEntryId || null, eventId || null, workDate, amount, description || null, fileName, mime, dataUrl],
+      [id, caller.userId, body?.time_entry_id || null, body?.event_id || null, workDate, amount, body?.description || null, body?.file_name || null, body?.mime || null, body?.data_url || null],
     );
-
-    if (timeEntryId && dataUrl && /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(dataUrl)) {
-      const mimeMatch = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/i);
-      const imgMime = mimeMatch ? mimeMatch[1].toLowerCase() : "image/jpeg";
-      await db.query(
-        `INSERT INTO public.time_entry_receipts (id, entry_id, user_id, amount, description, mime, image_data_url)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
-        [crypto.randomUUID(), timeEntryId, caller.userId, amount, description || null, imgMime, dataUrl],
-      ).catch(() => {});
-    }
-
     return reply(200, { ok: true, expense: rows?.[0] || null });
-  }
-
-  const expDelMatch = method === "DELETE" && path.match(/^\/api\/crew-mobile\/expenses\/([^/]+)$/);
-  if (expDelMatch) {
-    const expId = decodeURIComponent(expDelMatch[1]).trim();
-    const delRows = await db.query(
-      `DELETE FROM public.crew_shift_expenses WHERE id::text = $1 AND user_id = $2 AND status <> 'approved' RETURNING id`,
-      [expId, caller.userId],
-    );
-    if (!delRows?.length) return reply(404, { ok: false, error: "not_found", message: "ההוצאה לא נמצאה או שכבר אושרה" });
-    return reply(200, { ok: true, deletedId: expId });
   }
 
   return reply(404, { ok: false, error: "not_found", message: "הנתיב לא נמצא" });
 }
 // END OF FILE - server/pwa-and-shifts.mjs
+
