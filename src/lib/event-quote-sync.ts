@@ -48,7 +48,7 @@ export async function syncQuoteDetailsToEventAndDispatch(
   const address = normText(input.address);
   const status = normText(input.status);
   const description = String(input.eventDescription ?? "").trim();
-  const guestsCount =
+  const guestCount =
     input.guestsCount == null || (input.guestsCount as unknown) === ""
       ? null
       : Math.max(0, Math.round(Number(input.guestsCount) || 0));
@@ -60,7 +60,7 @@ export async function syncQuoteDetailsToEventAndDispatch(
     ready_time: readyTime,
     venue,
     address,
-    guests_count: guestsCount,
+    guest_count: guestCount,
   };
   if (description) eventPatch.title = description;
   if (status) eventPatch.status = status;
